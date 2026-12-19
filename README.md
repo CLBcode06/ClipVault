@@ -4,9 +4,14 @@ ClipVault is a lightweight native Windows capture companion: it detects the game
 or app in the foreground, records clips and screenshots, and files them into a per-game/per-space
 library with a native dashboard.
 
-## Run it
+- [Source code](https://github.com/CLBcode06/ClipVault) - [Releases](https://github.com/CLBcode06/ClipVault/releases) - [Wiki](https://github.com/CLBcode06/ClipVault/wiki) - [Changelog](CHANGELOG.md)
 
-1. Run `ClipVault-0.1.0-win64\ClipVault.exe` (or `target\release\clipvault.exe`).
+## Download and run
+
+1. Download `ClipVault-<version>-win64.zip` from the [Releases](https://github.com/CLBcode06/ClipVault/releases)
+   page, extract it and run `ClipVault.exe` (the folder also contains `README.md`, `CHANGELOG.md`,
+   `LICENSE` and `SHA256SUMS.txt`).
+   Building from source gives `target\release\clipvault.exe` instead (see [Build and test](#build-and-test)).
 2. ClipVault lives in the **system tray** (click the tray icon or **F7** to show/hide the
    dashboard; closing the window hides it to the tray; the tray menu has Open, Save clip,
    Start/stop record, Take screenshot and Exit).
@@ -27,12 +32,11 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
   titles, applications, and desktop; files are automatically grouped and named.
 - **Rolling pre-roll replay buffer**: the last N seconds of screen and audio are kept in the
   background; F8 saves exactly that footage. Buffered frames are JPEG-compressed with WIC and
-  audio is stored as 16-bit PCM, so a full 30 s buffer stays in tens of megabytes instead of
-  gigabytes. The replay payload (compressed frames + audio PCM) is capped at a hard **96 MiB**
-  shared by the live buffer and any in-flight F8 save; this is a replay payload budget, not a
-  cap on total process RAM (capture buffers, temporary encode buffers and encoder memory sit
-  outside it). The buffer follows the foreground game/browser/app and clears when the target
-  changes.
+  audio is stored as 16-bit PCM. The replay payload (compressed frames + audio PCM) is capped
+  at a hard **96 MiB**, shared by the live buffer and any in-flight F8 save job; when the cap
+  is reached the oldest frame+audio pairs are evicted, so high-resolution/high-entropy content
+  can hold a shorter window than the configured clip length. The buffer follows the foreground
+  game/browser/app and clears when the target changes.
 - **Real audio in clips**: microphone (default/selected capture endpoint) and **system /
   recipient audio** (default output endpoint, WASAPI loopback) are mixed to 48 kHz stereo and
   encoded as an AAC track in every recorded clip and replay clip. Both can be toggled in
@@ -53,23 +57,50 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
 - Storage cleanup removes the oldest unstarred captures when the limit is enforced and starred
   items are protected. Settings can be exported to/imported from `settings-export.json` in the
   library folder.
+- A rolling diagnostic log at `<library>\logs\clipvault.log` (about 1 MB, one `.1` backup)
+  records capture, encoder, audio and settings errors, capture-mode fallbacks and panics.
+- Interrupted recordings left in `Temp\` after a crash are imported as a "Recovered recording"
+  clip when readable (otherwise kept and reported), never silently deleted.
 
-## Measured usage (release build, Windows 11 x64, 1920x1072 target)
+## Memory model: replay payload budget vs process RAM
 
-- Idle with the replay buffer filling (15 fps, 20 s): ~80 MB working set, ~2% of one CPU core.
+These are two different numbers and the docs quote both, so they are kept apart here:
+
+- **Replay payload budget: 96 MiB (hard cap).** This covers only what the replay system owns:
+  the JPEG-compressed frames plus the 16-bit PCM audio of the live buffer *and* any F8 save job
+  in flight (drained data stays charged until the save job drops it). It is enforced with an
+  atomic reservation (`try_reserve`), so the accounted payload never exceeds 96 MiB. Audio PCM
+  for 30 s at 15 fps is 450 x 3200 samples x 2 bytes = **2.88 MB** and is part of that budget.
+  The budget only evicts oldest frame+audio pairs when it would be exceeded; the configured
+  replay duration, 15 fps cadence, JPEG quality, resolution, bitrate and audio format are
+  unchanged. The old 192 MiB figure applied to a previous build (frames only); the current
+  build uses **96 MiB** including audio.
+- **Process RAM is higher and is not capped by the budget.** Working set / private bytes
+  include the desktop window, GDI/D3D resources, capture buffers, one decoded BGRA frame and
+  Media Foundation encoder buffers during a save, container/vector spare capacity of the
+  queue, the JPEG encoder's temporary buffers, and everything else in the process. Measured
+  process figures are in [docs/memory-benchmarks.md](docs/memory-benchmarks.md).
+
+How long a 96 MiB payload lasts depends on content: with the worst-case high-entropy synthetic
+frames used in the benchmark, 1080p held about 7.6 s, 1440p about 4.3 s and 4K about 1.9 s
+(roughly 114 / 65 / 29 frames at 15 fps). Typical desktop and gameplay content compresses
+several times better, so the same 96 MiB holds considerably more footage there.
+
+## Measured usage
+
+From [docs/memory-benchmarks.md](docs/memory-benchmarks.md) (release build, Windows 11 x64,
+single runs on one test machine; treat them as indicative rather than precise):
+
+- Idle with the replay buffer filling (20 s, 15 fps): ~80-85 MB working set, ~2% of one CPU core.
 - Screenshot (F10): ~240 ms, a few hundred KB PNG at 4K.
-- Replay clip (F8): encoding runs in the background and takes from about a second up to tens
-  of seconds depending on clip length, resolution and the encoder (a 15 s 1080p buffer took
-  ~31 s with the software encoder on the test machine); peak ~180 MB working set during encoding.
-- Live recording (F9, 8 s, H.264 + AAC): peak ~197 MB working set, ~50% of one CPU core,
-  clip duration matches wall time exactly (8.00 s). The sink writer is throttled, so memory is
+- Replay clip (F8, 15 s buffer): the save runs in the background; on the test machine it took
+  ~31 s with the software encoder (the encoder, not the replay buffer, is the bottleneck there).
+  Peak working set during encoding is ~180 MB.
+- Live recording (F9, 8 s, H.264 + AAC): peak ~197 MB working set, ~50% of one CPU core; the
+  clip duration matches wall time (8.00 s). The sink writer is throttled, so memory stays
   bounded even when the encoder cannot keep up.
 
-Earlier builds used up to ~4 GB during long recordings because the sink writer ran un-throttled
-and WGC live capture preferred HEVC (slow software encode); both are fixed, and recordings now
-use H.264 by default when available.
-
-## Replay memory optimisation (v0.1.3)
+## Replay memory optimisation
 
 Replay payload (compressed frames + audio PCM) is accounted against one shared **96 MiB** budget
 covering both the live buffer and any F8 save job in flight; the drain stays charged until the
@@ -78,63 +109,35 @@ lets the account exceed the budget. Desktop Duplication copies only the requeste
 the mapped staging texture (no full-desktop CPU frame per grab) and WGC no longer performs an
 extra GPU copy. The replay worker reuses one `Vec<f32>` scratch buffer for the audio samples it
 reads each frame; the converted i16 chunk is moved into the buffer as the frame's paired audio
-and is not reused. Capture output buffers are still allocated per frame. Replay stays at 15 fps
-with unchanged JPEG quality, resolution, bitrate, 48 kHz audio, encoder configuration and
-configured replay duration. The budget is a replay payload figure: it does not include
-container capacity, temporary JPEG/encode buffers, capture frames or the encoder's working
-memory, so process working set and peak private bytes are higher (see
-[docs/memory-benchmarks.md](docs/memory-benchmarks.md)). See
+and is not reused. Capture output buffers are still allocated per frame. See
 [docs/memory-optimisation.md](docs/memory-optimisation.md) for the baseline analysis.
 
-## Replay-save allocation efficiency
+Replay saving also avoids temporary queue copies and reuses an audio PCM scratch buffer. Run
+`cargo bench --bench replay_memory -- --runs 10` to reproduce the isolated allocation benchmark
+(it reports the median and min..max over repeated runs plus environment details; it measures
+allocation churn and accounting, not process RSS).
 
-Replay saving avoids temporary queue copies and reuses an audio PCM scratch buffer. This reduces allocation churn during F8 saves; it does not materially reduce the replay buffer's baseline working set or process RSS. Capture cadence, image dimensions, JPEG quality, bitrate and audio format are unchanged (the replay payload budget introduced in v0.1.3 is 96 MiB, not 192 MiB - see above). Run `cargo bench --bench replay_memory` to reproduce the isolated allocation benchmark. See [CHANGELOG.md](CHANGELOG.md) and [Building and Testing](wiki/Building-and-Testing.md) for details.
+## What's new in 0.1.6
 
-## What's new in 0.1.5
+Branch `chore/quality-ci-docs` - cleanup only, no behaviour changes. See [CHANGELOG.md](CHANGELOG.md)
+for the full list.
 
-Branch `fix/audio-capture-correctness`. See [CHANGELOG.md](CHANGELOG.md) for full details.
+- Compiler and Clippy warnings are at zero across all targets (binary, tests, benchmark), with
+  the few allowed lints explained in code; the tree is formatted with `cargo fmt`.
+- Dead code and obsolete PNG encoder paths removed; PNG output is verified by decoding it in
+  tests.
+- CI now checks formatting, Clippy, tests, builds and `cargo audit` on `windows-latest`, and
+  benchmarks run on a schedule or manually instead of on every push. A tag-triggered workflow
+  builds the release zip and SHA-256 as artifacts (it does not publish a release automatically).
+- `README.md` rewritten (memory numbers reconciled, payload vs process RAM separated, UTF-8),
+  plus `LICENSE`, `CONTRIBUTING.md`, an issue template and a privacy statement.
 
-- **Audio capture correctness** - WASAPI silent loopback packets (null data pointer) are now
-  released instead of stalling capture; 24-bit PCM is decoded little-endian signed; 32-bit
-  `WAVE_FORMAT_EXTENSIBLE` streams use the SubFormat GUID (PCM vs IEEE float) instead of being
-  assumed float; unsupported formats are reported instead of guessed.
-- **Capture correctness** - Desktop Duplication always releases its acquired frame, retries only
-  timeouts and recreates the duplication after `ACCESS_LOST` (desktop switch, lock screen/UAC);
-  the WGC frame pool is recreated when the captured window is resized; negative-origin
-  (multi-monitor) crops intersect the source rectangle correctly; a capture thread that cannot be
-  created is reported in the status bar instead of panicking.
-- **Playback** - a decode failure after seeking is shown instead of ignored.
-- **Diagnostics** - ClipVault now writes a rolling log to `<library>\logs\clipvault.log`
-  (~1 MB, one `.1` backup) with capture, encoder, audio and settings errors, and a panic hook
-  writes panic messages and backtraces there before the process aborts.
-- **Interrupted recordings** - a recording left in `Temp\` after a crash is no longer deleted: if
-  it can be read it is imported as a "Recovered recording" clip, otherwise it is kept and its
-  path is reported in the status bar and the log.
-- **Disk-space guard** - recording will not start with less than 250 MB free on the library
-  volume and stops cleanly (saving what was recorded) below 64 MB.
-- **Named shortcut failures** - the sidebar and Settings now name the shortcut that could not be
-  registered and why (already in use by another app, blocked by an elevated window, invalid).
-
-## What's new in 0.1.1
-
-See [CHANGELOG.md](CHANGELOG.md) for full details. Highlights from the
-`fix/capture-reliability` branch:
-
-- **Replay buffer follows target changes correctly** â€” a new window handle *or* a changed window
-  title now starts a fresh buffer segment (previously both had to change, so switching tabs or
-  pages could leave F8 pointing at stale footage).
-- **Multi-monitor capture origins fixed** â€” Desktop Duplication crops relative to the selected
-  DXGI output's real desktop origin, and the GDI fallback keeps negative screen coordinates, so
-  monitors left of or above the primary display capture the right region.
-- **Recoverable settings/library writes** â€” unique temp files, backup + restore on failure
-  instead of deleting the previous file first.
-- **Strict self-test** â€” a failed required check (screenshot, live clip, player, replay save)
-  now makes `--self-test` print a failure summary to stderr and exit non-zero.
+Older changes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Important limits
 
 - Clips are H.264/HEVC + AAC MP4; "lossless" applies to screenshots (PNG) and to the in-memory
-  replay buffer only in the sense that audio is PCM â€” buffered frames use JPEG compression.
+  replay buffer only in the sense that audio is PCM - buffered frames use JPEG compression.
 - Encoder selection is a preference: if H.264 is unavailable for the active resolution the app
   may fall back to HEVC (or vice versa) rather than lose the recording.
 - GPU selection is saved and displayed, and the capture layer attempts to use the requested
@@ -143,21 +146,33 @@ See [CHANGELOG.md](CHANGELOG.md) for full details. Highlights from the
   the configured FPS.
 - This build was tested on one Windows 11 x64 machine. Actual game capture (exclusive fullscreen,
   protected content, anti-cheat) was not tested.
+- `start_with_windows` is shown in Settings but not implemented yet (the toggle is stored
+  but no Startup shortcut is created).
 
 ## Build and test
 
-Requirements: Rust/Cargo (MSVC), Windows 10/11 with Media Foundation. Only the crates in
-`Cargo.lock` are needed.
+Requirements: Rust/Cargo (MSVC, stable toolchain with `rustfmt` and `clippy`), Windows 10/11
+with Media Foundation. Only the crates in `Cargo.lock` are needed.
 
 ```powershell
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --locked
 cargo build --release --offline
 target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 ```
 
 The self-test performs a real screenshot, a short real MP4 recording with audio, a replay clip
 from the rolling buffer and an in-app player playback/seek check, then prints the diagnostics.
-`cargo test --offline` runs the unit tests (48 tests: library/MP4 parsing, replay memory, audio
-format conversion, crop bounds, logging, locking, hotkeys, PNG/JPEG).
+`cargo test --locked` runs the unit tests (library/MP4 parsing, replay memory and pairing, audio
+format conversion, crop bounds, logging, locking, hotkeys, PNG/JPEG). See
+[CONTRIBUTING.md](CONTRIBUTING.md) and `wiki/Building-and-Testing.md` for details.
+
+## Privacy
+
+ClipVault captures the screen and microphone locally. Recordings, screenshots, settings and the
+diagnostic log stay on your machine; nothing is uploaded or sent anywhere. See
+[PRIVACY.md](PRIVACY.md).
 
 ## Source layout
 
@@ -167,7 +182,7 @@ format conversion, crop bounds, logging, locking, hotkeys, PNG/JPEG).
 - `src/capture.rs`: WGC / Desktop Duplication / GDI frame acquisition
 - `src/encoder.rs`: Media Foundation H.264/HEVC + AAC MP4 sink writer
 - `src/audio.rs`: WASAPI microphone + system loopback capture and mixer
-- `src/replay.rs`: rolling pre-roll replay buffer (compressed frames + PCM audio)
+- `src/replay.rs`, `src/replay_memory.rs`: rolling pre-roll replay buffer and its shared budget
 - `src/jpeg.rs`: WIC JPEG encode/decode for the replay buffer
 - `src/player.rs`: Media Foundation + WinMM in-app clip player
 - `src/log.rs`: rolling diagnostic log and panic hook
@@ -177,3 +192,8 @@ format conversion, crop bounds, logging, locking, hotkeys, PNG/JPEG).
 - `src/library.rs`: library index, capture folders, metadata, auto-cleanup
 - `src/png.rs`: lossless PNG writer
 - `src/models.rs`, `src/winrt.rs`: shared models and capture-capability probe
+- `benches/replay_memory.rs`: allocation/timing benchmark for replay saves
+
+## License
+
+MIT - see [LICENSE](LICENSE).
