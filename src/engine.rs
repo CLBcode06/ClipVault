@@ -629,8 +629,8 @@ impl Engine {
             let now_us = clock_start.elapsed().as_micros() as u64;
             // Audio for this frame: one nominal chunk at a fixed rate, or the real elapsed
             // samples at Unlimited (bounded to one second so a stall cannot balloon a chunk).
-            // Size each audio chunk from elapsed capture time so audio and video remain
-            // aligned even when a capture frame takes longer than its nominal interval.
+            // Use elapsed capture time for audio chunk sizing at every FPS. This keeps
+            // the audio track aligned with capture-clock video timestamps when a frame stalls.
             let elapsed_us = last_pts_us
                 .map(|last| now_us.saturating_sub(last))
                 .unwrap_or(1_000_000 / nominal_fps as u64);
@@ -664,7 +664,7 @@ impl Engine {
                 b.push_with_timing(f, std::mem::take(&mut pcm16), pts);
                 drop(b);
                 if unlimited {
-                    last_pts_us = Some(now_us);
+                    last_pts_us = now_us;
                 }
             } else {
                 // No frame yet: keep real-time cadence while the first capture succeeds.
@@ -846,7 +846,7 @@ impl Engine {
                     }
                     drop(b);
                 }
-                last_pts_us = now_us;
+                last_pts_us = Some(now_us);
             }
             if !unlimited {
                 // Pace to an absolute frame deadline. Sleeping a full frame *after* capture and
