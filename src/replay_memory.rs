@@ -1,14 +1,23 @@
 //! Small allocation helpers shared by the application and the reproducible replay benchmark,
 //! plus the process-wide replay memory accounting.
 //!
-//! Accounting model:
+//! Accounting model (the exact guarantee):
 //! - `ReplayMemory` is a shared, atomically updated counter of the bytes currently owned by the
-//!   replay subsystem (compressed frames + PCM audio chunks) across the live buffer and any F8
-//!   save job. The budget is enforced by the live buffer (`ReplayBuffer::push`) and is never
-//!   bypassed: drained data stays charged to the same `ReplayMemory` until the save job drops
-//!   its `ReplayDrain`, at which point the bytes are returned.
-//! - Audio is charged with the same rule everywhere: `reported_bytes = samples * 2` (i16 PCM).
-//!   Queue slot capacity is charged separately by the live buffer when it reserves slots.
+//!   replay subsystem across the live buffer and any F8 save job. What is counted is the
+//!   payload: every compressed frame's JPEG bytes (`jpeg.len()`) plus every audio chunk's i16
+//!   PCM (`samples * 2`).
+//! - Hard limit: the counter is only ever increased through `try_reserve()`, which succeeds
+//!   only when `accounted + bytes <= budget` (atomic CAS). `accounted()` therefore never
+//!   exceeds `budget()` - not under concurrent reservations, and not while a save job holds
+//!   drained data (the drain stays charged until its `ReplayDrain` is dropped).
+//! - When a new frame does not fit, the live buffer evicts its oldest frame+audio pair first
+//!   (releasing those bytes) and drops the new frame if it still does not fit. Replay fps,
+//!   JPEG quality and the configured replay duration are unchanged; only the oldest pairs are
+//!   evicted early when the budget is reached.
+//! - NOT counted: container/vector spare capacity, the JPEG encoder's temporary RGB buffer,
+//!   one decoded BGRA frame and other Media Foundation encoder buffers while a clip is saved,
+//!   capture-side CPU/GPU buffers, and the rest of the process. The budget is a replay payload
+//!   budget, not a process RAM cap.
 //! - The accounting is lock-free (atomics) so the capture worker and the save thread never block
 //!   each other on accounting.
 use std::collections::VecDeque;
@@ -67,14 +76,27 @@ impl ReplayMemory {
     pub fn evicted(&self) -> usize { self.evicted.load(Ordering::Relaxed) }
     pub fn over_budget(&self) -> bool { self.accounted() > self.budget() }
 
-    /// Charge `bytes` to the shared budget and update the high-water mark.
-    pub fn charge(&self, bytes: usize) {
-        let now = self.accounted.fetch_add(bytes, Ordering::AcqRel) + bytes;
-        let mut peak = self.peak.load(Ordering::Relaxed);
-        while now > peak {
-            match self.peak.compare_exchange_weak(peak, now, Ordering::AcqRel, Ordering::Relaxed) {
-                Ok(_) => break,
-                Err(p) => peak = p,
+    /// Try to reserve `bytes` from the shared budget atomically. Returns true and adds the
+    /// bytes to the account only if `accounted + bytes <= budget`; the counter never exceeds
+    /// the budget, even with several threads reserving concurrently.
+    pub fn try_reserve(&self, bytes: usize) -> bool {
+        let budget = self.budget.load(Ordering::Relaxed);
+        let mut cur = self.accounted.load(Ordering::Acquire);
+        loop {
+            let Some(next) = cur.checked_add(bytes) else { return false; };
+            if next > budget { return false; }
+            match self.accounted.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    let mut peak = self.peak.load(Ordering::Relaxed);
+                    while next > peak {
+                        match self.peak.compare_exchange_weak(peak, next, Ordering::AcqRel, Ordering::Relaxed) {
+                            Ok(_) => break,
+                            Err(p) => peak = p,
+                        }
+                    }
+                    return true;
+                }
+                Err(p) => cur = p,
             }
         }
     }
@@ -139,8 +161,8 @@ mod tests {
         let mem = ReplayMemory::new(8 * 1024 * 1024);
         assert_eq!(mem.accounted(), 0);
         assert_eq!(mem.budget(), 8 * 1024 * 1024);
-        mem.charge(1000);
-        mem.charge(500);
+        assert!(mem.try_reserve(1000));
+        assert!(mem.try_reserve(500));
         assert_eq!(mem.accounted(), 1500);
         assert_eq!(mem.peak(), 1500);
         mem.release(700);
@@ -149,6 +171,45 @@ mod tests {
         // Releasing more than is accounted clamps at zero.
         mem.release(5000);
         assert_eq!(mem.accounted(), 0);
+        assert!(!mem.over_budget());
+    }
+
+    #[test]
+    fn try_reserve_never_lets_the_account_exceed_the_budget() {
+        // ReplayMemory floors the budget at 4 MiB.
+        let mem = ReplayMemory::new(0);
+        let budget = mem.budget();
+        assert!(mem.try_reserve(budget), "the whole budget must be reservable");
+        assert_eq!(mem.accounted(), budget);
+        assert!(!mem.try_reserve(1), "a reservation beyond the budget must be rejected");
+        assert_eq!(mem.accounted(), budget, "a rejected reservation must not change the account");
+        assert!(!mem.over_budget());
+        mem.release(1000);
+        assert!(mem.try_reserve(1000));
+        assert_eq!(mem.accounted(), budget);
+        assert!(!mem.try_reserve(usize::MAX), "overflowing reservations must be rejected");
+    }
+
+    #[test]
+    fn concurrent_reservations_never_exceed_the_budget() {
+        let mem = ReplayMemory::new(4 * 1024 * 1024);
+        let budget = mem.budget();
+        let chunk = 64 * 1024usize;
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let m = mem.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut reserved = 0usize;
+                for _ in 0..200 {
+                    if m.try_reserve(chunk) { reserved += chunk; }
+                }
+                reserved
+            }));
+        }
+        let total: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
+        assert!(total <= budget, "reserved {total} > budget {budget}");
+        assert!(total >= budget - 7 * chunk, "reservations should fill most of the budget, got {total}");
+        assert!(mem.accounted() <= mem.budget());
         assert!(!mem.over_budget());
     }
 
