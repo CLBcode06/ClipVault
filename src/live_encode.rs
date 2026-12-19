@@ -1,0 +1,854 @@
+//! Continuous H.264/AAC encoding for the replay buffer (v0.3.0).
+//!
+//! Instead of storing JPEG frames and re-encoding them on F8, the replay loop encodes each
+//! frame once (hardware H.264 needed when available, software MFT otherwise) and stores the
+//! finished access units in [`crate::replay_encoded::EncodedReplayBuffer`]. Saving a clip is
+//! then a pure remux (copy the encoded samples into an MP4), which is why F8 becomes almost
+//! instant.
+//!
+//! The encoder is deliberately long-lived: creating an MFT per frame would be far slower than
+//! the JPEG path. It is recreated (and the ring cleared) when the capture target or its size
+//! changes, because a stream cannot mix dimensions.
+#![allow(dead_code)]
+
+use crate::encoder::bgra_to_nv12;
+use crate::replay_encoded::{EncodedAudio, EncodedSample};
+use anyhow::{anyhow, Result};
+use std::mem::ManuallyDrop;
+use windows::Win32::Media::MediaFoundation::{
+    IMFActivate, IMFMediaType, IMFSample, IMFTransform, MFAudioFormat_AAC, MFAudioFormat_PCM,
+    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Audio, MFMediaType_Video,
+    MFSampleExtension_CleanPoint, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER,
+    MFT_ENUM_FLAG_ALL, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+    MF_LOW_LATENCY, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
+    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC_UNLOCK,
+};
+use windows::Win32::System::Com::CoTaskMemFree;
+
+fn pack_u32_pair(a: u32, b: u32) -> u64 {
+    ((a as u64) << 32) | b as u64
+}
+
+/// Owns the COM activate array returned by `MFTEnumEx`: releases every object and frees the
+/// array, handing back the first activate (if any).
+unsafe fn take_first_activate(
+    activates: *mut Option<IMFActivate>,
+    count: u32,
+) -> Option<IMFActivate> {
+    if activates.is_null() {
+        return None;
+    }
+    let mut first = None;
+    for i in 0..count as usize {
+        let slot = activates.add(i);
+        let value = std::ptr::read(slot);
+        if i == 0 {
+            first = value;
+        } else {
+            drop(value);
+        }
+    }
+    CoTaskMemFree(Some(activates as *const _));
+    first
+}
+
+/// Activate an MFT for `category` matching the given input/output subtypes. The bool result is
+/// true when it came from the hardware encoder set.
+unsafe fn activate_mft(
+    category: windows::core::GUID,
+    major_in: windows::core::GUID,
+    sub_in: windows::core::GUID,
+    major_out: windows::core::GUID,
+    sub_out: windows::core::GUID,
+    hardware_first: bool,
+) -> Result<(IMFActivate, bool)> {
+    let input = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: major_in,
+        guidSubtype: sub_in,
+    };
+    let output = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: major_out,
+        guidSubtype: sub_out,
+    };
+    let attempts: [windows::Win32::Media::MediaFoundation::MFT_ENUM_FLAG; 2] = if hardware_first {
+        [
+            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+            MFT_ENUM_FLAG_ALL,
+        ]
+    } else {
+        [MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_FLAG_ALL]
+    };
+    let mut hardware_attempt = hardware_first;
+    for flags in attempts {
+        let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
+        let mut count = 0u32;
+        let hr = MFTEnumEx(
+            category,
+            flags,
+            Some(&input),
+            Some(&output),
+            &mut activates,
+            &mut count,
+        );
+        if hr.is_ok() {
+            if let Some(first) = take_first_activate(activates, count) {
+                return Ok((first, hardware_attempt));
+            }
+        } else if !activates.is_null() {
+            CoTaskMemFree(Some(activates as *const _));
+        }
+        hardware_attempt = false;
+    }
+    Err(anyhow!(
+        "No Media Foundation transform found for this format"
+    ))
+}
+
+fn get_sequence_header(transform: &IMFTransform) -> Vec<u8> {
+    unsafe {
+        let Ok(out_type) = transform.GetOutputCurrentType(0) else {
+            return Vec::new();
+        };
+        let Ok(size) = out_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) else {
+            return Vec::new();
+        };
+        if size == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; size as usize];
+        match out_type.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, None) {
+            Ok(()) => buf,
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+/// H.264 keyframe detection from an Annex-B (or AVCC length-prefixed) access unit.
+pub fn h264_is_keyframe(data: &[u8]) -> bool {
+    // Annex-B start codes: 00 00 01 (or 00 00 00 01).
+    let mut found_start_code = false;
+    let mut i = 0usize;
+    while i + 3 <= data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            found_start_code = true;
+            let nal = i + 3;
+            if nal < data.len() {
+                let nal_type = data[nal] & 0x1f;
+                // 5 = IDR slice, 7 = SPS (a stream restart), 8 = PPS.
+                if nal_type == 5 || nal_type == 7 {
+                    return true;
+                }
+            }
+            i = nal + 1;
+        } else {
+            i += 1;
+        }
+    }
+    if found_start_code {
+        return false;
+    }
+    // AVCC: 4-byte big-endian length followed by a NAL unit.
+    let mut off = 0usize;
+    while off + 4 <= data.len() {
+        let len =
+            u32::from_be_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]) as usize;
+        if len == 0 || off + 4 + len > data.len() {
+            break;
+        }
+        let nal_type = data[off + 4] & 0x1f;
+        if nal_type == 5 || nal_type == 7 {
+            return true;
+        }
+        off += 4 + len;
+    }
+    false
+}
+
+/// Long-lived H.264 encoder MFT.
+pub struct VideoEncoder {
+    transform: IMFTransform,
+    width: u32,
+    height: u32,
+    fps: u32,
+    hardware: bool,
+    provides_samples: bool,
+    output_size: u32,
+    sequence_header: Vec<u8>,
+    nv12: Vec<u8>,
+    next_pts: i64,
+    frame_dur: i64,
+    output_type: IMFMediaType,
+}
+
+impl VideoEncoder {
+    /// Create an encoder for `width` x `height` (already 16-aligned by the caller).
+    pub fn new(width: u32, height: u32, fps: u32, bitrate: u32, prefer_h264: bool) -> Result<Self> {
+        crate::encoder::init_media()?;
+        let width = (width & !15).max(16);
+        let height = (height & !15).max(16);
+        let fps = fps.max(1);
+        let _ = prefer_h264; // the replay ring stores H.264; software falls back to H.264 too
+        unsafe {
+            let (activate, hardware) = activate_mft(
+                MFT_CATEGORY_VIDEO_ENCODER,
+                MFMediaType_Video,
+                MFVideoFormat_NV12,
+                MFMediaType_Video,
+                MFVideoFormat_H264,
+                true,
+            )?;
+            let _ = activate.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1);
+            let transform: IMFTransform = activate.ActivateObject()?;
+            if let Ok(attrs) = transform.GetAttributes() {
+                let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+            }
+
+            let out = MFCreateMediaType()?;
+            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate.max(1))?;
+            out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            out.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
+            out.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
+            out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
+            let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, 77);
+            let _ = out.SetUINT32(&MF_MT_MPEG2_LEVEL, 42);
+
+            let inp = MFCreateMediaType()?;
+            inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            inp.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
+            inp.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
+            inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
+            inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
+
+            // Encoders generally expect the output type first, but a few require input first.
+            if transform.SetOutputType(0, &out, 0).is_err()
+                || transform.SetInputType(0, &inp, 0).is_err()
+            {
+                transform.SetInputType(0, &inp, 0)?;
+                transform.SetOutputType(0, &out, 0)?;
+            }
+            let output_type = transform.GetOutputCurrentType(0)?;
+            let info = transform.GetOutputStreamInfo(0)?;
+            let provides_samples = info.dwFlags
+                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
+                    as u32
+                != 0;
+            let output_size = if info.cbSize > 0 {
+                info.cbSize
+            } else {
+                (width * height).max(1024 * 1024)
+            };
+            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            let sequence_header = get_sequence_header(&transform);
+            let nv12 = vec![0u8; (width as usize * height as usize * 3 / 2).max(1)];
+            Ok(Self {
+                transform,
+                width,
+                height,
+                fps,
+                hardware,
+                provides_samples,
+                output_size,
+                sequence_header,
+                nv12,
+                next_pts: 0,
+                frame_dur: 10_000_000 / fps as i64,
+                output_type,
+            })
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+    pub fn fps(&self) -> u32 {
+        self.fps
+    }
+    /// True when the MFT came from the hardware encoder set.
+    pub fn is_hardware(&self) -> bool {
+        self.hardware
+    }
+    pub fn sequence_header(&self) -> &[u8] {
+        &self.sequence_header
+    }
+    pub fn output_type(&self) -> &IMFMediaType {
+        &self.output_type
+    }
+
+    fn drain(&mut self) -> Result<Vec<EncodedSample>> {
+        let mut samples = Vec::new();
+        loop {
+            let mut output = MFT_OUTPUT_DATA_BUFFER {
+                dwStreamID: 0,
+                pSample: ManuallyDrop::new(None),
+                dwStatus: 0,
+                pEvents: ManuallyDrop::new(None),
+            };
+            if !self.provides_samples {
+                unsafe {
+                    let buffer = MFCreateMemoryBuffer(self.output_size)?;
+                    let sample = MFCreateSample()?;
+                    sample.AddBuffer(&buffer)?;
+                    output.pSample = ManuallyDrop::new(Some(sample));
+                }
+            }
+            let mut status = 0u32;
+            let mut outputs = [output];
+            let result = unsafe { self.transform.ProcessOutput(0, &mut outputs, &mut status) };
+            // Always release what the MFT returned, even on error.
+            let sample = unsafe { ManuallyDrop::take(&mut outputs[0].pSample) };
+            let events = unsafe { ManuallyDrop::take(&mut outputs[0].pEvents) };
+            drop(events);
+            match result {
+                Ok(()) => {
+                    if let Some(sample) = sample {
+                        if let Some(encoded) = unsafe { read_video_sample(&sample)? } {
+                            samples.push(encoded);
+                        }
+                    }
+                }
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
+                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                    unsafe {
+                        // Accept the encoder's new output type, then keep draining.
+                        if let Ok(new_type) = self.transform.GetOutputAvailableType(0, 0) {
+                            let _ = self.transform.SetOutputType(0, &new_type, 0);
+                            self.output_type = new_type;
+                            self.sequence_header = get_sequence_header(&self.transform);
+                        }
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(samples)
+    }
+
+    /// Encode one BGRA frame. Returns the finished access units (usually one).
+    pub fn encode(&mut self, bgra: &[u8], stride: usize) -> Result<Vec<EncodedSample>> {
+        bgra_to_nv12(bgra, stride, self.width, self.height, &mut self.nv12);
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(self.nv12.len() as u32)?;
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            let mut max_len = 0u32;
+            buffer.Lock(&mut ptr, Some(&mut max_len), None)?;
+            std::ptr::copy_nonoverlapping(self.nv12.as_ptr(), ptr, self.nv12.len());
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(self.nv12.len() as u32)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(self.next_pts)?;
+            sample.SetSampleDuration(self.frame_dur)?;
+            loop {
+                match self.transform.ProcessInput(0, &sample, 0) {
+                    Ok(()) => break,
+                    Err(e)
+                        if e.code()
+                            == windows::Win32::Media::MediaFoundation::MF_E_NOTACCEPTING =>
+                    {
+                        // The encoder is full: collect pending output and retry.
+                        let _ = self.drain()?;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            self.next_pts += self.frame_dur;
+        }
+        self.drain()
+    }
+
+    /// End the stream and return the remaining access units.
+    pub fn finish(&mut self) -> Result<Vec<EncodedSample>> {
+        unsafe {
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        }
+        let samples = self.drain()?;
+        unsafe {
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        }
+        Ok(samples)
+    }
+}
+
+unsafe fn read_video_sample(sample: &IMFSample) -> Result<Option<EncodedSample>> {
+    let pts = sample.GetSampleTime().unwrap_or(0);
+    let clean = sample
+        .GetUINT32(&MFSampleExtension_CleanPoint)
+        .map(|v| v != 0)
+        .unwrap_or(false);
+    let buffer = sample.ConvertToContiguousBuffer()?;
+    let mut ptr: *mut u8 = std::ptr::null_mut();
+    let mut len = 0u32;
+    buffer.Lock(&mut ptr, None, Some(&mut len))?;
+    let data = std::slice::from_raw_parts(ptr, len as usize).to_vec();
+    buffer.Unlock()?;
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let keyframe = clean || h264_is_keyframe(&data);
+    Ok(Some(EncodedSample {
+        data,
+        pts_100ns: pts,
+        keyframe,
+    }))
+}
+
+/// Long-lived AAC encoder MFT (48 kHz stereo 16-bit PCM input).
+pub struct AudioEncoder {
+    transform: IMFTransform,
+    provides_samples: bool,
+    output_size: u32,
+    output_type: IMFMediaType,
+    next_pts: i64,
+}
+
+impl AudioEncoder {
+    pub fn new(bitrate: u32) -> Result<Self> {
+        crate::encoder::init_media()?;
+        unsafe {
+            let (activate, _) = activate_mft(
+                MFT_CATEGORY_AUDIO_ENCODER,
+                MFMediaType_Audio,
+                MFAudioFormat_PCM,
+                MFMediaType_Audio,
+                MFAudioFormat_AAC,
+                false,
+            )?;
+            let _ = activate.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1);
+            let transform: IMFTransform = activate.ActivateObject()?;
+            let out = MFCreateMediaType()?;
+            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+            out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+            out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::audio::SAMPLE_RATE)?;
+            out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+            let bps = bitrate.max(96_000) / 8;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, bps * 8)?;
+            out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bps)?;
+            let _ = out.SetUINT32(
+                &windows::Win32::Media::MediaFoundation::MF_MT_AAC_PAYLOAD_TYPE,
+                0,
+            );
+            let _ = out.SetUINT32(
+                &windows::Win32::Media::MediaFoundation::MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION,
+                0x29,
+            );
+            transform.SetOutputType(0, &out, 0)?;
+            let inp = MFCreateMediaType()?;
+            inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            inp.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+            inp.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+            inp.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::audio::SAMPLE_RATE)?;
+            inp.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+            inp.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+            inp.SetUINT32(
+                &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                crate::audio::SAMPLE_RATE * 4,
+            )?;
+            transform.SetInputType(0, &inp, 0)?;
+            let output_type = transform.GetOutputCurrentType(0)?;
+            let info = transform.GetOutputStreamInfo(0)?;
+            let provides_samples = info.dwFlags
+                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
+                    as u32
+                != 0;
+            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            Ok(Self {
+                transform,
+                provides_samples,
+                output_size: info.cbSize.max(16 * 1024),
+                output_type,
+                next_pts: 0,
+            })
+        }
+    }
+
+    pub fn output_type(&self) -> &IMFMediaType {
+        &self.output_type
+    }
+
+    fn drain(&mut self) -> Result<Vec<EncodedAudio>> {
+        let mut samples = Vec::new();
+        loop {
+            let mut output = MFT_OUTPUT_DATA_BUFFER {
+                dwStreamID: 0,
+                pSample: ManuallyDrop::new(None),
+                dwStatus: 0,
+                pEvents: ManuallyDrop::new(None),
+            };
+            if !self.provides_samples {
+                unsafe {
+                    let buffer = MFCreateMemoryBuffer(self.output_size)?;
+                    let sample = MFCreateSample()?;
+                    sample.AddBuffer(&buffer)?;
+                    output.pSample = ManuallyDrop::new(Some(sample));
+                }
+            }
+            let mut status = 0u32;
+            let mut outputs = [output];
+            let result = unsafe { self.transform.ProcessOutput(0, &mut outputs, &mut status) };
+            let sample = unsafe { ManuallyDrop::take(&mut outputs[0].pSample) };
+            let events = unsafe { ManuallyDrop::take(&mut outputs[0].pEvents) };
+            drop(events);
+            match result {
+                Ok(()) => {
+                    if let Some(sample) = sample {
+                        if let Some(a) = unsafe { read_audio_sample(&sample)? } {
+                            samples.push(a);
+                        }
+                    }
+                }
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
+                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => unsafe {
+                    if let Ok(new_type) = self.transform.GetOutputAvailableType(0, 0) {
+                        let _ = self.transform.SetOutputType(0, &new_type, 0);
+                        self.output_type = new_type;
+                    }
+                },
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(samples)
+    }
+
+    /// Encode one interleaved i16 stereo chunk.
+    pub fn encode(&mut self, pcm: &[i16]) -> Result<Vec<EncodedAudio>> {
+        if pcm.is_empty() {
+            return Ok(Vec::new());
+        }
+        let frames = (pcm.len() / 2) as i64;
+        let dur = frames * 10_000_000 / crate::audio::SAMPLE_RATE as i64;
+        unsafe {
+            let byte_len = std::mem::size_of_val(pcm) as u32;
+            let buffer = MFCreateMemoryBuffer(byte_len)?;
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            let mut max_len = 0u32;
+            buffer.Lock(&mut ptr, Some(&mut max_len), None)?;
+            std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, ptr, byte_len as usize);
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(byte_len)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(self.next_pts)?;
+            sample.SetSampleDuration(dur)?;
+            loop {
+                match self.transform.ProcessInput(0, &sample, 0) {
+                    Ok(()) => break,
+                    Err(e)
+                        if e.code()
+                            == windows::Win32::Media::MediaFoundation::MF_E_NOTACCEPTING =>
+                    {
+                        let _ = self.drain()?;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            self.next_pts += dur;
+        }
+        self.drain()
+    }
+
+    pub fn finish(&mut self) -> Result<Vec<EncodedAudio>> {
+        unsafe {
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        }
+        let samples = self.drain()?;
+        unsafe {
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        }
+        Ok(samples)
+    }
+}
+
+unsafe fn read_audio_sample(sample: &IMFSample) -> Result<Option<EncodedAudio>> {
+    let pts = sample.GetSampleTime().unwrap_or(0);
+    let buffer = sample.ConvertToContiguousBuffer()?;
+    let mut ptr: *mut u8 = std::ptr::null_mut();
+    let mut len = 0u32;
+    buffer.Lock(&mut ptr, None, Some(&mut len))?;
+    let data = std::slice::from_raw_parts(ptr, len as usize).to_vec();
+    buffer.Unlock()?;
+    if data.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(EncodedAudio {
+        data,
+        pts_100ns: pts,
+    }))
+}
+
+/// Remux a drained encoded ring into an MP4 without re-encoding: the MPEG-4 sink accepts the
+/// encoder's compressed H.264 output types directly, so this only copies finished samples.
+pub fn mux_encoded_to_mp4(
+    out_path: &std::path::Path,
+    drain: &crate::replay_encoded::EncodedDrain,
+    video_type: &IMFMediaType,
+    audio_type: Option<&IMFMediaType>,
+    fps: u32,
+) -> Result<()> {
+    if drain.video.is_empty() {
+        return Err(anyhow!("Replay buffer has no encoded frames"));
+    }
+    crate::encoder::init_media()?;
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let wide: Vec<u16> = out_path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        use windows::Win32::Media::MediaFoundation::{
+            IMFAttributes, MFCreateAttributes, MFCreateFile, MFCreateMPEG4MediaSink,
+            MFCreateSinkWriterFromMediaSink, MF_ACCESSMODE_WRITE, MF_FILEFLAGS_NONE,
+            MF_MPEG4SINK_MOOV_BEFORE_MDAT, MF_OPENMODE_DELETE_IF_EXIST,
+        };
+        let stream = MFCreateFile(
+            MF_ACCESSMODE_WRITE,
+            MF_OPENMODE_DELETE_IF_EXIST,
+            MF_FILEFLAGS_NONE,
+            windows::core::PCWSTR(wide.as_ptr()),
+        )?;
+        let sink = MFCreateMPEG4MediaSink(&stream, video_type, audio_type)?;
+        let mut attrs_opt: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs_opt, 2)?;
+        if let Some(attrs) = &attrs_opt {
+            let _ = attrs.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1);
+        }
+        let writer = MFCreateSinkWriterFromMediaSink(&sink, attrs_opt.as_ref())?;
+        let video_stream = writer.AddStream(video_type)?;
+        writer.SetInputMediaType(video_stream, video_type, None)?;
+        let audio_stream = match audio_type {
+            Some(t) => {
+                let s = writer.AddStream(t)?;
+                writer.SetInputMediaType(s, t, None)?;
+                Some(s)
+            }
+            None => None,
+        };
+        writer.BeginWriting()?;
+        let frame_dur = 10_000_000i64 / fps.max(1) as i64;
+        for (i, s) in drain.video.iter().enumerate() {
+            let dur = drain
+                .video
+                .get(i + 1)
+                .map(|n| (n.pts_100ns - s.pts_100ns).max(1))
+                .unwrap_or(frame_dur);
+            write_encoded_sample(&writer, video_stream, &s.data, s.pts_100ns, dur)?;
+        }
+        if let Some(stream) = audio_stream {
+            for (i, a) in drain.audio.iter().enumerate() {
+                let dur = drain
+                    .audio
+                    .get(i + 1)
+                    .map(|n| (n.pts_100ns - a.pts_100ns).max(1))
+                    .unwrap_or(1024 * 10_000_000 / crate::audio::SAMPLE_RATE as i64);
+                write_encoded_sample(&writer, stream, &a.data, a.pts_100ns, dur)?;
+            }
+        }
+        writer.Finalize()?;
+    }
+    if std::fs::metadata(out_path)
+        .map(|m| m.len() > 32)
+        .unwrap_or(false)
+    {
+        Ok(())
+    } else {
+        Err(anyhow!("Encoder produced no output"))
+    }
+}
+
+unsafe fn write_encoded_sample(
+    writer: &windows::Win32::Media::MediaFoundation::IMFSinkWriter,
+    stream: u32,
+    data: &[u8],
+    timestamp: i64,
+    duration: i64,
+) -> Result<()> {
+    use windows::Win32::Media::MediaFoundation::{MFCreateMemoryBuffer, MFCreateSample};
+    let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
+    let mut ptr: *mut u8 = std::ptr::null_mut();
+    let mut max_len = 0u32;
+    buffer.Lock(&mut ptr, Some(&mut max_len), None)?;
+    std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+    buffer.Unlock()?;
+    buffer.SetCurrentLength(data.len() as u32)?;
+    let sample = MFCreateSample()?;
+    sample.AddBuffer(&buffer)?;
+    sample.SetSampleTime(timestamp)?;
+    sample.SetSampleDuration(duration)?;
+    writer.WriteSample(stream, &sample)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid_bgra(w: u32, h: u32, c: [u8; 3]) -> Vec<u8> {
+        let mut v = vec![0u8; (w * h * 4) as usize];
+        for px in v.as_chunks_mut::<4>().0 {
+            px[0] = c[0];
+            px[1] = c[1];
+            px[2] = c[2];
+            px[3] = 255;
+        }
+        v
+    }
+
+    #[test]
+    fn h264_encoder_produces_keyframe_and_sequence_header() {
+        let mut enc = VideoEncoder::new(320, 240, 30, 4_000_000, true).expect("h264 encoder");
+        let frame = solid_bgra(320, 240, [30, 120, 200]);
+        let mut samples = Vec::new();
+        for i in 0..12 {
+            let f = solid_bgra(320, 240, [(i * 15) as u8, 120, 200]);
+            samples.extend(enc.encode(&f, 320 * 4).expect("encode frame"));
+        }
+        samples.extend(enc.finish().expect("flush"));
+        assert!(!samples.is_empty(), "encoder produced no samples");
+        assert!(samples.iter().any(|s| s.keyframe), "no keyframe in output");
+        assert!(
+            !enc.sequence_header().is_empty(),
+            "no SPS/PPS sequence header"
+        );
+        let _ = frame;
+    }
+
+    #[test]
+    fn aac_encoder_produces_samples() {
+        let mut enc = AudioEncoder::new(128_000).expect("aac encoder");
+        let pcm = vec![0i16; 1024 * 2 * 4];
+        let mut out = Vec::new();
+        for _ in 0..4 {
+            out.extend(enc.encode(&pcm).expect("encode audio"));
+        }
+        out.extend(enc.finish().expect("flush audio"));
+        assert!(!out.is_empty(), "AAC encoder produced no samples");
+    }
+
+    #[test]
+    fn keyframe_detection_handles_annex_b() {
+        // IDR NAL (type 5) after a 4-byte start code is a keyframe; a non-IDR slice is not.
+        assert!(h264_is_keyframe(&[0, 0, 0, 1, 0x65, 0x88]));
+        assert!(!h264_is_keyframe(&[0, 0, 0, 1, 0x41, 0x88]));
+        assert!(h264_is_keyframe(&[0, 0, 1, 0x67]));
+    }
+}
+
+#[cfg(test)]
+mod mux_tests {
+    use super::*;
+    use windows::Win32::Media::MediaFoundation::{
+        MFCreateFile, MFCreateMPEG4MediaSink, MFCreateSinkWriterFromMediaSink, MF_ACCESSMODE_WRITE,
+        MF_FILEFLAGS_NONE, MF_MPEG4SINK_MOOV_BEFORE_MDAT, MF_OPENMODE_DELETE_IF_EXIST,
+    };
+
+    fn solid_bgra(w: u32, h: u32, c: [u8; 3]) -> Vec<u8> {
+        let mut v = vec![0u8; (w * h * 4) as usize];
+        for px in v.as_chunks_mut::<4>().0 {
+            px[0] = c[0];
+            px[1] = c[1];
+            px[2] = c[2];
+            px[3] = 255;
+        }
+        v
+    }
+
+    #[test]
+    fn encoded_samples_mux_into_playable_mp4() {
+        crate::encoder::init_media().unwrap();
+        let w = 320u32;
+        let h = 240u32;
+        let fps = 30u32;
+        let mut enc = VideoEncoder::new(w, h, fps, 4_000_000, true).expect("h264 encoder");
+        let mut samples = Vec::new();
+        for i in 0..30 {
+            let f = solid_bgra(w, h, [(i * 8) as u8, 100, 200]);
+            samples.extend(enc.encode(&f, (w * 4) as usize).expect("encode"));
+        }
+        samples.extend(enc.finish().expect("flush"));
+        assert!(!samples.is_empty());
+
+        let dir = std::env::temp_dir().join(format!("cv-mux-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("muxed.mp4");
+        let wide: Vec<u16> = out
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let stream = MFCreateFile(
+                MF_ACCESSMODE_WRITE,
+                MF_OPENMODE_DELETE_IF_EXIST,
+                MF_FILEFLAGS_NONE,
+                windows::core::PCWSTR(wide.as_ptr()),
+            )
+            .expect("file stream");
+            let sink =
+                MFCreateMPEG4MediaSink(&stream, enc.output_type(), None).expect("mpeg4 sink");
+            let mut attrs_opt: Option<windows::Win32::Media::MediaFoundation::IMFAttributes> = None;
+            windows::Win32::Media::MediaFoundation::MFCreateAttributes(&mut attrs_opt, 2).unwrap();
+            let attrs = attrs_opt.unwrap();
+            let _ = attrs.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1);
+            let writer = MFCreateSinkWriterFromMediaSink(&sink, &attrs).expect("writer from sink");
+            let stream_id = writer.AddStream(enc.output_type()).expect("add stream");
+            writer
+                .SetInputMediaType(stream_id, enc.output_type(), None)
+                .expect("set input");
+            writer.BeginWriting().expect("begin");
+            for s in &samples {
+                let buf = MFCreateMemoryBuffer(s.data.len() as u32).unwrap();
+                let mut ptr: *mut u8 = std::ptr::null_mut();
+                let mut max_len = 0u32;
+                buf.Lock(&mut ptr, Some(&mut max_len), None).unwrap();
+                std::ptr::copy_nonoverlapping(s.data.as_ptr(), ptr, s.data.len());
+                buf.Unlock().unwrap();
+                buf.SetCurrentLength(s.data.len() as u32).unwrap();
+                let smp = MFCreateSample().unwrap();
+                smp.AddBuffer(&buf).unwrap();
+                smp.SetSampleTime(s.pts_100ns).unwrap();
+                smp.SetSampleDuration(10_000_000 / fps as i64).unwrap();
+                writer.WriteSample(stream_id, &smp).unwrap();
+            }
+            writer.Finalize().expect("finalize");
+        }
+        let player = crate::player::ClipPlayer::open(&out).expect("open muxed clip");
+        assert!(
+            (player.duration - 1.0).abs() < 0.3,
+            "duration {}",
+            player.duration
+        );
+        assert_eq!((player.width, player.height), (w, h));
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -5,6 +5,7 @@ use crate::game;
 use crate::library::{now_millis, parse_png_size, sanitize_filename, slugify, stamp_now, Library};
 use crate::models::*;
 use crate::replay::ReplayBuffer;
+use crate::replay_encoded::EncodedReplayBuffer;
 use crate::replay_memory::ReplayMemory;
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,9 @@ pub struct Engine {
     pub recording_stop_note: Mutex<Option<Arc<Mutex<Option<String>>>>>,
     /// Continuous rolling replay buffer running whenever ClipVault is open (idle).
     pub replay_buffer: Mutex<Option<Arc<Mutex<ReplayBuffer>>>>,
+    /// Encoded-sample replay buffer used by the v0.3.0 continuous-encoding path.
+    #[allow(dead_code)]
+    pub replay_encoded_buffer: Mutex<Option<Arc<Mutex<EncodedReplayBuffer>>>>,
     /// Shared replay memory account (live buffer + in-flight F8 save jobs).
     pub replay_memory: Arc<ReplayMemory>,
     pub replay_started_ms: AtomicU64,
@@ -73,6 +77,7 @@ impl Engine {
             recording_config_ms: Mutex::new(0),
             recording_stop_note: Mutex::new(None),
             replay_buffer: Mutex::new(None),
+            replay_encoded_buffer: Mutex::new(None),
             replay_memory: ReplayMemory::new(crate::replay::DEFAULT_MEMORY_BUDGET_BYTES),
             replay_started_ms: AtomicU64::new(0),
             replay_fps: AtomicU64::new(30),
