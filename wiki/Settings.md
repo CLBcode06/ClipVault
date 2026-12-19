@@ -25,6 +25,10 @@ Open **Settings** in the dashboard sidebar. Changes apply when you press **Save 
 | GPU | Auto | Preferred DXGI adapter for capture. |
 | Direct capture (WGC) | On | Use Windows Graphics Capture for the target window; otherwise / on failure, Desktop Duplication and then GDI. |
 | Capture cursor | On | Include the mouse cursor in window captures. |
+| Clip on any target | Off | When off (default), F8 replay clipping only runs while a game is the foreground target; on the desktop or in apps nothing is buffered, but F9 live recording still works everywhere. Turn on to allow clipping on anything on screen. |
+
+Frame rates are chosen from the presets (24/30/60/120/144) or a custom value from 1 to 512;
+there is no "Unlimited" option.
 
 ## Audio
 

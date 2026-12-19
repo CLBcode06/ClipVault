@@ -16,7 +16,7 @@ pub struct Settings {
     /// the F9 live-recording frame rate when `record_fps` is absent. New files mirror the F9
     /// value here for older viewers.
     pub fps: u32,
-    /// F9 live-recording frame rate: "24"/"30"/"60"/"120"/"144", "custom:<1-512>" or "unlimited".
+    /// F9 live-recording frame rate: "24"/"30"/"60"/"120"/"144" or "custom:<1-512>".
     /// Empty means "use `fps`" (migrated v0.1.x file).
     pub record_fps: String,
     /// F8 replay-clip frame rate, same format as `record_fps`.
@@ -42,6 +42,10 @@ pub struct Settings {
     pub microphone_device: String,
     pub system_audio: bool,
     pub auto_delete: bool,
+    /// Allow the replay buffer / F8 clipping on any foreground target (desktop, apps, ...).
+    /// Off by default: clips are only captured while a game is the target. Live recording (F9)
+    /// is unaffected.
+    pub clip_any_target: bool,
     pub start_with_windows: bool,
     pub shortcut_clip: String,
     pub shortcut_record: String,
@@ -73,6 +77,7 @@ impl Default for Settings {
             microphone_device: "Default".into(),
             system_audio: true,
             auto_delete: true,
+            clip_any_target: false,
             start_with_windows: false,
             shortcut_clip: "F8".into(),
             shortcut_record: "F9".into(),
@@ -166,6 +171,13 @@ impl Settings {
         self
     }
 
+    /// Whether F8 replay clipping is allowed for a foreground target: always for a game,
+    /// otherwise only when the user enabled `clip_any_target`. Live recording (F9) is never
+    /// gated by this.
+    pub fn replay_allowed(&self, is_game: bool) -> bool {
+        is_game || self.clip_any_target
+    }
+
     /// Quality-preset factor applied to a bitrate: Low 0.5x, Medium 0.75x, High 1x, Ultra 1.5x.
     pub fn quality_factor(&self) -> f64 {
         match self.quality.as_str() {
@@ -231,6 +243,24 @@ mod tests {
         s.bitrate_mode = "custom".into();
         s.bitrate_mbps = 1000;
         assert_eq!(s.sanitized().bitrate_mbps, 200);
+    }
+
+    #[test]
+    fn clipping_is_gated_to_games_unless_the_setting_allows_any_target() {
+        // Default: off. A game target may clip; desktop/apps/browsers may not.
+        let s = Settings::default();
+        assert!(!s.clip_any_target);
+        assert!(s.replay_allowed(true));
+        assert!(!s.replay_allowed(false));
+        // Opt-in setting: clipping is then allowed anywhere on screen.
+        let mut s = s;
+        s.clip_any_target = true;
+        assert!(s.replay_allowed(false));
+        // An old settings.json without the key loads it as false (serde default).
+        let old: Settings =
+            serde_json::from_str(r#"{"storage_limit_gb":40,"max_clip_seconds":30,"fps":60}"#)
+                .unwrap();
+        assert!(!old.clip_any_target);
     }
 
     #[test]

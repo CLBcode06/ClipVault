@@ -49,6 +49,9 @@ pub enum FpsSetting {
     Fixed(u32),
     /// Capture as fast as the capture system and encoder allow; no upper cap, no synthetic
     /// fixed frame rate. Timestamps come from the capture clock (wall-clock elapsed time).
+    /// No longer offered in the UI (kept so legacy settings files still deserialize); the
+    /// settings parser never produces it.
+    #[allow(dead_code)]
     Unlimited,
 }
 
@@ -147,8 +150,9 @@ pub fn resolution_label(res: Resolution) -> String {
 /// Parse a stored frame-rate string. Missing, empty or invalid values fall back to `default`.
 pub fn parse_fps(text: &str, default: u32) -> FpsSetting {
     let t = text.trim().to_ascii_lowercase();
+    // "Unlimited" is no longer offered; any legacy value falls back to the default.
     if t == "unlimited" {
-        return FpsSetting::Unlimited;
+        return FpsSetting::Fixed(default);
     }
     if let Some(rest) = t.strip_prefix("custom:") {
         if let Ok(n) = rest.trim().parse::<u32>() {
@@ -175,7 +179,8 @@ pub fn fps_to_string(fps: FpsSetting) -> String {
     match fps {
         FpsSetting::Fixed(n) if FPS_PRESETS.contains(&n) => n.to_string(),
         FpsSetting::Fixed(n) => format!("custom:{n}"),
-        FpsSetting::Unlimited => "unlimited".into(),
+        // No longer offered in the UI; never round-trips back to a settings file.
+        FpsSetting::Unlimited => "60".into(),
     }
 }
 
@@ -473,7 +478,8 @@ mod tests {
         assert_eq!(parse_fps("custom:0", 30), FpsSetting::Fixed(30));
         assert_eq!(parse_fps("custom:513", 30), FpsSetting::Fixed(30));
         assert_eq!(parse_fps("custom:abc", 30), FpsSetting::Fixed(30));
-        assert_eq!(parse_fps("unlimited", 30), FpsSetting::Unlimited);
+        // Unlimited is no longer offered: a legacy value falls back to the default.
+        assert_eq!(parse_fps("unlimited", 30), FpsSetting::Fixed(30));
         assert_eq!(parse_fps("", 30), FpsSetting::Fixed(30));
         assert_eq!(parse_fps("bogus", 30), FpsSetting::Fixed(30));
         // UI validation rejects 0, 513 and non-numeric, accepts 1 and 512.
@@ -495,14 +501,15 @@ mod tests {
             FpsSetting::Fixed(1),
             FpsSetting::Fixed(512),
             FpsSetting::Fixed(75),
-            FpsSetting::Unlimited,
         ] {
             let s = fps_to_string(f);
             assert_eq!(parse_fps(&s, 30), f, "round trip {s}");
         }
         assert_eq!(fps_to_string(FpsSetting::Fixed(30)), "30");
         assert_eq!(fps_to_string(FpsSetting::Fixed(33)), "custom:33");
-        assert_eq!(fps_to_string(FpsSetting::Unlimited), "unlimited");
+        // The removed option never round-trips back into a settings file.
+        assert_eq!(fps_to_string(FpsSetting::Unlimited), "60");
+        assert_eq!(parse_fps("unlimited", 30), FpsSetting::Fixed(30));
     }
 
     #[test]
@@ -767,7 +774,7 @@ mod tests {
     fn config_serialization_round_trip_and_old_file_migration() {
         let s = Settings {
             replay_fps: "144".into(),
-            record_fps: "unlimited".into(),
+            record_fps: "60".into(),
             replay_resolution: "720p".into(),
             record_resolution: "1440p".into(),
             resolution_scaling: "fit".into(),
@@ -779,7 +786,7 @@ mod tests {
         assert!(json.contains("\"schema_version\":2"));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.replay_fps, "144");
-        assert_eq!(back.record_fps, "unlimited");
+        assert_eq!(back.record_fps, "60");
         assert_eq!(back.replay_resolution, "720p");
         assert_eq!(back.record_resolution, "1440p");
         assert_eq!(back.resolution_scaling, "fit");
@@ -790,7 +797,7 @@ mod tests {
         only_f8.replay_fps = "30".into();
         only_f8.replay_resolution = "4K".into();
         let m9 = only_f8.sanitized().record_mode();
-        assert_eq!(m9.fps, FpsSetting::Unlimited);
+        assert_eq!(m9.fps, FpsSetting::Fixed(60));
         assert_eq!(m9.resolution, Resolution::Preset(ResolutionPreset::P1440));
         let mut only_f9 = back.clone();
         only_f9.record_fps = "24".into();

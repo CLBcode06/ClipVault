@@ -271,6 +271,7 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
         settings.max_clip_seconds = 5;
         settings.record_fps = "30".into();
         settings.replay_fps = "15".into();
+        settings.clip_any_target = true;
         settings.bitrate_mbps = 4;
         settings.microphone = false;
         settings.system_audio = true;

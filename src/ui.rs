@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    GetTextExtentPoint32W, InvalidateRect, ReleaseDC, RoundRect, SelectObject, SetBkMode,
+    GetTextExtentPoint32W, InvalidateRect, ReleaseDC, ScreenToClient, SelectObject, SetBkMode,
     SetStretchBltMode, SetTextColor, StretchDIBits, ANTIALIASED_QUALITY, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
     DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
@@ -32,8 +32,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    GetAsyncKeyState, RegisterHotKey, ReleaseCapture as ReleaseMouseCapture, UnregisterHotKey,
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
@@ -43,15 +43,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetClientRect, GetCursorPos, GetMessagePos, GetMessageW, GetWindowRect,
     IsZoomed, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu,
-    TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    IDC_ARROW, IDI_APPLICATION, IDYES, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, TRACK_POPUP_MENU_FLAGS,
-    WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
+    TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TRACK_POPUP_MENU_FLAGS, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE,
+    WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 // LOWORD/HIWORD extraction for mouse message coordinates (stored in lParam).
 fn GET_X_LPARAM(lp: LPARAM) -> i32 {
@@ -234,6 +234,11 @@ pub struct AppState {
     scroll: i32,
     content_height: i32,
     viewport_height: i32,
+    /// Geometry of the last drawn scrollbar: (x, top, height, thumb_pos, thumb_height).
+    /// None when it was not drawn.
+    scrollbar: Option<(i32, i32, i32, i32, i32)>,
+    /// Grab offset inside the scrollbar thumb while dragging it.
+    scroll_drag: Option<i32>,
     selected: Option<String>,
     settings_draft: Option<Settings>,
     settings_dirty: bool,
@@ -267,6 +272,35 @@ fn rgb(hex: u32) -> u32 {
 fn fg(hex: u32) -> COLORREF {
     COLORREF(rgb(hex))
 }
+/// True when `row` is inside a corner band (the arc rows at the top or bottom).
+fn is_corner_row(row: i32, h: i32, r: i32) -> bool {
+    r > 0 && (row < r || row >= h - r)
+}
+
+/// Exact horizontal edge of the corner circle on `row`, as a floating-point x offset from
+/// the shape's left side. Symmetric top/bottom and left/right by construction.
+fn corner_edge(row: i32, h: i32, r: i32) -> f32 {
+    if r <= 0 {
+        return 0.0;
+    }
+    // Distance from the nearest horizontal end of the shape, in pixel centres.
+    let d = if row < r {
+        (r - row) as f32 - 0.5
+    } else if row >= h - r {
+        (row - (h - r)) as f32 + 0.5
+    } else {
+        return 0.0;
+    };
+    let fr = r as f32 - 0.5;
+    fr - (fr * fr - d * d).max(0.0).sqrt()
+}
+
+/// Integer horizontal inset of row `row`, so the solid span starts at the first pixel whose
+/// centre is inside the arc.
+fn corner_inset(row: i32, h: i32, r: i32) -> i32 {
+    corner_edge(row, h, r).round() as i32
+}
+
 fn mix_color(a: u32, b: u32, t: f32) -> u32 {
     let mix = |x: u32, y: u32| -> u32 { (x as f32 + (y as f32 - x as f32) * t).round() as u32 };
     (mix((a >> 16) & 255, (b >> 16) & 255) << 16)
@@ -470,16 +504,58 @@ impl Paint {
         if w <= 0 || h <= 0 {
             return;
         }
+        let r = radius.min(w / 2).min(h / 2).max(0);
+        if r <= 0 {
+            self.fill(x, y, w, h, color);
+            return;
+        }
+        // Draw the shape ourselves instead of using RoundRect: GDI's RoundRect arc differs
+        // between corners (a Windows quirk), which made one corner look rounded and the others
+        // not. Every pixel gets a coverage value from the same corner-circle test, so all four
+        // corners come out identical.
+        for row in 0..h {
+            let inset = corner_inset(row, h, r);
+            if inset * 2 >= w {
+                continue;
+            }
+            let solid_w = w - inset * 2;
+            // Solid middle of the row (one FillRect per row).
+            self.fill(x + inset, y + row, solid_w, 1, color);
+            // Exact partial coverage at both ends of the corner bands.
+            if is_corner_row(row, h, r) {
+                let edge = corner_edge(row, h, r);
+                // Left pixel spans [inset-1, inset]; right pixel spans [w-inset, w-inset+1].
+                let left_cov = (inset as f32 - edge).clamp(0.0, 1.0);
+                let right_cov = left_cov; // mirror-symmetric
+                self.blend_pixel(x + inset - 1, y + row, color, left_cov);
+                self.blend_pixel(x + w - inset, y + row, color, right_cov);
+            }
+        }
+    }
+
+    /// Blends the existing pixel toward `fill` by `cov` (0 = keep, 1 = replace).
+    fn blend_pixel(&self, x: i32, y: i32, fill: u32, cov: f32) {
+        if cov <= 0.02 {
+            return;
+        }
+        let bg = self.get_pixel(x, y);
+        if cov >= 0.98 {
+            self.set_pixel(x, y, fill);
+        } else {
+            self.set_pixel(x, y, mix_color(bg, fill, cov));
+        }
+    }
+
+    fn get_pixel(&self, x: i32, y: i32) -> u32 {
+        // GetPixel returns a COLORREF (0x00BBGGRR); the rest of the drawing code works in
+        // 0x00RRGGBB, so swap the red and blue bytes before mixing.
+        let c = unsafe { windows::Win32::Graphics::Gdi::GetPixel(self.hdc, x, y).0 & 0x00ff_ffff };
+        rgb(c)
+    }
+
+    fn set_pixel(&self, x: i32, y: i32, color: u32) {
         unsafe {
-            let brush = CreateSolidBrush(fg(color));
-            let pen = CreatePen(PS_SOLID, 1, fg(color));
-            let old_b = SelectObject(self.hdc, brush.into());
-            let old_p = SelectObject(self.hdc, pen.into());
-            let _ = RoundRect(self.hdc, x, y, x + w, y + h, radius * 2, radius * 2);
-            SelectObject(self.hdc, old_p);
-            SelectObject(self.hdc, old_b);
-            let _ = DeleteObject(brush.into());
-            let _ = DeleteObject(pen.into());
+            windows::Win32::Graphics::Gdi::SetPixel(self.hdc, x, y, fg(color));
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -701,6 +777,8 @@ impl AppState {
             scroll: 0,
             content_height: 0,
             viewport_height: 0,
+            scrollbar: None,
+            scroll_drag: None,
             selected: None,
             settings_draft: None,
             settings_dirty: false,
@@ -1613,6 +1691,7 @@ fn set_toggle(st: &mut AppState, key: u8, val: bool) {
         3 => d.system_audio = val,
         4 => d.auto_delete = val,
         5 => d.start_with_windows = val,
+        6 => d.clip_any_target = val,
         _ => {}
     }
     st.settings_dirty = true;
@@ -2435,7 +2514,14 @@ thread_local! {
     static THREAD_STATE: std::cell::RefCell<Option<Box<AppState>>> = const { std::cell::RefCell::new(None) };
 }
 fn with_state<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
-    THREAD_STATE.with(|s| s.borrow_mut().as_mut().map(|st| f(st)))
+    // A modal dialog (MessageBoxW, TrackPopupMenu) pumps messages on this same thread while
+    // the caller still holds the state borrow, so the window proc can re-enter here. Ignoring
+    // the nested call keeps the modal's message loop alive instead of panicking on a second
+    // borrow (which used to close the whole app, e.g. when deleting a capture).
+    THREAD_STATE.with(|s| match s.try_borrow_mut() {
+        Ok(mut state) => state.as_mut().map(|st| f(st)),
+        Err(_) => None,
+    })
 }
 
 static TRAY_ICON: Mutex<isize> = Mutex::new(0);
@@ -2733,6 +2819,26 @@ unsafe extern "system" fn wnd_proc(
             });
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            // Keep the vertical-resize cursor while the pointer is over the scrollbar; the
+            // default arrow everywhere else. Returning TRUE stops the class cursor.
+            let over_bar = with_state(|st| {
+                let mut pt = windows::Win32::Foundation::POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut pt);
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                }
+                st.scroll_drag.is_some() || scrollbar_hovered(st, pt.x, pt.y)
+            })
+            .unwrap_or(false);
+            unsafe {
+                let id = if over_bar { IDC_SIZENS } else { IDC_ARROW };
+                if let Ok(cur) = LoadCursorW(None, id) {
+                    let _ = SetCursor(Some(cur));
+                }
+            }
+            LRESULT(1)
+        }
         WM_PAINT => {
             with_state(|st| paint_window(st, hwnd));
             LRESULT(0)
@@ -2744,6 +2850,7 @@ unsafe extern "system" fn wnd_proc(
                 let mut changed = drain_thumbs(st);
                 let before = st.snapshot.clone();
                 st.engine.refresh_target();
+                st.engine.sync_replay_buffer_with_target();
                 if st.shot_mode_none() {
                     let snap = st.engine.snapshot();
                     let cols = (
@@ -2851,6 +2958,15 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let (x, y) = (GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+            // A click on the scrollbar starts a drag (and captures the mouse so it keeps
+            // tracking outside the window). It is handled before the normal hit testing.
+            let grabbed = with_state(|st| scrollbar_grab(st, x, y)).unwrap_or(false);
+            if grabbed {
+                unsafe {
+                    windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                }
+                return LRESULT(0);
+            }
             with_state(|st| {
                 // Suggestion: clicking outside the search field unfocuses it. All clicks commit any active field first.
                 if st.editing_key.is_some() {
@@ -2877,6 +2993,19 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSEMOVE => {
             let (x, y) = (GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+            // Dragging the scrollbar thumb: update the scroll position from the pointer.
+            let dragged = with_state(|st| {
+                if scrollbar_drag(st, y) {
+                    st.invalidate();
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+            if dragged {
+                return LRESULT(0);
+            }
             with_state(|st| {
                 let prev = st.hover;
                 st.hover = Some((x, y));
@@ -2888,6 +3017,15 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let dragging = with_state(|st| st.scroll_drag.take().is_some()).unwrap_or(false);
+            if dragging {
+                unsafe {
+                    let _ = ReleaseMouseCapture();
+                }
+            }
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -4138,6 +4276,7 @@ fn draw_scrollbar(st: &mut AppState, d: &Draw, x: i32, top: i32, height: i32) {
     let _ = st.scroll.max(0);
     let max = (st.content_height - height).max(0);
     if max <= 0 || height <= 0 {
+        st.scrollbar = None;
         return;
     }
     let track_w = d.sc(6);
@@ -4145,8 +4284,70 @@ fn draw_scrollbar(st: &mut AppState, d: &Draw, x: i32, top: i32, height: i32) {
         .clamp(d.sc(34) as f32, height as f32) as i32;
     let travel = (height - thumb_h).max(0);
     let pos = ((st.scroll as f32 / max as f32) * travel as f32).round() as i32;
+    st.scrollbar = Some((x, top, height, pos, thumb_h));
     d.round(x, top, track_w, height, 0x141821, 3);
-    d.round(x, top + pos, track_w, thumb_h, 0x394254, 3);
+    let thumb_color = if st.scroll_drag.is_some() {
+        0x5a6b8a
+    } else {
+        0x394254
+    };
+    d.round(x, top + pos, track_w, thumb_h, thumb_color, 3);
+}
+
+/// Whether the pointer is over the scrollbar track.
+fn scrollbar_hovered(st: &AppState, x: i32, y: i32) -> bool {
+    st.scrollbar
+        .map(|(sx, top, height, _, _)| x >= sx - 4 && x <= sx + 12 && y >= top && y <= top + height)
+        .unwrap_or(false)
+}
+
+/// Pointer down on the scrollbar: start dragging (grab the thumb, or jump the thumb under the
+/// pointer when the track is clicked). Returns true when the click was on the scrollbar.
+fn scrollbar_grab(st: &mut AppState, x: i32, y: i32) -> bool {
+    let Some((sx, top, height, pos, thumb_h)) = st.scrollbar else {
+        return false;
+    };
+    if x < sx - 4 || x > sx + 12 || y < top || y > top + height {
+        return false;
+    }
+    let max = (st.content_height - height).max(0);
+    let travel = (height - thumb_h).max(0);
+    if y >= top + pos && y <= top + pos + thumb_h {
+        // Grab the thumb where it was clicked.
+        st.scroll_drag = Some(y - (top + pos));
+    } else if travel > 0 {
+        // Click on the track: centre the thumb on the pointer and start dragging from there.
+        let thumb_top = (y - top - thumb_h / 2).clamp(0, travel);
+        st.scroll = ((thumb_top as f32 / travel as f32) * max as f32).round() as i32;
+        st.scroll_drag = Some(thumb_h / 2);
+    } else {
+        return false;
+    }
+    st.invalidate();
+    true
+}
+
+/// Pointer move while the scrollbar thumb is held: map the pointer back to a scroll offset.
+fn scrollbar_drag(st: &mut AppState, y: i32) -> bool {
+    let Some(offset) = st.scroll_drag else {
+        return false;
+    };
+    let Some((_sx, top, height, _pos, thumb_h)) = st.scrollbar else {
+        return false;
+    };
+    let max = (st.content_height - height).max(0);
+    let travel = (height - thumb_h).max(0);
+    if travel <= 0 || max <= 0 {
+        return true;
+    }
+    let thumb_top = (y - offset - top).clamp(0, travel);
+    let next = ((thumb_top as f32 / travel as f32) * max as f32).round() as i32;
+    if next != st.scroll {
+        st.scroll = next;
+        return true;
+    }
+    // Still consume the move while dragging even at the ends.
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5758,6 +5959,17 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             draft.direct_capture,
             1,
         );
+        ly = toggle_row(
+            st,
+            d,
+            cx,
+            ly,
+            col_w - d.sc(10),
+            "Clip on any target",
+            "Allow F8 replay clipping on desktop, apps and browsers (default: games only)",
+            draft.clip_any_target,
+            6,
+        );
         let _ = ly;
         let mut ry = sy;
         ry = toggle_row(
@@ -6278,20 +6490,7 @@ fn fps_mode_row(
         BtnStyle::Ghost,
         true,
     );
-    let unlimited = fps == FpsSetting::Unlimited;
-    chips(
-        st,
-        d,
-        control_x + d.sc(250),
-        row2 - d.sc(2),
-        &["Unlimited"],
-        &[unlimited],
-        |_| Action::SetModeFps(record, FpsSetting::Unlimited),
-        |_| false,
-    );
-    let note = if unlimited {
-        "Unlimited: captures as fast as the capture system and encoder allow (no cap). Frames are timestamped from the capture clock with variable durations; the MP4 duration still equals wall time and audio stays in sync."
-    } else if let FpsSetting::Fixed(n) = fps {
+    let note = if let FpsSetting::Fixed(n) = fps {
         if FPS_PRESETS.contains(&n) || (n == 15 && !record) {
             "Higher is smoother but uses more CPU and disk."
         } else {
@@ -6375,8 +6574,11 @@ fn capture_section_height(draft: &Settings, snap: &Snapshot) -> i32 {
     let rep = draft.replay_mode();
     let mut h = 16 + 52; // top padding + title
     h += 52; // clip length
-    h += 50 + 62 + 62 + 10; // fps header + F8 row + F9 row + gap
-    h += 50 + 48 + 48; // resolution header + F8 row + F9 row
+    h += 50; // frame-rate header
+    h += 98 + 98; // F8 + F9 fps rows (chips + custom field/note)
+    h += 10; // gap
+    h += 50; // resolution header
+    h += 48 + 48; // F8 + F9 resolution rows
     h += 62; // scaling row + note
     let bitrate_custom = parse_bitrate_mode(&draft.bitrate_mode) == BitrateMode::Custom;
     h += if bitrate_custom {
@@ -6417,7 +6619,7 @@ fn capture_section_height(draft: &Settings, snap: &Snapshot) -> i32 {
     }
     h += 52 + 52 + 50; // encoder, quality, GPU
     h += 13 + 12; // divider
-    h += 88; // two toggle rows
+    h += 132; // three toggle rows
     h += 16; // bottom padding
     h
 }

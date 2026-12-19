@@ -2,6 +2,38 @@
 
 All notable changes to ClipVault are documented here.
 
+## [0.2.1] - Idle memory and CPU
+
+Branch `perf/idle-memory`. Reduces RAM and CPU usage while idle without changing recording
+quality or the configured replay window.
+
+### Added
+- **`Clip on any target` setting** (default off): when off, the F8 replay buffer only runs
+  while a game is the foreground target, so nothing is buffered on the desktop or in apps and
+  the idle footprint drops sharply. F9 live recording is unaffected. Turn it on to allow
+  clipping on anything on screen.
+- Replay buffer is paused/restarted automatically as the foreground target changes.
+- **Draggable scrollbar** in Settings (and the library view): grab the thumb or click the
+  track to scroll, with a vertical-resize cursor over it.
+- **Smoothed UI shapes**: rounded corners (toggle switches, chips, cards, buttons) are drawn
+  with one exact circle for all four corners and anti-aliased against the panel behind them,
+  without blurring text. GDI's `RoundRect` rounds corners unevenly on Windows (one corner
+  looked rounded while the others were square), so it was replaced with a coverage-based
+  rasterizer.
+
+### Fixed
+- Deleting a capture no longer closes the application: the confirmation dialog used to
+  re-enter the window procedure while the UI state was borrowed, panicking with
+  "RefCell already borrowed".
+- Settings capture-card height now matches the real rows (the FPS rows with their custom
+  field/note were under-counted), so the toggles no longer overlap the Storage card.
+- Removed the "Unlimited" frame-rate option from Settings; legacy "unlimited" values fall
+  back to the default rate.
+
+### Changed
+- Idle footprint on the desktop (no game target) fell from ~82 MB WS / ~74 MB private to
+  ~21 MB WS / ~4 MB private with the default setting, and CPU from ~3.8% to ~1.1%.
+
 ## [0.2.0] - Independent capture settings
 
 Branch `feat/independent-capture-settings`. F8 (replay clip) and F9 (live recording) can now be

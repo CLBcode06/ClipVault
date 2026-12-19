@@ -169,6 +169,24 @@ impl Engine {
         }
     }
 
+    /// Start or stop the replay buffer as the foreground target changes and the
+    /// clip-any-target setting allows. Called from the UI tick, so it never spawns more than
+    /// one buffer: it only acts on an actual state change.
+    pub fn sync_replay_buffer_with_target(self: &Arc<Self>) {
+        if crate::sync::lock(&self.recording).is_some() {
+            // Live recording owns the capture pipeline; the replay buffer stays paused.
+            return;
+        }
+        let target = crate::sync::lock(&self.target).clone();
+        let allowed = self.replay_allowed_for(&target);
+        let running = crate::sync::lock(&self.replay_buffer).is_some();
+        if !allowed && running {
+            self.stop_replay_buffer();
+        } else if allowed && !running {
+            self.start_replay_buffer();
+        }
+    }
+
     pub fn active_target(&self) -> CaptureTarget {
         let recorder_running = crate::sync::lock(&self.recording).is_some();
         if recorder_running {
@@ -390,9 +408,29 @@ impl Engine {
 
     /// (Re)start the rolling replay buffer for the current settings. Called at UI startup and after
     /// saving settings. The buffer only records while idle; F9 live recordings pause it.
+    /// Whether the replay buffer is allowed to run for `target` under the current settings.
+    /// By default (clip_any_target = false) only game targets are buffered, so F8 has nothing
+    /// to save on the desktop or in apps. F9 live recording is unaffected.
+    pub fn replay_allowed_for(&self, target: &CaptureTarget) -> bool {
+        self.active_settings().replay_allowed(target.is_game)
+    }
+
+    /// Stop the rolling replay buffer (if running) and release its audio pipe. The worker
+    /// thread exits on its next `still_current` check.
+    pub fn stop_replay_buffer(&self) {
+        *crate::sync::lock(&self.replay_buffer) = None;
+        *crate::sync::lock(&self.replay_audio) = None;
+        *crate::sync::lock(&self.replay_target) = None;
+        self.replay_started_ms.store(0, Ordering::Relaxed);
+    }
+
     pub fn start_replay_buffer(self: &Arc<Self>) {
         let s = self.active_settings();
         let target = self.active_target();
+        if !self.replay_allowed_for(&target) {
+            self.stop_replay_buffer();
+            return;
+        }
         let rect: RECT = if target.hwnd != 0 {
             game::target_rect(&target)
         } else {
@@ -600,6 +638,17 @@ impl Engine {
     pub fn capture_replay_clip(self: &Arc<Self>) -> bool {
         if crate::sync::lock(&self.recording).is_some() {
             self.set_status("A recording is already in progress - stop it first");
+            return false;
+        }
+        if crate::sync::lock(&self.replay_buffer).is_none() {
+            let target = crate::sync::lock(&self.target).clone();
+            if !self.replay_allowed_for(&target) {
+                self.set_status(
+                    "No game identified - clipping is off (enable 'Clip on any target' in Settings)",
+                );
+                return false;
+            }
+            self.set_status("Replay buffer is not ready yet - try again in a moment");
             return false;
         }
         // Only one F8 save may run at a time: a second save would drain the live buffer again
