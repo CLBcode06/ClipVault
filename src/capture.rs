@@ -261,6 +261,20 @@ pub fn pool_size_for(content_w: u32, content_h: u32) -> (u32, u32) {
     ((content_w.max(2) + 1) & !1, (content_h.max(2) + 1) & !1)
 }
 
+/// True when a WGC frame sized `frame_w` x `frame_h` matches a pool that is currently sized
+/// for `content_w` x `content_h`. Frames from a stale pool (for example one created from the
+/// outer window rect before WGC resized to DWM bounds) must be discarded, not returned.
+fn wgc_frame_matches_pool(
+    pool_size: (u32, u32),
+    content_w: u32,
+    content_h: u32,
+    frame_w: u32,
+    frame_h: u32,
+) -> bool {
+    let desired = pool_size_for(content_w, content_h);
+    pool_size == desired && frame_w == desired.0 && frame_h == desired.1
+}
+
 pub struct WgcCapture {
     pub device: GraphicsDevice,
     pool: Direct3D11CaptureFramePool,
@@ -338,56 +352,66 @@ impl WgcCapture {
 
     pub fn grab(&mut self) -> Result<Frame> {
         unsafe {
-            let mut frame = None;
-            for attempt in 0..30 {
-                match self.pool.TryGetNextFrame() {
-                    Ok(f) => {
-                        frame = Some(f);
-                        break;
-                    }
-                    Err(_) => {
-                        if attempt < 29 {
-                            std::thread::sleep(Duration::from_millis(4));
+            // A frame already queued from an old pool can still carry the old dimensions even
+            // after the content size has settled (or after Recreate). Never hand such a stale
+            // frame to the encoder: it would trigger an encoder rebuild and replay-ring clear.
+            for _ in 0..8 {
+                let mut frame = None;
+                for attempt in 0..30 {
+                    match self.pool.TryGetNextFrame() {
+                        Ok(f) => {
+                            frame = Some(f);
+                            break;
+                        }
+                        Err(_) => {
+                            if attempt < 29 {
+                                std::thread::sleep(Duration::from_millis(4));
+                            }
                         }
                     }
                 }
-            }
-            let frame =
-                frame.ok_or_else(|| anyhow!("No frame arrived from Windows Graphics Capture"))?;
-            let content = frame
-                .ContentSize()
-                .ok()
-                .map(|s| SizeInt32 {
-                    Width: s.Width,
-                    Height: s.Height,
-                })
-                .unwrap_or(SizeInt32 {
-                    Width: self.width as i32,
-                    Height: self.height as i32,
+                let frame = frame
+                    .ok_or_else(|| anyhow!("No frame arrived from Windows Graphics Capture"))?;
+                let content = frame
+                    .ContentSize()
+                    .ok()
+                    .map(|s| SizeInt32 {
+                        Width: s.Width,
+                        Height: s.Height,
+                    })
+                    .unwrap_or(SizeInt32 {
+                        Width: self.width as i32,
+                        Height: self.height as i32,
+                    });
+                let w = content.Width.max(2) as u32;
+                let h = content.Height.max(2) as u32;
+                let surface: IDirect3DSurface = frame.Surface()?;
+                let access: windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess =
+                    surface.cast()?;
+                let tex: ID3D11Texture2D = access.GetInterface()?;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                tex.GetDesc(&mut desc);
+                let real_w = if desc.Width > 0 { desc.Width } else { w };
+                let real_h = if desc.Height > 0 { desc.Height } else { h };
+                if !wgc_frame_matches_pool(self.pool_size, w, h, real_w, real_h) {
+                    drop(tex);
+                    drop(frame);
+                    self.resize_pool(w, h)?;
+                    continue;
+                }
+                let frame_out = self.copy_texture(&tex, real_w, real_h)?;
+                drop(tex);
+                drop(frame);
+                self.width = real_w;
+                self.height = real_h;
+                return Ok(match self.output {
+                    Some(out) => out.apply(frame_out),
+                    None => frame_out,
                 });
-            let w = content.Width.max(2) as u32;
-            let h = content.Height.max(2) as u32;
-            let surface: IDirect3DSurface = frame.Surface()?;
-            let access: windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess =
-                surface.cast()?;
-            let tex: ID3D11Texture2D = access.GetInterface()?;
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            tex.GetDesc(&mut desc);
-            let real_w = if desc.Width > 0 { desc.Width } else { w };
-            let real_h = if desc.Height > 0 { desc.Height } else { h };
-            let frame_out = self.copy_texture(&tex, real_w, real_h)?;
-            drop(tex);
-            drop(frame);
-            self.width = real_w;
-            self.height = real_h;
-            // The window may have been resized: recreate the pool so the next frames arrive at
-            // the new content size instead of the old pool size. Errors here are reported and the
-            // old pool keeps working until the next grab.
-            self.resize_pool(w, h)?;
-            Ok(match self.output {
-                Some(out) => out.apply(frame_out),
-                None => frame_out,
-            })
+            }
+            Err(anyhow!(
+                "Windows Graphics Capture kept delivering frames with a mismatched size"
+            ))
         }
     }
 
@@ -1280,5 +1304,50 @@ mod tests {
         assert_eq!(super::pool_size_for(1, 1), (2, 2));
         assert_eq!(super::pool_size_for(1920, 1080), (1920, 1080));
         assert_eq!(super::pool_size_for(3840, 2160), (3840, 2160));
+    }
+
+    #[test]
+    fn wgc_discards_frames_from_a_stale_pool_or_wrong_content_size() {
+        // Matching content size and pool/frame dimensions are accepted.
+        assert!(super::wgc_frame_matches_pool(
+            (1920, 1032),
+            1920,
+            1032,
+            1920,
+            1032
+        ));
+        // A stale pool created from outer GetWindowRect dimensions (includes DWM borders)
+        // must be rejected so the capture resizes the pool instead of returning it.
+        assert!(!super::wgc_frame_matches_pool(
+            (1936, 1048),
+            1920,
+            1032,
+            1936,
+            1048
+        ));
+        // Even after the pool was resized, a stale queued frame at the old texture size is
+        // rejected until a frame matching the new pool dimensions arrives.
+        assert!(!super::wgc_frame_matches_pool(
+            (1920, 1032),
+            1920,
+            1032,
+            1936,
+            1048
+        ));
+        // Odd content sizes round up to the even pool size; the delivered frame must use it.
+        assert!(super::wgc_frame_matches_pool(
+            (1920, 1032),
+            1919,
+            1031,
+            1920,
+            1032
+        ));
+        assert!(!super::wgc_frame_matches_pool(
+            (1920, 1032),
+            1919,
+            1031,
+            1919,
+            1031
+        ));
     }
 }

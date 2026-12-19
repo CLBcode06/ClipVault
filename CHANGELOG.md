@@ -2,6 +2,45 @@
 
 All notable changes to ClipVault are documented here.
 
+## [0.3.1] - Hardware encoder detection and capture stability
+
+Compatible fixes for the encoded H.264/AAC replay buffer introduced in 0.3.0.
+
+### Fixed
+- **Hardware H.264 detection** (`src/live_encode.rs`): the hardware-first MFT enumeration now
+  requests `MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER` instead of `SYNCMFT`, which
+  could select Microsoft's software H.264 encoder while labelling it as hardware. The reported
+  hardware flag now follows the flags that selected the MFT, and the chosen encoder's friendly
+  name and hardware/software status are written to the log. If no hardware encoder is found,
+  the continuous encoded replay ring is not started and the JPEG replay path is used.
+- **Asynchronous hardware encoder support** (`src/live_encode.rs`): hardware H.264 encoder MFTs
+  are unlocked and driven through their `METransformNeedInput` / `METransformHaveOutput` events,
+  including output type renegotiation after a stream-change response.
+- **Hardware encoder startup probe** (`src/live_encode.rs`): each hardware candidate is
+  probe-encoded with synthetic frames before it is selected, and rebuilt cleanly after a
+  successful probe. A MFT that activates but then fails during encoding is rejected and
+  selection falls through to the next hardware candidate, software fallback, or JPEG replay.
+  Asynchronous encoder event waits are bounded so a stalled transform cannot hang startup.
+- **Encoded replay ring lifecycle** (`src/engine.rs`): the encoded replay buffer now counts as
+  running when syncing the replay buffer with the foreground target, so the UI tick does not
+  restart it continuously. The ring's H.264 sequence header is refreshed when a hardware MFT
+  emits it after the first stream-change negotiation.
+- **WGC frame-size stability** (`src/capture.rs`, `src/game.rs`): replay capture now uses the
+  DWM extended frame bounds (excluding invisible resize borders) and discards stale frames from
+  an old WGC frame pool until the pool matches the reported content size. Transient size
+  mismatches can no longer alternate frames between encoder sizes, recreate the H.264 encoder,
+  and clear the replay ring during `--self-test` or normal capture.
+
+### Changed
+- **Hardware-only continuous replay ring**: one hardware H.264 Media Foundation encoder per
+  replay session. Recreated (and the ring cleared) when the capture target or its size changes.
+  When no hardware H.264 encoder is available, the JPEG replay path is used instead of running
+  a software encoder continuously in the background.
+
+### Notes
+- The saved clip uses the F8 replay mode's bitrate and resolution and AAC audio.
+- Replay duration, 48 kHz audio and A/V pairing are unchanged.
+
 ## [0.3.0] - Encoded replay buffer
 
 Branch `feat/h264-replay-buffer`. F8 saves faster and the replay buffer uses far less memory

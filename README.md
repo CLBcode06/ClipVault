@@ -32,10 +32,12 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
   titles, applications, and desktop; files are automatically grouped and named.
 - **Rolling pre-roll replay buffer**: the last N seconds of screen and audio are kept in the
   background; F8 saves exactly that footage. On v0.3.0 the buffer continuously encodes each
-  frame once with a hardware-preferred H.264 Media Foundation encoder (48 kHz stereo AAC for
+  frame once with a hardware H.264 Media Foundation encoder (48 kHz stereo AAC for
   audio) and stores the finished access units in a keyframe-aligned ring, so F8 remuxes the
-  clip into an MP4 instead of decoding and re-encoding it. When no H.264 encoder is available
-  the previous JPEG-frame + PCM replay buffer is used unchanged. The replay payload (encoded
+  clip into an MP4 instead of decoding and re-encoding it. Hardware encoder candidates are
+  probe-encoded at startup and rejected if they cannot produce output. When no hardware H.264
+  encoder is available the previous JPEG-frame + PCM replay buffer is used unchanged instead of
+  running a software encoder continuously in the background. The replay payload (encoded
   video + audio, or JPEG frames + audio PCM on the fallback path) is capped at a hard
   **96 MiB**, shared by the live buffer and any in-flight F8 save job; when the cap is
   reached the oldest data is evicted, so high-resolution/high-entropy content can hold a
