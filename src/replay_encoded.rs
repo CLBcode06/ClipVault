@@ -56,6 +56,10 @@ pub struct EncodedDrain {
     pub width: u32,
     pub height: u32,
     pub video_codec: String,
+    /// SPS/PPS from the encoder, needed to remux without re-encoding.
+    pub sequence_header: Vec<u8>,
+    /// AAC AudioSpecificConfig (MF_MT_USER_DATA), empty for a video-only clip.
+    pub audio_user_data: Vec<u8>,
     memory: Option<Arc<ReplayMemory>>,
     charged: usize,
 }
@@ -83,6 +87,8 @@ pub struct EncodedReplayBuffer {
     width: u32,
     height: u32,
     video_codec: String,
+    sequence_header: Vec<u8>,
+    audio_user_data: Vec<u8>,
     video: VecDeque<EncodedSample>,
     audio: VecDeque<EncodedAudio>,
     buffered_bytes: usize,
@@ -108,6 +114,8 @@ impl EncodedReplayBuffer {
             width: width.max(2),
             height: height.max(2),
             video_codec: video_codec.to_string(),
+            sequence_header: Vec::new(),
+            audio_user_data: Vec::new(),
             video: VecDeque::new(),
             audio: VecDeque::new(),
             buffered_bytes: 0,
@@ -295,6 +303,8 @@ impl EncodedReplayBuffer {
                 width: self.width,
                 height: self.height,
                 video_codec: self.video_codec.clone(),
+                sequence_header: self.sequence_header.clone(),
+                audio_user_data: self.audio_user_data.clone(),
                 memory: Some(self.memory.clone()),
                 charged: 0,
             };
@@ -307,9 +317,17 @@ impl EncodedReplayBuffer {
             width: self.width,
             height: self.height,
             video_codec: self.video_codec.clone(),
+            sequence_header: self.sequence_header.clone(),
+            audio_user_data: self.audio_user_data.clone(),
             memory: Some(self.memory.clone()),
             charged,
         }
+    }
+
+    /// Record the encoder's SPS/PPS and AAC config so a later drain can be remuxed.
+    pub fn set_codec_config(&mut self, sequence_header: &[u8], audio_user_data: &[u8]) {
+        self.sequence_header = sequence_header.to_vec();
+        self.audio_user_data = audio_user_data.to_vec();
     }
 
     /// Drop everything and return the bytes to the shared budget.

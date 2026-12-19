@@ -3,6 +3,7 @@ use crate::capture::{self, RecorderConfig, RecorderControl};
 use crate::catalog::default_rules;
 use crate::game;
 use crate::library::{now_millis, parse_png_size, sanitize_filename, slugify, stamp_now, Library};
+use crate::live_encode::{AudioEncoder, VideoEncoder};
 use crate::models::*;
 use crate::replay::ReplayBuffer;
 use crate::replay_encoded::EncodedReplayBuffer;
@@ -424,6 +425,7 @@ impl Engine {
     /// thread exits on its next `still_current` check.
     pub fn stop_replay_buffer(&self) {
         *crate::sync::lock(&self.replay_buffer) = None;
+        *crate::sync::lock(&self.replay_encoded_buffer) = None;
         *crate::sync::lock(&self.replay_audio) = None;
         *crate::sync::lock(&self.replay_target) = None;
         self.replay_started_ms.store(0, Ordering::Relaxed);
@@ -454,6 +456,56 @@ impl Engine {
         let audio = Arc::new(Mutex::new(audio_pipe));
         // One shared replay memory account across the live buffer and any in-flight save jobs.
         let (out_w, out_h) = crate::capture_mode::output_size(w, h, &mode);
+        let prefer_h264 = s.encoder != "H.265";
+        let bitrate = s.mode_bitrate_bps(&mode);
+        let audio_bitrate = 24_000u32 * 8;
+        // Try the v0.3.0 continuous-encoding path first: it needs a working encoder up front.
+        // Any failure falls back to the proven JPEG replay buffer so F8 keeps working.
+        let encoded = (|| -> Result<(VideoEncoder, AudioEncoder)> {
+            let ve = VideoEncoder::new(out_w, out_h, nominal_fps, bitrate, prefer_h264)?;
+            let ae = AudioEncoder::new(audio_bitrate)?;
+            Ok((ve, ae))
+        })();
+        if let Ok((video_enc, audio_enc)) = encoded {
+            // Encoded path.
+            let buffer = Arc::new(Mutex::new(EncodedReplayBuffer::new(
+                s.max_clip_seconds as f64,
+                nominal_fps,
+                out_w,
+                out_h,
+                "H.264",
+                self.replay_memory.clone(),
+            )));
+            {
+                let mut b = crate::sync::lock(&buffer);
+                b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
+            }
+            *crate::sync::lock(&self.replay_encoded_buffer) = Some(buffer.clone());
+            *crate::sync::lock(&self.replay_buffer) = None;
+            *crate::sync::lock(&self.replay_audio) = Some(audio.clone());
+            *crate::sync::lock(&self.replay_target) = Some(target.clone());
+            self.replay_started_ms
+                .store(now_millis().max(0) as u64, Ordering::Relaxed);
+            self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
+            let engine = Arc::clone(self);
+            let spawned = std::thread::Builder::new()
+                .name("clipvault-replay".into())
+                .stack_size(32 * 1024 * 1024)
+                .spawn(move || {
+                    engine.replay_loop_encoded(
+                        buffer, audio, target, rect, fps, mode, video_enc, audio_enc, out_w, out_h,
+                        bitrate,
+                    );
+                });
+            if let Err(e) = spawned {
+                crate::log::error(format!("Replay buffer could not start: {e}"));
+                self.set_status(format!("Replay buffer could not start: {e}"));
+            }
+            return;
+        } else {
+            crate::log::warn("Continuous H.264 encoder unavailable; using JPEG replay buffer");
+        }
+
         let buffer = Arc::new(Mutex::new(ReplayBuffer::with_memory(
             s.max_clip_seconds as f64,
             nominal_fps,
@@ -602,6 +654,155 @@ impl Engine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn replay_loop_encoded(
+        self: Arc<Self>,
+        buffer: Arc<Mutex<EncodedReplayBuffer>>,
+        audio: Arc<Mutex<crate::audio::AudioPipe>>,
+        initial_target: CaptureTarget,
+        _rect: RECT,
+        fps: crate::capture_mode::FpsSetting,
+        mode: crate::capture_mode::ModeConfig,
+        mut video_enc: VideoEncoder,
+        mut audio_enc: AudioEncoder,
+        out_w: u32,
+        out_h: u32,
+        bitrate: u32,
+    ) {
+        let s = self.active_settings();
+        let mut current_target = initial_target;
+        let mut capture = Self::open_replay_capture(&current_target, &s, &mode);
+        let nominal_fps = fps.nominal().unwrap_or(60).max(1);
+        let chunk_frames = (crate::audio::SAMPLE_RATE / nominal_fps).max(1) as usize;
+        let mut pcm_f32: Vec<f32> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
+        let mut pcm16: Vec<i16> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
+        let mut last_frame: Option<capture::Frame> = None;
+        let unlimited = matches!(fps, crate::capture_mode::FpsSetting::Unlimited);
+        let target_check_frames = nominal_fps.max(1);
+        let clock_start = std::time::Instant::now();
+        let mut last_pts_us = 0u64;
+        let mut since_target_check = 0u32;
+        let _ = (out_w, out_h);
+        loop {
+            let still_current = crate::sync::lock(&self.replay_encoded_buffer)
+                .as_ref()
+                .map(|b| Arc::ptr_eq(b, &buffer))
+                .unwrap_or(false);
+            if !still_current {
+                break;
+            }
+            if crate::sync::lock(&self.recording).is_some() {
+                {
+                    let mut b = crate::sync::lock(&buffer);
+                    b.clear();
+                }
+                last_frame = None;
+                std::thread::sleep(Duration::from_millis(30));
+                continue;
+            }
+            if !unlimited {
+                // No is_due on encoded buffer; pace by nominal fps.
+            }
+            since_target_check += 1;
+            if since_target_check >= target_check_frames {
+                since_target_check = 0;
+                let fresh = crate::sync::lock(&self.target).clone();
+                if !fresh.title.is_empty()
+                    && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
+                {
+                    current_target = fresh;
+                    // Reset encoders + buffer on target/size change.
+                    let rect: RECT = if current_target.hwnd != 0 {
+                        game::target_rect(&current_target)
+                    } else {
+                        game::highlighted_rect(0)
+                    };
+                    let w = (rect.right - rect.left).max(2) as u32;
+                    let h = (rect.bottom - rect.top).max(2) as u32;
+                    let (nw, nh) = crate::capture_mode::output_size(w, h, &mode);
+                    if nw != video_enc.width() || nh != video_enc.height() {
+                        if let (Ok(ve), Ok(ae)) = (
+                            VideoEncoder::new(nw, nh, nominal_fps, bitrate, true),
+                            AudioEncoder::new(24_000 * 8),
+                        ) {
+                            video_enc = ve;
+                            audio_enc = ae;
+                            let mut b = crate::sync::lock(&buffer);
+                            b.clear();
+                            b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
+                        }
+                    }
+                    capture = Self::open_replay_capture(&current_target, &s, &mode);
+                    *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
+                    last_frame = None;
+                    let mut b = crate::sync::lock(&buffer);
+                    b.clear();
+                }
+            }
+            let now_us = clock_start.elapsed().as_micros() as u64;
+            let want_frames = if unlimited {
+                (((now_us.saturating_sub(last_pts_us)) as usize
+                    * crate::audio::SAMPLE_RATE as usize
+                    / 1_000_000)
+                    .max(1))
+                .min(crate::audio::SAMPLE_RATE as usize)
+            } else {
+                chunk_frames
+            };
+            pcm_f32.clear();
+            let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
+            pcm_f32.extend_from_slice(&a.next_chunk(want_frames));
+            pcm16.clear();
+            pcm16.extend(
+                pcm_f32
+                    .iter()
+                    .map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16),
+            );
+            let captured = capture.grab();
+            let frame = match captured {
+                Ok(f) => {
+                    last_frame = Some(f);
+                    last_frame.as_ref()
+                }
+                Err(_) => last_frame.as_ref(),
+            };
+            if let Some(f) = frame {
+                let pts_100ns = if unlimited {
+                    now_us as i64 * 10
+                } else {
+                    // nominal: use frame index * frame dur; approximate with now
+                    (now_us as i64 / 100) * 100
+                };
+                // Encode video. The encoder's own timestamps are kept (they are monotonic and
+                // already account for reordering); the ring rebases them when drained.
+                if let Ok(vid_samples) = video_enc.encode(&f.bgra, f.stride) {
+                    let mut b = crate::sync::lock(&buffer);
+                    for sample in vid_samples {
+                        b.push_video(sample);
+                    }
+                    drop(b);
+                }
+                // Encode audio with its own timeline so A/V stay paired.
+                if let Ok(aud_samples) = audio_enc.encode(&pcm16) {
+                    let mut b = crate::sync::lock(&buffer);
+                    for sample in aud_samples {
+                        b.push_audio(sample);
+                    }
+                    drop(b);
+                }
+                let _ = pts_100ns;
+                if unlimited {
+                    last_pts_us = now_us;
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
+            }
+            if !unlimited {
+                std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
+            }
+        }
+    }
+
     fn open_replay_capture(
         target: &CaptureTarget,
         s: &Settings,
@@ -644,6 +845,10 @@ impl Engine {
         if crate::sync::lock(&self.recording).is_some() {
             self.set_status("A recording is already in progress - stop it first");
             return false;
+        }
+        // v0.3.0 encoded path: remux already-encoded samples instead of re-encoding JPEGs.
+        if crate::sync::lock(&self.replay_encoded_buffer).is_some() {
+            return self.capture_replay_clip_encoded();
         }
         if crate::sync::lock(&self.replay_buffer).is_none() {
             let target = crate::sync::lock(&self.target).clone();
@@ -748,6 +953,82 @@ impl Engine {
         if let Err(e) = spawned {
             self.replay_save_gate.release();
             crate::log::error(format!("Could not start replay encoder thread: {e}"));
+            self.set_status(format!("Could not start replay encoder: {e}"));
+            return false;
+        }
+        true
+    }
+
+    /// F8 save from the encoded ring: drain finished H.264/AAC samples and remux them into an
+    /// MP4. No decode or re-encode happens here, so the save is a fast copy.
+    fn capture_replay_clip_encoded(self: &Arc<Self>) -> bool {
+        if !self.replay_save_gate.try_acquire() {
+            self.set_status("A clip is already being saved - please wait for it to finish");
+            return false;
+        }
+        let ready = {
+            let b = crate::sync::lock(&self.replay_encoded_buffer);
+            b.as_ref().map(|buf| {
+                let b = crate::sync::lock(buf);
+                (b.video_count(), b.has_keyframe(), b.current_seconds())
+            })
+        };
+        let (frames, has_key, secs) = ready.unwrap_or((0, false, 0.0));
+        if frames < 2 || !has_key {
+            self.replay_save_gate.release();
+            self.set_status(format!(
+                "Replay buffer is still filling ({secs:.1}s of {}s) - try again",
+                self.active_settings().max_clip_seconds
+            ));
+            return false;
+        }
+        let drain = {
+            let b = crate::sync::lock(&self.replay_encoded_buffer);
+            b.as_ref().map(|buf| crate::sync::lock(buf).drain())
+        }
+        .expect("encoded buffer existed above");
+        let s = self.active_settings();
+        let target = crate::sync::lock(&self.replay_target)
+            .clone()
+            .unwrap_or_else(|| self.active_target());
+        let tmp_dir = crate::sync::lock(&self.lib).temp_dir();
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let seq = self.replay_save_seq.fetch_add(1, Ordering::Relaxed);
+        let out_path = tmp_dir.join(replay_temp_name(std::process::id(), seq));
+        self.set_status("Saving clip from replay buffer…");
+        let engine = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("clipvault-replay-mux".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let bitrate = s.mode_bitrate_bps(&s.replay_mode());
+                let fps = drain.fps.max(1);
+                let seconds = drain.seconds;
+                let result = crate::live_encode::mux_drain_to_mp4(&out_path, &drain, bitrate, fps);
+                match result {
+                    Ok(()) => match engine.finalize_clip(&out_path, &target, seconds) {
+                        Ok(item) => engine.set_status(format!(
+                            "Clip saved from previous {:.1}s - {}",
+                            item.duration_seconds, item.game
+                        )),
+                        Err(e) => {
+                            crate::log::error(format!("Could not save clip: {e:#}"));
+                            let _ = std::fs::remove_file(&out_path);
+                            engine.set_status(format!("Could not save clip: {e}"));
+                        }
+                    },
+                    Err(e) => {
+                        crate::log::error(format!("Replay remux failed: {e:#}"));
+                        let _ = std::fs::remove_file(&out_path);
+                        engine.set_status(format!("Clip encoding failed: {e}"));
+                    }
+                }
+                engine.replay_save_gate.release();
+                engine.post_refresh();
+            });
+        if let Err(e) = spawned {
+            self.replay_save_gate.release();
+            crate::log::error(format!("Could not start replay mux thread: {e}"));
             self.set_status(format!("Could not start replay encoder: {e}"));
             return false;
         }
