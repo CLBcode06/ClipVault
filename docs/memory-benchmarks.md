@@ -10,6 +10,21 @@ Replay-buffer figures come from a deterministic harness that pushes 450 syntheti
 counters (JPEG payload + audio PCM). The synthetic frames are high-entropy, so they compress
 worse than typical gameplay; the *relative* comparison between the two builds is the point.
 
+## Benchmark method (v0.1.6+)
+
+`cargo bench --bench replay_memory -- --runs 10` repeats every measurement 10 times and
+prints the **median** and **min..max range** for timing (the allocation count and requested
+bytes are deterministic and identical across runs), together with environment details
+(OS, architecture, build profile, CPU count, `rustc` version, Windows version, package
+version) and an after-save retention check (live queue capacity left allocated after a drain,
+and shared-account bytes charged while a save job holds a drain vs after release). Do not
+quote a single run as a result: run with at least 5 runs and report the median and range.
+
+The process figures in the tables below were recorded before this harness existed and are
+**single runs** on one machine; treat them as indicative, not precise. On the noisy
+shared-CI path the benchmark runs only manually or on a weekly schedule
+(`.github/workflows/bench.yml`).
+
 > Environment notes: the test session runs on a 1920x1080 display, so the 1440p/4K process
 > figures cannot be captured through a real window (the foreground window on this machine is a
 > 1312x848/1936x1040 browser window); 1440p/4K replay numbers are therefore measured on the
