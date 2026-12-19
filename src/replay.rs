@@ -153,8 +153,8 @@ mod tests {
         assert_eq!(buffer.frame_count(), 0);
         assert_eq!(buffer.frames.capacity(), 0);
         assert_eq!(buffer.audio.capacity(), 0);
-        assert!(frame_capacity >= drained.frames.capacity());
-        assert!(audio_capacity >= drained.audio.capacity());
+        assert_eq!(frame_capacity, drained.frames.capacity());
+        assert_eq!(audio_capacity, drained.audio.capacity());
     }
 
     #[test]
