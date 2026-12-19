@@ -32,6 +32,10 @@ pub struct Engine {
     pub replay_fps: AtomicU64,
     pub replay_audio: Mutex<Option<Arc<Mutex<crate::audio::AudioPipe>>>>,
     pub replay_target: Mutex<Option<CaptureTarget>>,
+    /// One F8 replay save at a time; a second press while a save is running is rejected.
+    pub replay_save_gate: SaveGate,
+    /// Monotonic counter used to give each F8 save its own temporary MP4 path.
+    pub replay_save_seq: AtomicU64,
     pub status: Mutex<String>,
     pub started_at: i64,
     pub adapters: Mutex<Vec<AdapterInfo>>,
@@ -64,6 +68,8 @@ impl Engine {
             replay_fps: AtomicU64::new(30),
             replay_audio: Mutex::new(None),
             replay_target: Mutex::new(None),
+            replay_save_gate: SaveGate::new(),
+            replay_save_seq: AtomicU64::new(0),
             status: Mutex::new(status),
             started_at: now_millis(),
             adapters: Mutex::new(adapters),
@@ -320,21 +326,39 @@ impl Engine {
     /// F8 "Capture clip": encode the previous N seconds from the rolling replay buffer into an MP4.
     pub fn capture_replay_clip(self: &Arc<Self>) -> bool {
         if self.recording.lock().unwrap().is_some() { self.set_status("A recording is already in progress - stop it first"); return false; }
-        let result = { let mut b = self.replay_buffer.lock().unwrap(); b.as_ref().map(|buf| buf.lock().unwrap().drain()) };
-        let Some(drain) = result else { self.set_status("Replay buffer is not ready yet - try again in a moment"); return false; };
-        if drain.frames.len() < 2 {
-            self.set_status(format!("Replay buffer is still filling ({:.1}s of {}s) - try again", drain.seconds, self.active_settings().max_clip_seconds));
+        // Only one F8 save may run at a time: a second save would drain the live buffer again
+        // and (previously) deleted the first save's temporary file while it was still encoding.
+        if !self.replay_save_gate.try_acquire() {
+            self.set_status("A clip is already being saved - please wait for it to finish");
             return false;
         }
+        // Check that there is enough footage before draining so a rejected F8 does not discard
+        // the live buffer.
+        let frames_ready = { let b = self.replay_buffer.lock().unwrap(); b.as_ref().map(|buf| buf.lock().unwrap().frame_count()).unwrap_or(0) };
+        if frames_ready == 0 {
+            self.replay_save_gate.release();
+            self.set_status("Replay buffer is not ready yet - try again in a moment");
+            return false;
+        }
+        if frames_ready < 2 {
+            let secs = { let b = self.replay_buffer.lock().unwrap(); b.as_ref().map(|buf| buf.lock().unwrap().current_seconds()).unwrap_or(0.0) };
+            self.replay_save_gate.release();
+            self.set_status(format!("Replay buffer is still filling ({:.1}s of {}s) - try again", secs, self.active_settings().max_clip_seconds));
+            return false;
+        }
+        let drain = { let mut b = self.replay_buffer.lock().unwrap(); b.as_ref().map(|buf| buf.lock().unwrap().drain()) }
+            .expect("replay buffer existed above");
         let s = self.active_settings();
         // Use the target the buffered footage actually came from rather than whatever window is
         // focused when F8 is pressed (usually ClipVault itself for the in-app button).
         let target = self.replay_target.lock().unwrap().clone().unwrap_or_else(|| self.active_target());
-        let fps = drain.fps.max(1);
+        let _fps = drain.fps.max(1);
         let tmp_dir = self.lib.lock().unwrap().temp_dir();
         let _ = std::fs::create_dir_all(&tmp_dir);
-        let out_path = tmp_dir.join(format!("replay_{}.mp4", std::process::id()));
-        let _ = std::fs::remove_file(&out_path);
+        // Unique temporary file per save: saves can take tens of seconds and the replay buffer
+        // keeps running meanwhile, so a fixed per-PID name would collide with the next save.
+        let seq = self.replay_save_seq.fetch_add(1, Ordering::Relaxed);
+        let out_path = tmp_dir.join(replay_temp_name(std::process::id(), seq));
         self.set_status("Saving clip from replay buffer…");
         let engine = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("clipvault-replay-save".into()).stack_size(48 * 1024 * 1024).spawn(move || {
@@ -350,8 +374,14 @@ impl Engine {
                 },
                 Err(e) => { let _ = std::fs::remove_file(&out_path); engine.set_status(format!("Clip encoding failed: {e}")); }
             }
+            engine.replay_save_gate.release();
+            engine.post_refresh();
         });
-        if let Err(e) = spawned { self.set_status(format!("Could not start replay encoder: {e}")); return false; }
+        if let Err(e) = spawned {
+            self.replay_save_gate.release();
+            self.set_status(format!("Could not start replay encoder: {e}"));
+            return false;
+        }
         true
     }
 
@@ -570,4 +600,48 @@ pub fn probe_mp4_size(path: &PathBuf) -> Option<(u32, u32)> {
 }
 
 // Recording timer is polled by the UI message loop via Engine::tick().
+
+/// Single-permit, non-blocking gate used to reject a second F8 save while one is encoding.
+pub struct SaveGate(AtomicBool);
+
+impl SaveGate {
+    pub fn new() -> Self { Self(AtomicBool::new(false)) }
+    /// Returns true if this caller acquired the gate; false if a save is already running.
+    pub fn try_acquire(&self) -> bool { self.0.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() }
+    pub fn release(&self) { self.0.store(false, Ordering::Release); }
+    pub fn is_held(&self) -> bool { self.0.load(Ordering::Acquire) }
+}
+
+/// Temporary MP4 name for an F8 save. Each save gets a fresh sequence number so concurrent or
+/// back-to-back saves never share a file while an encoder is still writing to it.
+pub fn replay_temp_name(pid: u32, seq: u64) -> String {
+    format!("replay_{pid}_{seq}.mp4")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_gate_rejects_a_second_concurrent_save() {
+        let gate = SaveGate::new();
+        assert!(gate.try_acquire());
+        assert!(gate.is_held());
+        assert!(!gate.try_acquire(), "a second save must be rejected while one is running");
+        gate.release();
+        assert!(!gate.is_held());
+        assert!(gate.try_acquire(), "gate must be reusable after the first save finishes");
+    }
+
+    #[test]
+    fn replay_temp_names_never_collide() {
+        let a = replay_temp_name(1234, 0);
+        let b = replay_temp_name(1234, 1);
+        let c = replay_temp_name(5678, 0);
+        assert_ne!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(replay_temp_name(1234, 0), a);
+        assert!(a.starts_with("replay_") && a.ends_with(".mp4"));
+    }
+}
 
