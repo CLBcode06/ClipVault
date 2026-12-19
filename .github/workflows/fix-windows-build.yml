@@ -1,0 +1,43 @@
+name: Fix branch Windows build
+
+on:
+  push:
+    branches:
+      - fix/replay-fps-clipping-notifications
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-release:
+    name: Build ClipVault for Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v7
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build release executable
+        run: cargo build --locked --release
+      - name: Package executable and checksum
+        shell: pwsh
+        run: |
+          $stage = "ClipVault-fix-win64"
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item "target/release/clipvault.exe" "$stage/ClipVault.exe"
+          foreach ($f in @("README.md", "CHANGELOG.md", "LICENSE")) {
+            if (Test-Path $f) { Copy-Item $f "$stage/$f" }
+          }
+          $hash = (Get-FileHash "$stage/ClipVault.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  ClipVault.exe" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
+          Compress-Archive -Path "$stage/*" -DestinationPath "ClipVault-fix-win64.zip"
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v7
+        with:
+          name: ClipVault-fix-win64
+          path: ClipVault-fix-win64.zip
+          if-no-files-found: error
