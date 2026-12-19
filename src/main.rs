@@ -97,17 +97,18 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     engine.refresh_target();
     let snap = engine.snapshot();
     let mut lines = vec![
-        format!("ClipVault {} self-test OK", env!("CARGO_PKG_VERSION")),
+        format!("ClipVault {} self-test", env!("CARGO_PKG_VERSION")),
         format!("library_root={}", root.display()),
         format!("adapters={}", adapters.len()),
         format!("audio_devices={}", audio.len()),
         format!("target={} [{}] {}x{}", snap.target.title, snap.target.category, snap.target.width, snap.target.height),
         format!("items={}", snap.library.items.len()),
     ];
+    let mut failures: Vec<String> = Vec::new();
     // Verify real screenshot capture (used on the first Ctrl+F10 press).
     if let Ok(item) = engine.take_screenshot(None) {
         lines.push(format!("screenshot={} {}x{} {} bytes", item.file, item.width, item.height, item.size_bytes));
-    } else { lines.push("screenshot=FAILED".into()); }
+    } else { lines.push("screenshot=FAILED".into()); failures.push("screenshot capture failed".into()); }
     // Verify short MP4 recording (saves a real H.264 clip).
     let mut settings = engine.active_settings();
     settings.max_clip_seconds = 2;
@@ -140,8 +141,11 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
         };
         match player::ClipPlayer::open(&path) {
             Ok(p) => lines.push(format!("live_clip_player=duration={:.2}s {}x{} audio_track={} audio_error={}", p.duration, p.width, p.height, p.has_audio, p.audio_error.clone().unwrap_or_else(|| "none".into()))),
-            Err(e) => lines.push(format!("live_clip_player=FAILED {e:#}")),
+            Err(e) => { lines.push(format!("live_clip_player=FAILED {e:#}")); failures.push(format!("live clip could not be opened: {e:#}")); }
         }
+    } else {
+        lines.push("live_clip=FAILED no clip was saved within 25 seconds".into());
+        failures.push("live recording did not produce a clip within 25 seconds".into());
     }
     // Probe real audio endpoints (microphone + system loopback) without requiring both to exist.
     {
@@ -176,6 +180,9 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
         let buf_info = engine.replay_buffer.lock().ok().and_then(|b| b.as_ref().map(|b| { let g = b.lock().unwrap(); (g.frame_count(), g.current_seconds(), g.fps(), g.buffered_bytes()) }));
         let started = engine.capture_replay_clip();
         lines.push(format!("replay_buffer_started={started} replay_elapsed={:.1} buffer(frames,seconds,fps,buffered_bytes)={:?}", engine.snapshot().replay_elapsed, buf_info));
+        if !started {
+            failures.push("replay buffer did not contain enough frames to start saving".into());
+        }
         let save_start = std::time::Instant::now();
         let mut replay_saved = false;
         while save_start.elapsed() < std::time::Duration::from_secs(25) {
@@ -217,12 +224,24 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
                         p.seek_to(0.0);
                         lines.push(format!("in_app_player=opened {open_info} played_to={adv:.2}s ticks={ticks} seek_mid={mid:.2}s seek_back={:.2}s", p.current_time));
                     }
-                    Err(e) => lines.push(format!("in_app_player=FAILED {e:#}")),
+                    Err(e) => { lines.push(format!("in_app_player=FAILED {e:#}")); failures.push(format!("replay clip could not be opened: {e:#}")); }
                 }
+            } else {
+                failures.push("replay clip was indexed but could not be located".into());
             }
-        } else { lines.push(format!("replay_clip=FAILED status={}", snap.status)); }
+        } else {
+            lines.push(format!("replay_clip=FAILED status={}", snap.status));
+            failures.push(format!("replay clip was not saved within 25 seconds: {}", snap.status));
+        }
     }
-    Ok(lines.join("\n"))
+    if failures.is_empty() {
+        lines[0] = format!("ClipVault {} self-test OK", env!("CARGO_PKG_VERSION"));
+        Ok(lines.join("\n"))
+    } else {
+        lines.push(format!("self_test=FAILED checks={}", failures.len()));
+        for failure in &failures { lines.push(format!("failure={failure}")); }
+        Err(anyhow::anyhow!(failures.join("; ")))
+    }
 }
 
 fn run_self_test(root_arg: Option<String>) -> Result<String> {
