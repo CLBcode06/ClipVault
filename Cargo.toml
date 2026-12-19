@@ -1,6 +1,6 @@
 [package]
 name = "clipvault"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 description = "A lightweight native Windows capture companion: clips, a rolling replay buffer and screenshots"
 license = "MIT"

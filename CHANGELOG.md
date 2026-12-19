@@ -2,23 +2,9 @@
 
 All notable changes to ClipVault are documented here.
 
-## [0.3.0] - Encoded replay buffer
+## [0.3.1] - Hardware encoder detection and capture stability
 
-Branch `feat/h264-replay-buffer`. F8 saves faster and the replay buffer uses far less memory
-by encoding continuously and only copying finished data when a clip is saved.
-
-### Added
-- **Encoded-sample replay ring** (`src/replay_encoded.rs`): H.264 video access units and AAC
-  audio are stored instead of JPEG frames. Eviction is keyframe-aligned, so every saved clip
-  starts on a decodable IDR frame, and the shared replay memory budget is still enforced.
-- **Long-lived H.264/AAC encoders** (`src/live_encode.rs`): one hardware H.264 Media
-  Foundation encoder per replay session. Recreated (and the ring cleared) when the capture
-  target or its size changes. When no hardware H.264 encoder is available the JPEG replay path
-  is used instead of running a software encoder continuously.
-- **Pass-through F8 save**: a clip is remuxed from the encoded ring into an MP4 without any
-  decode or re-encode, which is what makes the save nearly instant.
-- Hardware H.264 encoder detection; when no encoder is available the proven JPEG replay path
-  is used unchanged.
+Compatible fixes for the encoded H.264/AAC replay buffer introduced in 0.3.0.
 
 ### Fixed
 - **Hardware H.264 detection** (`src/live_encode.rs`): the hardware-first MFT enumeration now
@@ -44,6 +30,33 @@ by encoding continuously and only copying finished data when a clip is saved.
   an old WGC frame pool until the pool matches the reported content size. Transient size
   mismatches can no longer alternate frames between encoder sizes, recreate the H.264 encoder,
   and clear the replay ring during `--self-test` or normal capture.
+
+### Changed
+- **Hardware-only continuous replay ring**: one hardware H.264 Media Foundation encoder per
+  replay session. Recreated (and the ring cleared) when the capture target or its size changes.
+  When no hardware H.264 encoder is available, the JPEG replay path is used instead of running
+  a software encoder continuously in the background.
+
+### Notes
+- The saved clip uses the F8 replay mode's bitrate and resolution and AAC audio.
+- Replay duration, 48 kHz audio and A/V pairing are unchanged.
+
+## [0.3.0] - Encoded replay buffer
+
+Branch `feat/h264-replay-buffer`. F8 saves faster and the replay buffer uses far less memory
+by encoding continuously and only copying finished data when a clip is saved.
+
+### Added
+- **Encoded-sample replay ring** (`src/replay_encoded.rs`): H.264 video access units and AAC
+  audio are stored instead of JPEG frames. Eviction is keyframe-aligned, so every saved clip
+  starts on a decodable IDR frame, and the shared replay memory budget is still enforced.
+- **Long-lived H.264/AAC encoders** (`src/live_encode.rs`): one hardware-preferred Media
+  Foundation encoder per replay session, with a software fallback. Recreated (and the ring
+  cleared) when the capture target or its size changes.
+- **Pass-through F8 save**: a clip is remuxed from the encoded ring into an MP4 without any
+  decode or re-encode, which is what makes the save nearly instant.
+- Hardware H.264 encoder detection; when no encoder is available the proven JPEG replay path
+  is used unchanged.
 
 ### Notes
 - The saved clip uses the F8 replay mode's bitrate and resolution and AAC audio.
