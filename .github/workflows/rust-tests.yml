@@ -4,16 +4,52 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   test:
     name: Windows unit tests
     runs-on: windows-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
-      - name: Install stable Rust
+        uses: actions/checkout@v7
+      - name: Install stable Rust (rustfmt, clippy)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Clippy (all targets, warnings are errors)
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - name: Run unit tests
         run: cargo test --locked
-      - name: Run replay allocation benchmark
-        run: cargo bench --bench replay_memory
+      - name: Build all targets
+        run: cargo build --locked --all-targets
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Audit dependencies for known vulnerabilities
+        run: cargo audit
+
+  coverage:
+    name: Coverage (advisory)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Install stable Rust with LLVM tools
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Measure unit-test coverage
+        run: cargo llvm-cov --locked --summary-only
