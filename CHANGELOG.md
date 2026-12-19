@@ -25,8 +25,9 @@ baseline) and `docs/memory-benchmarks.md` (Phase 3 results).
   recording (which now also crops to the target rect correctly).
 - **Windows Graphics Capture**: removed the intermediate copy texture; the frame texture is
   copied straight into the staging texture (one less GPU texture + copy per frame).
-- **Replay worker** reuses `pcm_f32`/`pcm16` scratch buffers per frame instead of allocating
-  them on every frame.
+- **Replay worker** reuses one `pcm_f32` scratch buffer per frame instead of allocating it from
+  `next_chunk` every frame. (The converted `pcm16` chunk is moved into the buffer as the
+  frame's paired audio and is not reused - wording corrected in 0.1.4.)
 
 ### Added
 - `ReplayBuffer::with_memory` (shared account), `buffered_bytes()` (frames + audio),

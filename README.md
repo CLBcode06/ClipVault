@@ -1,4 +1,4 @@
-﻿# ClipVault
+# ClipVault
 
 ClipVault is a lightweight native Windows capture companion: it detects the game, browser page,
 or app in the foreground, records clips and screenshots, and files them into a per-game/per-space
@@ -28,9 +28,11 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
 - **Rolling pre-roll replay buffer**: the last N seconds of screen and audio are kept in the
   background; F8 saves exactly that footage. Buffered frames are JPEG-compressed with WIC and
   audio is stored as 16-bit PCM, so a full 30 s buffer stays in tens of megabytes instead of
-  gigabytes (with a 96 MiB hard budget shared by live buffering and in-flight F8 saves,
-  including audio). The buffer follows the foreground game/browser/app and clears when the
-  target changes.
+  gigabytes. The replay payload (compressed frames + audio PCM) is capped at a hard **96 MiB**
+  shared by the live buffer and any in-flight F8 save; this is a replay payload budget, not a
+  cap on total process RAM (capture buffers, temporary encode buffers and encoder memory sit
+  outside it). The buffer follows the foreground game/browser/app and clears when the target
+  changes.
 - **Real audio in clips**: microphone (default/selected capture endpoint) and **system /
   recipient audio** (default output endpoint, WASAPI loopback) are mixed to 48 kHz stereo and
   encoded as an AAC track in every recorded clip and replay clip. Both can be toggled in
@@ -56,7 +58,9 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
 
 - Idle with the replay buffer filling (15 fps, 20 s): ~80 MB working set, ~2% of one CPU core.
 - Screenshot (F10): ~240 ms, a few hundred KB PNG at 4K.
-- Replay clip (F8): ~0.5 s to save, peak ~180 MB working set during encoding.
+- Replay clip (F8): encoding runs in the background and takes from about a second up to tens
+  of seconds depending on clip length, resolution and the encoder (a 15 s 1080p buffer took
+  ~31 s with the software encoder on the test machine); peak ~180 MB working set during encoding.
 - Live recording (F9, 8 s, H.264 + AAC): peak ~197 MB working set, ~50% of one CPU core,
   clip duration matches wall time exactly (8.00 s). The sink writer is throttled, so memory is
   bounded even when the encoder cannot keep up.
@@ -67,19 +71,24 @@ use H.264 by default when available.
 
 ## Replay memory optimisation (v0.1.3)
 
-Replay data (compressed frames + audio PCM) is accounted against one shared 96 MiB budget
+Replay payload (compressed frames + audio PCM) is accounted against one shared **96 MiB** budget
 covering both the live buffer and any F8 save job in flight; the drain stays charged until the
-save job drops it. Desktop Duplication now copies only the requested crop out of the mapped
-staging texture (no full-desktop CPU frame per grab), WGC no longer performs an extra GPU copy,
-and the replay worker reuses its PCM scratch buffers. Replay stays at 15 fps with unchanged JPEG
-quality, resolution, bitrate, 48 kHz audio, encoder configuration and configured replay
-duration. See [docs/memory-optimisation.md](docs/memory-optimisation.md) (Phase 0 baseline),
-[docs/memory-benchmarks.md](docs/memory-benchmarks.md) (Phase 3 results) and
-[CHANGELOG.md](CHANGELOG.md) for details.
+save job drops it, and a new frame is admitted only through an atomic reservation that never
+lets the account exceed the budget. Desktop Duplication copies only the requested crop out of
+the mapped staging texture (no full-desktop CPU frame per grab) and WGC no longer performs an
+extra GPU copy. The replay worker reuses one `Vec<f32>` scratch buffer for the audio samples it
+reads each frame; the converted i16 chunk is moved into the buffer as the frame's paired audio
+and is not reused. Capture output buffers are still allocated per frame. Replay stays at 15 fps
+with unchanged JPEG quality, resolution, bitrate, 48 kHz audio, encoder configuration and
+configured replay duration. The budget is a replay payload figure: it does not include
+container capacity, temporary JPEG/encode buffers, capture frames or the encoder's working
+memory, so process working set and peak private bytes are higher (see
+[docs/memory-benchmarks.md](docs/memory-benchmarks.md)). See
+[docs/memory-optimisation.md](docs/memory-optimisation.md) for the baseline analysis.
 
 ## Replay-save allocation efficiency
 
-Replay saving avoids temporary queue copies and reuses an audio PCM scratch buffer. This reduces allocation churn during F8 saves; it does not materially reduce the replay buffer's baseline working set or process RSS. Capture cadence, image dimensions, JPEG quality, bitrate, audio format and the 192 MiB frame budget are unchanged. Run `cargo bench --bench replay_memory` to reproduce the isolated allocation benchmark. See [CHANGELOG.md](CHANGELOG.md) and [Building and Testing](wiki/Building-and-Testing.md) for details.
+Replay saving avoids temporary queue copies and reuses an audio PCM scratch buffer. This reduces allocation churn during F8 saves; it does not materially reduce the replay buffer's baseline working set or process RSS. Capture cadence, image dimensions, JPEG quality, bitrate and audio format are unchanged (the replay payload budget introduced in v0.1.3 is 96 MiB, not 192 MiB - see above). Run `cargo bench --bench replay_memory` to reproduce the isolated allocation benchmark. See [CHANGELOG.md](CHANGELOG.md) and [Building and Testing](wiki/Building-and-Testing.md) for details.
 
 ## What's new in 0.1.1
 

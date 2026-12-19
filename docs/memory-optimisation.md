@@ -59,15 +59,14 @@ self-test target; the 1440p/4K matrix in Phase 3 records the numbers).
 
 | Area | Change | Quality impact |
 |---|---|---|
-| Budget | 192 MiB → **96 MiB** default (`DEFAULT_MEMORY_BUDGET_BYTES`) | none; still evicts oldest frames only when needed and never below 2 frames |
-| Accounting | `ReplayMemory` shared budget: counts JPEG bytes + audio PCM bytes (`cache_bytes` per chunk: `len()*2`) and also queue slot capacity overhead | none |
+| Budget | 192 MiB → **96 MiB** default (`DEFAULT_MEMORY_BUDGET_BYTES`), a hard cap on the replay payload (frames + audio PCM) enforced by atomic reservation (`try_reserve`, v0.1.4); when the budget is reached the oldest frame+audio pairs are evicted and a new pair that cannot fit is dropped | none; fps, JPEG quality, resolution, audio and configured duration unchanged |
+| Accounting | `ReplayMemory` shared budget counts JPEG bytes (`jpeg.len()`) + audio PCM bytes (`samples * 2`). Vector spare capacity, queue slot capacity and temporary encode/capture buffers are **not** counted (the budget is a payload budget, not a process RAM cap) | none |
 | Shared budget | Live `ReplayBuffer` and save jobs share one `Arc<ReplayMemory>`; a save job's drained bytes stay accounted until the drain is dropped | none |
-| Eviction | `push` evicts oldest frames while `accounted > budget`, preserving 1:1 frame/audio pairing; never drops the newest 2 frames | none (same eviction policy as before, now including audio) |
-| Drain | `drain()` transfers ownership into the drain; the drain reports its bytes to the shared budget and returns them on drop | none |
-| Capture | Duplication: map staging once, copy only the requested crop rows into a reusable buffer (no full-desktop BGRA copy) | pixel-identical |
-| Capture | Reuse the staging texture mapping and output `Vec<u8>` in `DuplicationCapture` / `WgcCapture` / `crop_frame` where safe (no outstanding references) | pixel-identical |
+| Drain | `drain()` transfers ownership into the drain; the drain returns its bytes to the shared budget on drop | none |
+| Capture | Duplication: map staging once, copy only the requested crop rows straight into the output buffer (no full-desktop BGRA copy) | pixel-identical |
 | WGC | Remove the intermediate `copy` texture: `CopyResource(staging, tex)` directly | pixel-identical |
-| Audio | Reuse a scratch `Vec<i16>` for the f32→i16 conversion in the replay loop | identical samples |
+| Audio | Reuse one `Vec<f32>` scratch buffer per frame for `next_chunk`'s samples in the replay loop. The converted `Vec<i16>` is moved into the buffer (each frame keeps its own paired audio chunk), so it is not reused | identical samples |
+| Capture output buffers | **Not implemented in v0.1.3**: WGC/Duplication/GDI still allocate a fresh output `Vec<u8>` per captured frame (planned for v0.2.1) | — |
 
 ## 3. Measurement method (Phase 3)
 

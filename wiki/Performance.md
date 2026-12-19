@@ -7,17 +7,20 @@ Measured on the release build (Windows 11 x64, 1920×1072 capture target, replay
 | --- | --- | --- |
 | Idle with replay buffer filling (20 s) | ~80 MB (flat) | ~2% of one core |
 | Screenshot F10 | — | ~240 ms, ~0.4–0.5 MB PNG at 4K |
-| Replay clip F8 | peak ~180 MB while encoding | ~0.5 s to save |
+| Replay clip F8 | peak ~180 MB while encoding | encoding runs in the background; ~1 s to tens of seconds depending on length/resolution/encoder (a 15 s 1080p buffer took ~31 s with the software encoder on the test machine) |
 | Live recording F9 (8 s, H.264 + AAC) | peak ~197 MB | ~49% of one core; clip duration 8.00 s |
 
 ## Why the numbers look like this
 
 - **Replay buffer memory**: buffered frames are JPEG-encoded (WIC) on capture at 15 fps and
-  decoded one frame at a time while encoding a clip. Audio is kept as 16-bit PCM. A 96 MiB cap
-  (shared by the live buffer and F8 save jobs, counting both frames and audio) evicts the
-  oldest frame+audio pairs if clip length × frame size would exceed it. Desktop Duplication
-  crops straight out of the mapped staging texture (no full-desktop CPU copy), and WGC copies
-  the frame texture directly into the staging texture. See `docs/memory-benchmarks.md`.
+  decoded one frame at a time while encoding a clip. Audio is kept as 16-bit PCM. A hard
+  **96 MiB payload budget** (shared by the live buffer and F8 save jobs, counting both frames
+  and audio, enforced by atomic reservation) evicts the oldest frame+audio pairs if clip
+  length × frame size would exceed it. This is a replay payload budget, not a total process
+  RAM cap: temporary JPEG/encode buffers, capture frames and the encoder sit outside it.
+  Desktop Duplication crops straight out of the mapped staging texture (no full-desktop CPU
+  copy), and WGC copies the frame texture directly into the staging texture. See
+  `docs/memory-benchmarks.md`.
 - **Screenshots**: lossless PNG with zlib deflate and adaptive row filters (instead of stored
   uncompressed blocks), an ~80× size reduction at 4K.
 - **Bounded encoder memory**: the Media Foundation sink writer runs with its normal throttling,

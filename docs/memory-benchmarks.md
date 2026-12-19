@@ -24,7 +24,7 @@ worse than typical gameplay; the *relative* comparison between the two builds is
 | 1440p (2560x1440) | 192 MiB / 131 frames | 191.3 MiB | 8.7 s | 96 MiB / 65 frames | 95.3 MiB | 4.3 s |
 | 4K (3840x2160) | 192 MiB / 59 frames | 191.2 MiB | 3.9 s | 96 MiB / 29 frames | 94.2 MiB | 1.9 s |
 
-- Hard budget is now **96 MiB** (was 192 MiB) and includes **audio PCM** (was frames only).
+- Hard budget is now **96 MiB** (was 192 MiB) and includes **audio PCM** (was frames only). From v0.1.4 the limit is enforced by atomic reservation (`try_reserve`), so the account never exceeds the budget; it covers replay payload only, not temporary encode buffers, capture frames or the encoder.
 - `buffered_bytes` = JPEG bytes + audio PCM (`samples * 2`); the shared account also includes
   drained data owned by in-flight F8 save jobs until the save job drops its `ReplayDrain`.
 - Audio PCM for a 30 s buffer at 15 fps is 450 x 3200 samples x 2 bytes = **2.88 MB**; it is now
@@ -34,9 +34,10 @@ worse than typical gameplay; the *relative* comparison between the two builds is
   this worst-case synthetic content). The configured replay duration (`max_clip_seconds`) is
   unchanged; the budget only evicts the oldest pairs when the buffer would exceed it. Typical
   desktop/gameplay content compresses several times better than the synthetic frames here.
-- Unit tests cover accounting invariants: 1:1 frame/audio pairing during eviction, never fewer
-  than 2 frames, drained data stays charged until the save job drops it, a replaced buffer
-  returns its bytes, and the default budget is 96 MiB.
+- Unit tests cover accounting invariants: 1:1 frame/audio pairing during eviction, a new pair is
+  admitted only if it fits (an oversized frame is dropped), drained data stays charged until
+  the save job drops it, a replaced buffer returns its bytes, concurrent reservations never
+  exceed the budget, and the default budget is 96 MiB.
 
 ## 2. Process memory — 1080p, replay fill 15 s, F8 save
 
@@ -69,8 +70,9 @@ Both recorded a 11.90 s clip with audio at 1312x848. Peak and post-recording mem
   copied directly into the window-sized output buffer — the full-desktop CPU copy is gone.
 - **WGC**: removed the intermediate `DEFAULT`-usage copy texture (one GPU texture + one
   `CopyResource` per frame); the frame texture is copied straight into the staging texture.
-- **Replay worker**: `pcm_f32`/`pcm16` scratch vectors are reused per frame instead of being
-  allocated by `next_chunk` + `collect` every frame.
+- **Replay worker**: one `pcm_f32` scratch vector is reused per frame for the samples returned
+  by `next_chunk` (the i16 conversion is moved into the buffer as the frame's paired audio
+  chunk, so it is allocated per frame and not reused).
 - **Recording via Desktop Duplication** now also crops to the target rect (previously the
   encoder read the top-left of the full desktop frame).
 
