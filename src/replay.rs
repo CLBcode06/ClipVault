@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = 192 * 1024 * 1024;
 
 /// One buffered frame: JPEG bytes (compressed) plus its dimensions.
-#[derive(Clone)]
 pub struct BufferedFrame {
     pub jpeg: Vec<u8>,
     pub width: u32,
@@ -22,8 +21,8 @@ pub struct BufferedFrame {
 
 /// Owned set of paired pre-roll frames (compressed) and audio chunks drained from the buffer.
 pub struct ReplayDrain {
-    pub frames: Vec<BufferedFrame>,
-    pub audio: Vec<Vec<i16>>,
+    pub frames: VecDeque<BufferedFrame>,
+    pub audio: VecDeque<Vec<i16>>,
     pub seconds: f64,
     pub fps: u32,
     pub bytes: usize,
@@ -107,8 +106,12 @@ impl ReplayBuffer {
 
     /// Drain the whole buffer for encoding. The audio chunks and frames are paired 1:1.
     pub fn drain(&mut self) -> ReplayDrain {
-        let frames: Vec<BufferedFrame> = self.frames.drain(..).collect();
-        let audio: Vec<Vec<i16>> = self.audio.drain(..).collect();
+        // Move the queues into the drain instead of collecting them into new Vecs. The old
+        // implementation allocated a second set of queue storage and left the original
+        // VecDeque capacities resident in the live buffer while the save thread encoded.
+        // `take` transfers ownership of those allocations to the drain with no element copies.
+        let frames = std::mem::take(&mut self.frames);
+        let audio = std::mem::take(&mut self.audio);
         let dur = frames.len() as f64 / self.fps.max(1) as f64;
         let bytes = self.buffered_bytes;
         self.buffered_bytes = 0;
@@ -117,4 +120,62 @@ impl ReplayBuffer {
     }
 
     pub fn clear(&mut self) { self.frames.clear(); self.audio.clear(); self.buffered_bytes = 0; self.last_push = None; }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_moves_queue_allocations_out_of_live_buffer() {
+        let mut buffer = ReplayBuffer::new(10.0, 15, 1920, 1080);
+        buffer.frames = VecDeque::with_capacity(64);
+        buffer.audio = VecDeque::with_capacity(64);
+        buffer.frames.push_back(BufferedFrame {
+            jpeg: vec![1, 2, 3, 4],
+            width: 1920,
+            height: 1080,
+        });
+        buffer.audio.push_back(vec![10, 20, 30, 40]);
+        buffer.buffered_bytes = 4;
+
+        let frame_capacity = buffer.frames.capacity();
+        let audio_capacity = buffer.audio.capacity();
+        let drained = buffer.drain();
+
+        assert_eq!(drained.frames.len(), 1);
+        assert_eq!(drained.audio.len(), 1);
+        assert_eq!(drained.frames[0].jpeg, [1, 2, 3, 4]);
+        assert_eq!(drained.audio[0], [10, 20, 30, 40]);
+        assert_eq!(drained.bytes, 4);
+        assert_eq!(buffer.buffered_bytes(), 0);
+        assert_eq!(buffer.frame_count(), 0);
+        assert_eq!(buffer.frames.capacity(), 0);
+        assert_eq!(buffer.audio.capacity(), 0);
+        assert!(frame_capacity >= drained.frames.capacity());
+        assert!(audio_capacity >= drained.audio.capacity());
+    }
+
+    #[test]
+    fn drain_preserves_frame_audio_pairing_and_timing() {
+        let mut buffer = ReplayBuffer::new(10.0, 15, 640, 480);
+        for value in 0..3u8 {
+            buffer.frames.push_back(BufferedFrame {
+                jpeg: vec![value],
+                width: 640,
+                height: 480,
+            });
+            buffer.audio.push_back(vec![value as i16, -(value as i16)]);
+        }
+
+        let drained = buffer.drain();
+        assert_eq!(drained.seconds, 3.0 / 15.0);
+        assert_eq!(drained.fps, 15);
+        assert_eq!(drained.frames.len(), drained.audio.len());
+        for (index, (frame, audio)) in drained.frames.iter().zip(drained.audio.iter()).enumerate() {
+            assert_eq!(frame.jpeg, [index as u8]);
+            assert_eq!(audio, &[index as i16, -(index as i16)]);
+        }
+    }
 }
