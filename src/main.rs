@@ -240,6 +240,8 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     } else {
         lines.push(format!("self_test=FAILED checks={}", failures.len()));
         for failure in &failures { lines.push(format!("failure={failure}")); }
+        // Preserve the detailed diagnostics even though main converts this error into exit code 1.
+        eprintln!("{}", lines.join("\n"));
         Err(anyhow::anyhow!(failures.join("; ")))
     }
 }
