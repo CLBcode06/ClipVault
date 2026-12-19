@@ -707,6 +707,8 @@ pub struct RecorderConfig {
     pub prefer_wgc: bool,
     pub prefer_h264: bool,
     pub audio: Arc<std::sync::Mutex<crate::audio::AudioPipe>>,
+    /// Filled by the encoder when a recording stops early for an external reason (disk full).
+    pub stop_note: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// Start a time-bounded recording to MP4 (H.264/HEVC via Media Foundation Sink Writer).
@@ -735,36 +737,40 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>, progress: mpsc::Sen
     if cfg.prefer_wgc && cfg.hwnd != 0 {
         match WgcCapture::new(cfg.hwnd, w as u32, h as u32, &cfg.gpu, cfg.cursor) {
             Ok(mut cap) => {
+                crate::log::info(format!("Recording started with Windows Graphics Capture ({}x{}, {} fps, {} bps)", w, h, cfg.fps, cfg.bitrate_bps));
                 let _ = progress.send(RecorderEvent::Mode(Mode::Wgc));
                 match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || cap.grab()) {
                     Ok(()) => return Ok(()),
-                    Err(e) => last_error = Some(format!("WGC encode failed: {e}")),
+                    Err(e) => { crate::log::warn(format!("WGC capture/encode failed, trying fallbacks: {e}")); last_error = Some(format!("WGC encode failed: {e}")); }
                 }
             }
-            Err(e) => last_error = Some(format!("WGC unavailable: {e}")),
+            Err(e) => { crate::log::info(format!("WGC unavailable, falling back: {e}")); last_error = Some(format!("WGC unavailable: {e}")); }
         }
     }
     if stop.load(Ordering::Relaxed) { return Err(anyhow!(last_error.unwrap_or_else(|| "Recording cancelled".into()))); }
     match DuplicationCapture::new(cfg.rect.left, cfg.rect.top, &cfg.gpu) {
         Ok(mut dup) => {
+            crate::log::info("Recording started with DXGI Desktop Duplication");
             let _ = progress.send(RecorderEvent::Mode(Mode::Duplication));
             // Copy only the target rectangle (in the duplicated output's frame coordinates)
             // out of the mapped staging texture instead of the whole desktop.
             let crop = (cfg.rect.left - dup.desktop_origin.0, cfg.rect.top - dup.desktop_origin.1, w.max(2) as u32, h.max(2) as u32);
             match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || dup.grab_cropped(Some(crop))) {
                 Ok(()) => return Ok(()),
-                Err(e) => last_error = Some(format!("Desktop Duplication failed: {e}")),
+                Err(e) => { crate::log::warn(format!("Desktop Duplication capture/encode failed, trying GDI: {e}")); last_error = Some(format!("Desktop Duplication failed: {e}")); }
             }
         }
-        Err(e) => last_error = Some(format!("Desktop Duplication unavailable: {e}")),
+        Err(e) => { crate::log::info(format!("Desktop Duplication unavailable, falling back to GDI: {e}")); last_error = Some(format!("Desktop Duplication unavailable: {e}")); }
     }
     if stop.load(Ordering::Relaxed) { return Err(anyhow!(last_error.unwrap_or_else(|| "Recording cancelled".into()))); }
+    crate::log::warn("Recording started with the GDI fallback capture");
     let _ = progress.send(RecorderEvent::Mode(Mode::Gdi));
     let gdi_result = run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || gdi_capture(w, h, cfg.rect.left, cfg.rect.top));
     match gdi_result {
         Ok(()) => Ok(()),
         Err(e) => {
             let msg = format!("{}{}", last_error.map(|x| x + "; ").unwrap_or_default(), e);
+            crate::log::error(format!("Recording failed: {msg}"));
             let _ = progress.send(RecorderEvent::Error(msg.clone()));
             Err(anyhow!(msg))
         }
@@ -783,6 +789,7 @@ where F: FnMut() -> Result<Frame> {
         cfg.audio.clone(),
         w.max(2) as u32,
         h.max(2) as u32,
+        &cfg.stop_note,
         grab,
     )
 }
@@ -810,9 +817,9 @@ pub fn write_screenshot(out_path: &Path, window: Option<&HWND>, rect: RECT, gpu:
         },
         Err(e) => last_error = Some(e.to_string()),
     }
+    if let Some(e) = &last_error { crate::log::warn(format!("Screenshot fell back to GDI capture: {e}")); }
     let frame = gdi_capture(w as i32, h as i32, rect.left, rect.top)?;
     crate::png::encode_png_from_bgra_opaque(frame.width, frame.height, &frame.bgra, frame.stride, out_path)?;
-    let _ = last_error;
     Ok((frame.width, frame.height, "GDI fallback"))
 }
 

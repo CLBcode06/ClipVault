@@ -184,6 +184,8 @@ fn configure_audio(writer: &IMFSinkWriter) -> Result<Option<u32>> {
 }
 
 /// Record until the duration elapses or stop is set. `grab` provides BGRA frames.
+/// `stop_note` receives a human-readable reason when the recording ended early for an external
+/// reason (currently only the disk-space guard); the clip is still finalized and saved.
 pub fn record_to_mp4<F>(
     out_path: &Path,
     duration: f64,
@@ -194,6 +196,7 @@ pub fn record_to_mp4<F>(
     audio: Arc<std::sync::Mutex<crate::audio::AudioPipe>>,
     fallback_w: u32,
     fallback_h: u32,
+    stop_note: &std::sync::Mutex<Option<String>>,
     grab: &mut F,
 ) -> Result<()>
 where
@@ -272,7 +275,19 @@ where
         write_frame(&first, 0)?;
         if let Some(astream) = audio_stream { write_audio_to(astream, &audio, 0)?; }
         next_due += frame_time;
+        // Disk-space guard: check the output volume about once a second while recording. If the
+        // volume runs low, stop looping, finalize what was recorded and report why via stop_note.
+        let out_volume = out_path.parent().unwrap_or_else(|| Path::new("."));
+        let mut last_disk_check = Instant::now();
         while start.elapsed() < deadline && !stop.load(Ordering::Relaxed) {
+            if last_disk_check.elapsed() >= Duration::from_secs(1) {
+                last_disk_check = Instant::now();
+                if let Some(note) = crate::disk::should_stop(crate::disk::free_bytes(out_volume)) {
+                    crate::log::error(format!("Recording stopped early: {note}"));
+                    if let Ok(mut g) = stop_note.lock() { *g = Some(note); }
+                    break;
+                }
+            }
             let now = Instant::now();
             if now < next_due {
                 std::thread::sleep((next_due - now).min(Duration::from_millis(4)));

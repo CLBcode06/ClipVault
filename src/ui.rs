@@ -139,6 +139,8 @@ pub struct AppState {
     render: Option<RenderState>,
     last_size: (i32, i32),
     hotkeys: [bool; 4],
+    /// Per-shortcut registration failure reason (None = registered).
+    hotkey_errors: [Option<String>; 4],
     capture_access: winrt::CaptureAccess,
     pending_save: bool,
     exit_requested: bool,
@@ -362,7 +364,7 @@ impl AppState {
             engine, hwnd, tab: Tab::Home, snapshot: Snapshot::default_values(), hits: Vec::new(), hover: None, scroll: 0,
             content_height: 0, viewport_height: 0, selected: None, settings_draft: None, settings_dirty: false,
             fields: HashMap::new(), editing_key: None, original_edit: String::new(), capture_keys: false, key_preview: String::new(),
-            filter_game: None, toast: None, thumbs: HashMap::new(), render: None, last_size: (0, 0), hotkeys: [false; 4],
+            filter_game: None, toast: None, thumbs: HashMap::new(), render: None, last_size: (0, 0), hotkeys: [false; 4], hotkey_errors: [None, None, None, None],
             capture_access: winrt::probe_capture_access(), pending_save: false, exit_requested: false,
             player: None, player_seek_drag: false, keys_down: Vec::new(), hit_clip: None, clip_top: 0, clip_bottom: 0, content_y_end: 0,
         };
@@ -561,19 +563,84 @@ fn parse_hotkey(raw: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     key.map(|k| (HOT_KEY_MODIFIERS(bits | MOD_NOREPEAT.0), k))
 }
 
+/// Human-readable text for the four shortcut rows (Settings) and the sidebar warning.
+const HOTKEY_LABELS: [&str; 4] = ["Save clip", "Start / stop recording", "Screenshot", "Show ClipVault"];
+
+/// Extract the Win32 error code from an HRESULT (`HRESULT_FROM_WIN32(code)` = 0x8007_0000 | code).
+/// Pure so it can be unit-tested.
+pub fn win32_error_code(hresult: u32) -> u32 {
+    if hresult & 0xFFFF_0000 == 0x8007_0000 { hresult & 0xFFFF } else { hresult }
+}
+
+/// Explain why RegisterHotKey failed, given its HRESULT.
+pub fn hotkey_register_error_text(hresult: u32) -> &'static str {
+    match win32_error_code(hresult) {
+        1409 => "already in use by another app",       // ERROR_HOTKEY_ALREADY_REGISTERED
+        5 => "blocked by an elevated window",          // ERROR_ACCESS_DENIED
+        _ => "could not be registered",
+    }
+}
+
+/// One-line name of the first failed shortcut, e.g. `"Ctrl+F8 - already in use by another app"`.
+/// `shortcuts` are the four configured shortcut texts, `errors` the per-row failure reason.
+pub fn hotkey_failure_summary(shortcuts: [&str; 4], errors: &[Option<String>; 4]) -> Option<String> {
+    let failed: Vec<String> = (0..4).filter_map(|i| errors[i].as_ref().map(|reason| {
+        let key = if shortcuts[i].trim().is_empty() { HOTKEY_LABELS[i].to_string() } else { shortcuts[i].trim().to_string() };
+        format!("{key} - {reason}")
+    })).collect();
+    if failed.is_empty() { None } else { Some(failed.join(", ")) }
+}
+
 fn register_hotkeys(st: &mut AppState) {
     let set = st.draft();
     let defs = [(HOTKEY_CLIP, set.shortcut_clip.clone()), (HOTKEY_RECORD, set.shortcut_record.clone()), (HOTKEY_SHOT, set.shortcut_screenshot.clone()), (HOTKEY_SHOW, set.shortcut_show.clone())];
     unsafe {
         for id in [HOTKEY_CLIP, HOTKEY_RECORD, HOTKEY_SHOT, HOTKEY_SHOW] { let _ = UnregisterHotKey(Some(st.hwnd), id); }
         st.hotkeys = [false; 4];
+        st.hotkey_errors = [None, None, None, None];
         for (i, (id, text)) in defs.iter().enumerate() {
-            if let Some((mods, vk)) = parse_hotkey(text) {
-                if RegisterHotKey(Some(st.hwnd), *id, mods, vk).is_ok() { st.hotkeys[i] = true; }
+            match parse_hotkey(text) {
+                Some((mods, vk)) => match RegisterHotKey(Some(st.hwnd), *id, mods, vk) {
+                    Ok(_) => st.hotkeys[i] = true,
+                    Err(e) => {
+                        let reason = hotkey_register_error_text(e.code().0 as u32).to_string();
+                        crate::log::warn(format!("Shortcut '{}' ({}) was not registered: {reason} (HRESULT 0x{:08X})", text.trim(), HOTKEY_LABELS[i], e.code().0 as u32));
+                        st.hotkey_errors[i] = Some(reason);
+                    }
+                },
+                None => {
+                    st.hotkey_errors[i] = Some("not a valid shortcut".to_string());
+                    crate::log::warn(format!("Shortcut '{}' ({}) is not valid", text.trim(), HOTKEY_LABELS[i]));
+                }
             }
         }
     }
     st.engine.hotkeys_ok.store(st.hotkeys.iter().all(|x| *x), std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hotkey_register_error_text, hotkey_failure_summary, win32_error_code};
+
+    #[test]
+    fn hotkey_errors_are_named_with_their_reason() {
+        // HRESULT_FROM_WIN32(1409) = ERROR_HOTKEY_ALREADY_REGISTERED
+        assert_eq!(win32_error_code(0x8007_0581), 1409);
+        assert_eq!(win32_error_code(0x8007_0005), 5);
+        assert_eq!(win32_error_code(0x8000_4005), 0x8000_4005);
+        assert_eq!(hotkey_register_error_text(0x8007_0581), "already in use by another app");
+        assert_eq!(hotkey_register_error_text(0x8007_0005), "blocked by an elevated window");
+        assert_eq!(hotkey_register_error_text(0x8000_4005), "could not be registered");
+        let shortcuts = ["Ctrl+F8", "Ctrl+F9", "Ctrl+F10", "Ctrl+F7"];
+        let errors = [None, Some("already in use by another app".to_string()), None, Some("not a valid shortcut".to_string())];
+        assert_eq!(hotkey_failure_summary(shortcuts, &errors).as_deref(), Some("Ctrl+F9 - already in use by another app, Ctrl+F7 - not a valid shortcut"));
+        let none = [None, None, None, None];
+        assert_eq!(hotkey_failure_summary(shortcuts, &none), None);
+        // An empty shortcut text falls back to the row label.
+        let empty = ["", "Ctrl+F9", "Ctrl+F10", "Ctrl+F7"];
+        let err = [Some("not a valid shortcut".to_string()), None, None, None];
+        assert_eq!(hotkey_failure_summary(empty, &err).as_deref(), Some("Save clip - not a valid shortcut"));
+    }
 }
 
 fn commit_field(st: &mut AppState, keep_focus: bool) {
@@ -664,8 +731,8 @@ fn save_settings(st: &mut AppState) {
             st.settings_draft = None; st.settings_dirty = false; st.reset_editable_fields(); st.refresh(); register_hotkeys(st);
             if !st.snapshot.recording { st.engine.start_replay_buffer(); }
             let fallback = !st.hotkeys.iter().all(|x| *x);
-            st.toast(if fallback { "Settings saved - one shortcut is already in use by another app".to_string() } else { "Settings saved - shortcuts registered".to_string() });
-            if fallback { let _ = st.hotkeys; }
+            let named = hotkey_failure_summary([st.snapshot.settings.shortcut_clip.as_str(), st.snapshot.settings.shortcut_record.as_str(), st.snapshot.settings.shortcut_screenshot.as_str(), st.snapshot.settings.shortcut_show.as_str()], &st.hotkey_errors);
+            st.toast(match (fallback, named) { (true, Some(s)) => format!("Settings saved - shortcut not registered: {s}"), (true, None) => "Settings saved - one shortcut could not be registered".to_string(), _ => "Settings saved - shortcuts registered".to_string() });
         }
         Err(e) => st.error(format!("Could not save settings: {e}")),
     }
@@ -712,7 +779,7 @@ fn take_screenshot(st: &mut AppState) {
     if st.settings_dirty { st.error("Save or discard your unsaved settings before capturing"); return; }
     match st.engine.take_screenshot(None) {
         Ok(item) => { let evicted = st.snapshot.status.contains("cleared"); st.refresh(); st.toast(format!("Screenshot saved - {} {}x{}{}", item.game, item.width, item.height, if evicted { " - older items cleared" } else { "" })); }
-        Err(e) => { st.refresh(); st.error(format!("Screenshot failed: {e}")); }
+        Err(e) => { crate::log::error(format!("Screenshot failed: {e:#}")); st.refresh(); st.error(format!("Screenshot failed: {e}")); }
     }
     st.invalidate();
 }
@@ -1600,7 +1667,10 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
         d.text("click the Stop button to save", bx, card_y + d.sc(82), bw, d.sc(18), &d.fonts.tiny, MUTED_2);
     } else {
         let warn = !st.hotkeys.iter().all(|x| *x);
-        d.text(if warn { "! A shortcut could not be registered" } else { "? Hotkeys active ? listening" }, bx, card_y + d.sc(65), bw, d.sc(18), &d.fonts.tiny, if warn { RED } else { MUTED });
+        let set = &st.snapshot.settings;
+        let summary = hotkey_failure_summary([set.shortcut_clip.as_str(), set.shortcut_record.as_str(), set.shortcut_screenshot.as_str(), set.shortcut_show.as_str()], &st.hotkey_errors);
+        let warn_text = match (&summary, warn) { (Some(s), true) => format!("! {s}"), _ if warn => "! A shortcut could not be registered".to_string(), _ => "Hotkeys active - listening".to_string() };
+        d.text(&warn_text, bx, card_y + d.sc(65), bw, d.sc(18), &d.fonts.tiny, if warn { RED } else { MUTED });
         d.text(&format!("{} captures saved", st.snapshot.library.items.len()), bx, card_y + d.sc(83), bw, d.sc(18), &d.fonts.tiny, MUTED_2);
     }
 }
@@ -2196,7 +2266,8 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             d.text(sub, fx, fy + d.sc(21), half - d.sc(170), d.sc(18), &d.fonts.tiny, MUTED);
             field_box(st, d, key, fx + half - d.sc(160), fy - d.sc(2), d.sc(142), false);
             if !st.hotkeys[idx] {
-                d.text("In use or invalid - try another", fx + half - d.sc(160), fy + d.sc(34), half - d.sc(160), d.sc(16), &d.fonts.tiny, RED);
+                let reason = st.hotkey_errors[idx].clone().unwrap_or_else(|| "could not be registered".to_string());
+                d.text(&format!("{reason} - try another"), fx + half - d.sc(160), fy + d.sc(34), half - d.sc(160), d.sc(16), &d.fonts.tiny, RED);
             }
         }
     }

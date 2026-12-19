@@ -59,8 +59,24 @@ protected (DRM) content may not be capturable with WGC/Desktop Duplication.
 
 ## Hotkeys don't work
 
-Another application may own the same key combination. Open **Settings > Shortcuts** and check
-the registered indicator; rebind to a different key combination and save.
+Another application may own the same key combination. The sidebar warning and the
+**Settings > Shortcuts** rows name the shortcut that failed and why ("already in use by another
+app", "blocked by an elevated window", "not a valid shortcut"); rebind it to a different key
+combination and save.
+
+## Something failed - where are the diagnostics?
+
+ClipVault writes a rolling log to `<library>\logs\clipvault.log` (about 1 MB, with one
+`clipvault.log.1` backup) recording capture, encoder, audio and settings errors, the capture
+engine selected and the reason for fallbacks. If ClipVault crashes, a panic message and backtrace
+are written there too before the process exits. The log contains no audio data or file contents.
+
+## A recording was interrupted (crash or power loss)
+
+The recording file is written to `<library>\Temp\partial_<pid>.mp4` and finished when recording
+stops. On the next start ClipVault checks that folder: a readable recording is imported into the
+library as a "Recovered recording" clip, and an unfinished one is kept where it is and its path
+is shown in the status bar and the log (it may not play because it was never finalized).
 
 ## Storage cleanup deleted a clip
 

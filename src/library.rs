@@ -12,6 +12,18 @@ pub fn now_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// Name of the temporary recording file for a recording started by process `pid`. The file is
+/// written straight to this path during recording and finalized (moov written) on stop, so a
+/// crash leaves it behind for `Library::recover_interrupted_recordings`.
+pub fn partial_recording_name(pid: u32) -> String { format!("partial_{pid}.mp4") }
+
+/// Parse the pid out of a `partial_<pid>.mp4` file name (None for any other name).
+pub fn partial_recording_pid(name: &str) -> Option<u32> {
+    let stem = name.strip_prefix("partial_")?.strip_suffix(".mp4")?;
+    if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    stem.parse().ok()
+}
+
 pub fn slugify(name: &str) -> String {
     let mut out = String::new();
     let mut dash = false;
@@ -250,7 +262,7 @@ impl Library {
 
     pub fn rules(&self) -> &[GameRule] { &self.games }
 
-    fn clean_stale_parts(&self) {
+    fn clean_stale_parts(&mut self) {
         for name in ["partial", "partial.json"] {
             let p = self.temp_dir().join(name);
             if p.is_file() { let _ = fs::remove_file(p); }
@@ -263,6 +275,90 @@ impl Library {
                 }
             }
         }
+        self.recover_interrupted_recordings();
+    }
+
+    /// A recording that was interrupted by a crash or a forced exit leaves
+    /// `Temp/partial_<pid>.mp4` behind (the live recording file is written straight to that path
+    /// and the MP4 index is written at the end). Instead of silently deleting it:
+    /// - if the file has a readable MP4 index (it was finalized or nearly so), it is imported
+    ///   into the library as a recovered clip and reported in the startup status;
+    /// - otherwise the file is kept where it is (never deleted) and its path is reported in the
+    ///   startup status and the log, so a long recording is not lost without a trace.
+    fn recover_interrupted_recordings(&mut self) {
+        let temp = self.temp_dir();
+        let Ok(entries) = fs::read_dir(&temp) else { return; };
+        let mut parts: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| {
+            p.is_file() && p.file_name().and_then(|n| n.to_str()).map(partial_recording_pid).flatten().is_some()
+        }).collect();
+        parts.sort();
+        for path in parts {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            // A file belonging to this very process is the one start_recording is about to reuse.
+            if partial_recording_pid(&name) == Some(std::process::id()) { continue; }
+            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if size < 4096 {
+                // Empty/aborted before any media was written.
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            let meta = parse_mp4_metadata(&path);
+            let playable = meta.map(|m| m.duration > 0.05 && m.size.is_some()).unwrap_or(false);
+            if playable {
+                let m = meta.unwrap();
+                let (w, h) = m.size.unwrap_or((0, 0));
+                if let Some(item) = self.import_recovered_clip(&path, m.duration, w, h) {
+                    let msg = format!("Recovered an interrupted recording into your library: {}", item.title);
+                    crate::log::warn(&msg);
+                    self.load_warnings.push(msg);
+                    continue;
+                }
+            }
+            let msg = format!(
+                "An interrupted recording from a previous session was kept at {} (it could not be finalized, so it may not play).",
+                path.display()
+            );
+            crate::log::warn(&msg);
+            self.load_warnings.push(msg);
+        }
+    }
+
+    /// Move a recovered, readable partial recording (or an external clip) into the library as a
+    /// clip under Other / Recovered recording. `path` is the file to import (moved).
+    pub fn import_recovered_clip(&mut self, path: &Path, duration: f64, width: u32, height: u32) -> Option<MediaItem> {
+        let dir = self.captures_parent().join("Other").join("recovered-recording");
+        fs::create_dir_all(&dir).ok()?;
+        let stem = format!("{}_clip_vault", stamp_now());
+        let filename = self.next_name(&dir, &stem, "mp4");
+        let dest = dir.join(&filename);
+        if let Err(e) = move_or_copy(path, &dest) {
+            crate::log::error(format!("Could not import recovered recording {}: {e:#}", path.display()));
+            return None;
+        }
+        let rel = dest.strip_prefix(&self.working_dir).ok()?.to_string_lossy().replace('\\', "/");
+        let bytes = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        let now = now_millis();
+        let item = MediaItem {
+            id: self.new_id("clip"),
+            title: filename.clone(),
+            game: "Recovered recording".into(),
+            slug: "recovered-recording".into(),
+            category: "Other".into(),
+            kind: "clip".into(),
+            file: rel,
+            created_at: now,
+            created_label: format_date(now),
+            size_bytes: bytes,
+            duration_seconds: duration,
+            width,
+            height,
+            favorite: false,
+            exists: true,
+        };
+        self.index.insert(item.id.clone(), item.clone());
+        let _ = self.persist_sidecar(&item);
+        let _ = self.persist_index();
+        Some(item)
     }
 
     pub fn rebuild_index(&mut self) -> Result<()> {
@@ -1063,5 +1159,63 @@ mod tests {
         // A multibyte character overlapping the fixed offsets must not panic either.
         assert_eq!(parse_timestamp_ms("2026-12-18_10-30-0é"), None);
         assert_eq!(parse_timestamp_ms("2026-12-1é_10-30-00"), None);
+    }
+
+    #[test]
+    fn partial_recording_names_round_trip() {
+        assert_eq!(partial_recording_name(1234), "partial_1234.mp4");
+        assert_eq!(partial_recording_pid("partial_1234.mp4"), Some(1234));
+        assert_eq!(partial_recording_pid("partial_.mp4"), None);
+        assert_eq!(partial_recording_pid("partial_12a.mp4"), None);
+        assert_eq!(partial_recording_pid("partial_12.mp4.bak"), None);
+        assert_eq!(partial_recording_pid("clip.mp4"), None);
+        assert_eq!(partial_recording_pid("partial.json"), None);
+    }
+
+    #[test]
+    fn interrupted_recordings_are_recovered_or_kept_never_deleted() {
+        let root = temp_root("recover");
+        let lib = Library::open(root.clone()).unwrap();
+        let temp = lib.temp_dir();
+        fs::create_dir_all(&temp).unwrap();
+        // A readable (finalized) recording left by a crashed process (pid 424242 is not ours).
+        let good = temp.join(partial_recording_name(424242));
+        fs::write(&good, synth_mp4(mvhd_payload(0, 1000, 9_500), tkhd_payload(0, 1280, 720), 8192)).unwrap();
+        // An unfinalized recording (media data only, no moov) left by another dead process.
+        let broken = temp.join(partial_recording_name(434343));
+        let mut broken_bytes = Vec::new();
+        broken_bytes.extend(mp4_box(b"ftyp", b"isom\0\0\0\0isom"));
+        broken_bytes.extend(mp4_box(b"mdat", &vec![7u8; 8192]));
+        fs::write(&broken, &broken_bytes).unwrap();
+        // A tiny leftover is removed (nothing was recorded).
+        let empty = temp.join(partial_recording_name(444444));
+        fs::write(&empty, b"x").unwrap();
+        // A file named with this process's pid is the live recording path: untouched.
+        let own = temp.join(partial_recording_name(std::process::id()));
+        fs::write(&own, &broken_bytes).unwrap();
+        drop(lib);
+
+        let mut lib = Library::open(root.clone()).unwrap();
+        // The readable partial became a library clip.
+        let recovered: Vec<&MediaItem> = lib.index.values().filter(|i| i.game == "Recovered recording").collect();
+        assert_eq!(recovered.len(), 1, "expected one recovered clip, got {}", recovered.len());
+        let item = recovered[0];
+        assert_eq!(item.kind, "clip");
+        assert_eq!(item.category, "Other");
+        assert_eq!(item.slug, "recovered-recording");
+        assert_eq!(item.file, format!("Captures/Other/recovered-recording/{}", item.title));
+        assert!(lib.working_dir.join(&item.file).exists(), "recovered file missing at {}", item.file);
+        assert!((item.duration_seconds - 9.5).abs() < 1e-6);
+        assert_eq!((item.width, item.height), (1280, 720));
+        assert!(!good.exists(), "the partial file should have been moved into the library");
+        assert_eq!(fs::read(lib.working_dir.join(&item.file)).unwrap(), synth_mp4(mvhd_payload(0, 1000, 9_500), tkhd_payload(0, 1280, 720), 8192));
+        // The unfinalized recording is kept in place and reported (not deleted).
+        assert!(broken.exists(), "unfinalized partial recording was deleted");
+        assert!(lib.load_warnings.iter().any(|w| w.contains("interrupted recording") && w.contains("partial_434343.mp4")), "warnings: {:?}", lib.load_warnings);
+        assert!(lib.load_warnings.iter().any(|w| w.contains("Recovered an interrupted recording")), "warnings: {:?}", lib.load_warnings);
+        // Tiny leftover removed; this process's file untouched.
+        assert!(!empty.exists());
+        assert!(own.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

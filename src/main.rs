@@ -3,6 +3,7 @@
 mod audio;
 mod capture;
 mod catalog;
+mod disk;
 mod encoder;
 mod engine;
 mod game;

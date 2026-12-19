@@ -35,16 +35,19 @@ pub fn init(dir: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Path of the active log file, if logging has been initialised.
-pub fn log_path() -> Option<PathBuf> {
-    LOG_PATH.lock().ok().and_then(|g| g.clone())
-}
-
-/// Make a message safe for one log line: collapse newlines to " | " and truncate.
+/// Make a message safe for one log line: collapse newlines to a space and truncate.
 pub fn sanitize_message(message: &str) -> String {
     let cleaned: String = message
         .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c == '\n' || c == '\r' {
+                ' '
+            } else if c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let trimmed = cleaned.trim();
     if trimmed.chars().count() > MAX_MESSAGE_CHARS {
@@ -60,13 +63,23 @@ fn now_stamp() -> String {
     let ms = crate::library::now_millis().max(0);
     let date = crate::library::format_date(ms);
     let tod = ms % 86_400_000;
-    format!("{date} {:02}:{:02}:{:02}.{:03}", tod / 3_600_000, (tod / 60_000) % 60, (tod / 1000) % 60, tod % 1000)
+    format!(
+        "{date} {:02}:{:02}:{:02}.{:03}",
+        tod / 3_600_000,
+        (tod / 60_000) % 60,
+        (tod / 1000) % 60,
+        tod % 1000
+    )
 }
 
 /// Rotate `path` to `path.1` when it is at least `max_bytes` long. Returns true if rotated.
 pub fn rotate_if_needed(path: &Path, max_bytes: u64) -> bool {
-    let Ok(meta) = fs::metadata(path) else { return false; };
-    if meta.len() < max_bytes { return false; }
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() < max_bytes {
+        return false;
+    }
     let mut backup = path.as_os_str().to_os_string();
     backup.push(".1");
     let backup = PathBuf::from(backup);
@@ -87,24 +100,41 @@ fn write(level: &str, message: &str) {
         Ok(g) => g,
         Err(e) => e.into_inner(),
     };
-    let Some(path) = guard.as_ref() else { return; };
-    let line = format!("[{}] [{}] {}\r\n", now_stamp(), level, sanitize_message(message));
+    let Some(path) = guard.as_ref() else {
+        return;
+    };
+    let line = format!(
+        "[{}] [{}] {}\r\n",
+        now_stamp(),
+        level,
+        sanitize_message(message)
+    );
     append_line(path, &line);
 }
 
 /// Append an informational line.
-pub fn info(message: impl AsRef<str>) { write("INFO", message.as_ref()); }
+pub fn info(message: impl AsRef<str>) {
+    write("INFO", message.as_ref());
+}
 /// Append a warning line.
-pub fn warn(message: impl AsRef<str>) { write("WARN", message.as_ref()); }
+pub fn warn(message: impl AsRef<str>) {
+    write("WARN", message.as_ref());
+}
 /// Append an error line.
-pub fn error(message: impl AsRef<str>) { write("ERROR", message.as_ref()); }
+pub fn error(message: impl AsRef<str>) {
+    write("ERROR", message.as_ref());
+}
 
 /// Report a poisoned mutex at `addr` once (subsequent reports for the same address are skipped
 /// until a different mutex is reported). Used by the poison-safe lock helper.
 pub fn report_poison(addr: usize, what: &str) {
     let last = LAST_POISON_REPORTED.swap(addr as u64, Ordering::Relaxed);
-    if last == addr as u64 { return; }
-    error(format!("Lock poisoned ({what}): a thread panicked while holding it; recovered with the last state"));
+    if last == addr as u64 {
+        return;
+    }
+    error(format!(
+        "Lock poisoned ({what}): a thread panicked while holding it; recovered with the last state"
+    ));
 }
 
 /// Write a panic report from the panic hook (message + location + backtrace). Uses a raw file
@@ -116,8 +146,14 @@ pub fn panic_report(message: &str) {
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().clone(),
         Err(std::sync::TryLockError::WouldBlock) => return,
     };
-    let Some(path) = path else { return; };
-    let line = format!("[{}] [PANIC] {}\r\n", now_stamp(), sanitize_message(message));
+    let Some(path) = path else {
+        return;
+    };
+    let line = format!(
+        "[{}] [PANIC] {}\r\n",
+        now_stamp(),
+        sanitize_message(message)
+    );
     let _ = rotate_if_needed(&path, MAX_LOG_BYTES);
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = f.write_all(line.as_bytes());
@@ -144,7 +180,10 @@ fn default_fallback_dir() -> Option<PathBuf> {
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "unknown location".into());
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".into());
         let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
             (*s).to_string()
         } else if let Some(s) = info.payload().downcast_ref::<String>() {
@@ -162,8 +201,17 @@ pub fn install_panic_hook() {
 mod tests {
     use super::*;
 
+    // The log path is process-global: tests that call init() take this lock so they do not
+    // redirect each other's logs while running in parallel.
+    static GLOBAL_LOG_GUARD: Mutex<()> = Mutex::new(());
+
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("clipvault-log-test-{}-{}-{}", tag, std::process::id(), crate::library::now_millis()));
+        let dir = std::env::temp_dir().join(format!(
+            "clipvault-log-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            crate::library::now_millis()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -202,6 +250,7 @@ mod tests {
 
     #[test]
     fn init_creates_log_dir_and_logging_appends() {
+        let _guard = GLOBAL_LOG_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("append");
         let path = init(&dir).unwrap();
         assert_eq!(path, dir.join("logs").join("clipvault.log"));
@@ -214,19 +263,29 @@ mod tests {
         assert!(text.contains("[ERROR] boom"), "log: {text}");
         assert!(text.lines().count() >= 3);
         // Lines start with the timestamp bracket and level bracket.
-        assert!(text.lines().all(|l| l.starts_with('[') && l.contains("] [") && l.ends_with(']') || l.contains("] ")));
+        assert!(
+            text.lines()
+                .all(|l| l.starts_with('[') && l.contains("] [")),
+            "log lines: {text}"
+        );
+        *LOG_PATH.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn panic_report_writes_message_and_backtrace() {
+        let _guard = GLOBAL_LOG_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("panic");
         let path = init(&dir).unwrap();
-        let before = fs::read_to_string(&path).unwrap_or_default().lines().count();
+        let before = fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .count();
         panic_report("panic at src/x.rs:1:1: test panic message\nBacktrace:\n  frame 0");
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("[PANIC] panic at src/x.rs:1:1: test panic message Backtrace:"));
         assert!(text.lines().count() > before);
+        *LOG_PATH.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let _ = fs::remove_dir_all(&dir);
     }
 }

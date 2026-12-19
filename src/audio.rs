@@ -403,7 +403,10 @@ impl AudioPipe {
         if self.mic.is_some() || self.system.is_some() {
             self.pump(Duration::from_millis(30));
         }
-        if !errors.is_empty() { if let Ok(mut slot) = self.error.lock() { *slot = Some(errors.join("; ")); } }
+        if !errors.is_empty() {
+            for e in &errors { crate::log::warn(format!("Audio capture: {e}")); }
+            if let Ok(mut slot) = self.error.lock() { *slot = Some(errors.join("; ")); }
+        }
         self.mic.is_some() || self.system.is_some()
     }
 

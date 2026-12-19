@@ -24,6 +24,8 @@ pub struct Engine {
     pub recording_started_ms: AtomicU64,
     pub recording_elapsed_ms: AtomicU64,
     pub recording_config_ms: Mutex<u64>,
+    /// Early-stop reason filled by the encoder (e.g. disk nearly full).
+    pub recording_stop_note: Mutex<Option<Arc<Mutex<Option<String>>>>>,
     /// Continuous rolling replay buffer running whenever ClipVault is open (idle).
     pub replay_buffer: Mutex<Option<Arc<Mutex<ReplayBuffer>>>>,
     /// Shared replay memory account (live buffer + in-flight F8 save jobs).
@@ -53,6 +55,7 @@ impl Engine {
         let adapters = game::adapter_choices();
         let audio = crate::audio::list_microphones();
         // Surface corrupt settings/rules immediately instead of silently using defaults.
+        for warning in &lib.load_warnings { crate::log::warn(warning); }
         let status = if lib.load_warnings.is_empty() {
             "Ready. Your foreground game is detected automatically.".to_string()
         } else {
@@ -67,6 +70,7 @@ impl Engine {
             recording_started_ms: AtomicU64::new(0),
             recording_elapsed_ms: AtomicU64::new(0),
             recording_config_ms: Mutex::new(0),
+            recording_stop_note: Mutex::new(None),
             replay_buffer: Mutex::new(None),
             replay_memory: ReplayMemory::new(crate::replay::DEFAULT_MEMORY_BUDGET_BYTES),
             replay_started_ms: AtomicU64::new(0),
@@ -252,7 +256,7 @@ impl Engine {
         let spawned = std::thread::Builder::new().name("clipvault-replay".into()).stack_size(32 * 1024 * 1024).spawn(move || {
             engine.replay_loop(buffer, audio, target, rect, fps);
         });
-        if let Err(e) = spawned { self.set_status(format!("Replay buffer could not start: {e}")); }
+        if let Err(e) = spawned { crate::log::error(format!("Replay buffer could not start: {e}")); self.set_status(format!("Replay buffer could not start: {e}")); }
     }
 
     fn replay_loop(self: Arc<Self>, buffer: Arc<Mutex<ReplayBuffer>>, audio: Arc<Mutex<crate::audio::AudioPipe>>, initial_target: CaptureTarget, _rect: RECT, fps: u32) {
@@ -378,15 +382,16 @@ impl Engine {
             match result {
                 Ok(()) => match engine.finalize_clip(&out_path, &target, seconds) {
                     Ok(item) => { engine.set_status(format!("Clip saved from previous {:.1}s - {}", item.duration_seconds, item.game)); }
-                    Err(e) => { let _ = std::fs::remove_file(&out_path); engine.set_status(format!("Could not save clip: {e}")); }
+                    Err(e) => { crate::log::error(format!("Could not save clip from replay buffer: {e:#}")); let _ = std::fs::remove_file(&out_path); engine.set_status(format!("Could not save clip: {e}")); }
                 },
-                Err(e) => { let _ = std::fs::remove_file(&out_path); engine.set_status(format!("Clip encoding failed: {e}")); }
+                Err(e) => { crate::log::error(format!("Replay clip encoding failed: {e:#}")); let _ = std::fs::remove_file(&out_path); engine.set_status(format!("Clip encoding failed: {e}")); }
             }
             engine.replay_save_gate.release();
             engine.post_refresh();
         });
         if let Err(e) = spawned {
             self.replay_save_gate.release();
+            crate::log::error(format!("Could not start replay encoder thread: {e}"));
             self.set_status(format!("Could not start replay encoder: {e}"));
             return false;
         }
@@ -402,8 +407,14 @@ impl Engine {
         let target = target_override.unwrap_or_else(|| self.active_target());
         let rect: RECT = if target.hwnd != 0 { game::target_rect(&target) } else { game::highlighted_rect(0) };
         let tmp_dir = crate::sync::lock(&self.lib).temp_dir();
+        // Disk-space guard: refuse to start a recording when the library volume is nearly full.
+        if let Err(reason) = crate::disk::can_start(crate::disk::free_bytes(&tmp_dir)) {
+            crate::log::error(format!("Recording not started: {reason}"));
+            self.set_status(reason);
+            return false;
+        }
         let _ = std::fs::create_dir_all(&tmp_dir);
-        let out_path = tmp_dir.join(format!("partial_{}.mp4", std::process::id()));
+        let out_path = tmp_dir.join(crate::library::partial_recording_name(std::process::id()));
         let _ = std::fs::remove_file(&out_path);
         let fps = s.fps.clamp(15, 120);
         let bitrate = s.effective_bitrate_bps();
@@ -411,21 +422,24 @@ impl Engine {
         let mut audio_pipe = crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
         let _audio_started = audio_pipe.start();
         let audio = Arc::new(Mutex::new(audio_pipe));
+        let stop_note: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let cfg = RecorderConfig {
             hwnd: target.hwnd, rect, out_path: out_path.clone(), duration: s.max_clip_seconds as f64, fps, bitrate_bps: bitrate,
             gpu: s.gpu.clone(), cursor: s.capture_cursor, prefer_wgc: s.direct_capture, prefer_h264, audio: audio.clone(),
+            stop_note: stop_note.clone(),
         };
         let (tx, rx) = mpsc::channel::<RecorderEvent>();
         let control = match capture::start_recording(cfg, tx.clone()) {
             Ok(control) => control,
             Err(e) => {
-                self.set_status(format!("Could not start recording: {e}"));
+                crate::log::error(format!("Could not start recording: {e:#}")); self.set_status(format!("Could not start recording: {e}"));
                 return false;
             }
         };
         *crate::sync::lock(&self.recording) = Some(control);
         *crate::sync::lock(&self.recording_target) = Some(target.clone());
         *crate::sync::lock(&self.recording_file) = Some(out_path.to_string_lossy().to_string());
+        *crate::sync::lock(&self.recording_stop_note) = Some(stop_note);
         self.recording_started_ms.store(now_millis().max(0) as u64, Ordering::Relaxed);
         *crate::sync::lock(&self.recording_config_ms) = s.max_clip_seconds as u64 * 1000;
         self.recording_elapsed_ms.store(0, Ordering::Relaxed);
@@ -442,31 +456,45 @@ impl Engine {
         self.set_status("Finishing clip…");
         let tmp = crate::sync::lock(&self.recording_file).take().map(PathBuf::from);
         let target = crate::sync::lock(&self.recording_target).take().unwrap_or_default();
+        let stop_note = crate::sync::lock(&self.recording_stop_note).take();
         let elapsed_ms = self.recording_elapsed_ms.load(Ordering::Relaxed) as f64 / 1000.0;
         // The UI thread must stay responsive while the encoder flushes the MP4: join the capture
         // worker on a helper thread with a generous stack, then finalize the clip into the library.
         let engine = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("clipvault-finalize".into()).stack_size(48 * 1024 * 1024).spawn(move || {
             let result = control.join();
-            engine.finish_recording(result, tmp, target, elapsed_ms);
+            engine.finish_recording(result, tmp, target, elapsed_ms, stop_note);
         });
         if let Err(e) = spawned {
-            self.set_status(format!("Could not start recorder finalizer: {e}"));
+            crate::log::error(format!("Could not start recorder finalizer: {e}")); self.set_status(format!("Could not start recorder finalizer: {e}"));
         }
         true
     }
 
-    fn finish_recording(&self, result: Result<()>, tmp: Option<PathBuf>, target: CaptureTarget, elapsed_ms: f64) -> bool {
+    fn finish_recording(&self, result: Result<()>, tmp: Option<PathBuf>, target: CaptureTarget, elapsed_ms: f64, stop_note: Option<Arc<Mutex<Option<String>>>>) -> bool {
         match result {
             Ok(()) => {
                 if let Some(tmp_path) = tmp {
                     match self.finalize_clip(&tmp_path, &target, elapsed_ms.max(0.25)) {
-                        Ok(item) => { self.capture_ready.store(true, Ordering::Relaxed); self.set_status(format!("Clip saved - {} - {:.1}s", item.game, item.duration_seconds)); self.refresh_target(); return true; }
-                        Err(e) => { self.set_status(format!("Could not save clip: {e}")); }
+                        Ok(item) => {
+                            let note = stop_note.as_ref().and_then(|n| crate::sync::lock(n).clone());
+                            if let Some(n) = &note { crate::log::warn(format!("Recording stopped early: {n} (clip {})", item.file)); }
+                            self.capture_ready.store(true, Ordering::Relaxed);
+                            let text = match note {
+                                Some(n) => format!("Clip saved - {} - {:.1}s ({n})", item.game, item.duration_seconds),
+                                None => format!("Clip saved - {} - {:.1}s", item.game, item.duration_seconds),
+                            };
+                            self.set_status(text); self.refresh_target(); return true;
+                        }
+                        Err(e) => { crate::log::error(format!("Could not save clip: {e:#}")); self.set_status(format!("Could not save clip: {e}")); }
                     }
                 }
             }
-            Err(e) => { let msg = format!("{e}"); if let Some(tp) = tmp { let _ = std::fs::remove_file(tp); } if !msg.contains("cancelled") { self.set_status(format!("Recording failed: {e}")); } else { self.set_status("Recording cancelled"); } }
+            Err(e) => {
+                let msg = format!("{e}");
+                if let Some(tp) = tmp { let _ = std::fs::remove_file(tp); }
+                if !msg.contains("cancelled") { crate::log::error(format!("Recording failed: {msg}")); self.set_status(format!("Recording failed: {e}")); } else { self.set_status("Recording cancelled"); }
+            }
         }
         self.refresh_target();
         false
@@ -487,7 +515,7 @@ impl Engine {
 
     pub fn save_settings(&self, s: Settings) -> Result<Snapshot> {
         let ordered = s.sanitized();
-        { let mut lib = crate::sync::lock(&self.lib); lib.save_settings(ordered)?; }
+        { let mut lib = crate::sync::lock(&self.lib); if let Err(e) = lib.save_settings(ordered) { crate::log::error(format!("Settings could not be saved: {e:#}")); return Err(e); } }
         self.set_status("Settings saved");
         Ok(self.snapshot())
     }
@@ -545,14 +573,15 @@ impl Engine {
                 self.set_status("Finishing clip…");
                 let tmp = crate::sync::lock(&self.recording_file).take().map(PathBuf::from);
                 let target = crate::sync::lock(&self.recording_target).take().unwrap_or_default();
+                let stop_note = crate::sync::lock(&self.recording_stop_note).take();
                 let elapsed_ms = self.recording_elapsed_ms.load(Ordering::Relaxed) as f64 / 1000.0;
                 // Dispatch the join/finalize on a helper with a large stack; see stop_recording.
                 let engine = Arc::clone(self);
                 let spawned = std::thread::Builder::new().name("clipvault-finalize".into()).stack_size(48 * 1024 * 1024).spawn(move || {
                     let result = control.join();
-                    engine.finish_recording(result, tmp, target, elapsed_ms);
+                    engine.finish_recording(result, tmp, target, elapsed_ms, stop_note);
                 });
-                if let Err(e) = spawned { self.set_status(format!("Could not start recorder finalizer: {e}")); }
+                if let Err(e) = spawned { crate::log::error(format!("Could not start recorder finalizer: {e}")); self.set_status(format!("Could not start recorder finalizer: {e}")); }
             }
             self.post_refresh();
         }
