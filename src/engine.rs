@@ -823,8 +823,7 @@ impl Engine {
                         }
                     }
                 }
-                // Encode video. The encoder's own timestamps are kept (they are monotonic and
-                // already account for reordering); the ring rebases them when drained.
+                // Preserve capture-clock PTS through the encoder; the ring rebases them on drain.
                 let encoded = video_enc.encode_at(&f.bgra, f.stride, pts_100ns);
                 // Hardware encoders deliver the SPS/PPS only after the first stream-change
                 // negotiation, so keep the ring's codec config in sync with the encoder.
