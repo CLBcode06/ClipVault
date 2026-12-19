@@ -439,23 +439,20 @@ fn desktop_target() -> CaptureTarget {
 
 /// Return the foreground rectangle, or the virtual desktop when nothing useful is foregrounded.
 pub fn target_rect(target: &CaptureTarget) -> RECT {
-    unsafe {
-        let hwnd = HWND(target.hwnd as *mut _);
-        if !hwnd.0.is_null() {
-            let mut rect = RECT::default();
-            if GetWindowRect(hwnd, &mut rect).is_ok()
-                && rect.right - rect.left >= 64
-                && rect.bottom - rect.top >= 64
-            {
-                return rect;
-            }
+    let hwnd = HWND(target.hwnd as *mut _);
+    if !hwnd.0.is_null() {
+        // Capture the visible DWM frame bounds rather than GetWindowRect's outer bounds
+        // (which include invisible resize borders and do not match WGC's content size).
+        let rect = window_rect(hwnd);
+        if rect.right - rect.left >= 64 && rect.bottom - rect.top >= 64 {
+            return rect;
         }
-        RECT {
-            left: 0,
-            top: 0,
-            right: target.width.max(1),
-            bottom: target.height.max(1),
-        }
+    }
+    RECT {
+        left: 0,
+        top: 0,
+        right: target.width.max(1),
+        bottom: target.height.max(1),
     }
 }
 

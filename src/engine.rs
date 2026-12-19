@@ -701,6 +701,7 @@ impl Engine {
         let mut last_pts_us = 0u64;
         let mut since_target_check = 0u32;
         let _ = (out_w, out_h);
+        let mut sequence_header = video_enc.sequence_header().to_vec();
         loop {
             let still_current = crate::sync::lock(&self.replay_encoded_buffer)
                 .as_ref()
@@ -746,6 +747,7 @@ impl Engine {
                             if ve.is_hardware() {
                                 video_enc = ve;
                                 audio_enc = ae;
+                                sequence_header = video_enc.sequence_header().to_vec();
                                 let mut b = crate::sync::lock(&buffer);
                                 b.clear();
                                 b.set_codec_config(
@@ -809,6 +811,7 @@ impl Engine {
                     if let Ok(ve) = VideoEncoder::new(ew, eh, nominal_fps, bitrate, true) {
                         if ve.is_hardware() {
                             video_enc = ve;
+                            sequence_header = video_enc.sequence_header().to_vec();
                             let mut b = crate::sync::lock(&buffer);
                             b.clear();
                             b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
@@ -822,7 +825,15 @@ impl Engine {
                 }
                 // Encode video. The encoder's own timestamps are kept (they are monotonic and
                 // already account for reordering); the ring rebases them when drained.
-                if let Ok(vid_samples) = video_enc.encode(&f.bgra, f.stride) {
+                let encoded = video_enc.encode(&f.bgra, f.stride);
+                // Hardware encoders deliver the SPS/PPS only after the first stream-change
+                // negotiation, so keep the ring's codec config in sync with the encoder.
+                if video_enc.sequence_header() != sequence_header.as_slice() {
+                    sequence_header = video_enc.sequence_header().to_vec();
+                    let mut b = crate::sync::lock(&buffer);
+                    b.set_codec_config(&sequence_header, &audio_enc.user_data());
+                }
+                if let Ok(vid_samples) = encoded {
                     let mut b = crate::sync::lock(&buffer);
                     for sample in vid_samples {
                         b.push_video(sample);

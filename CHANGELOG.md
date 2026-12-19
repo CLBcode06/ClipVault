@@ -30,9 +30,20 @@ by encoding continuously and only copying finished data when a clip is saved.
 - **Asynchronous hardware encoder support** (`src/live_encode.rs`): hardware H.264 encoder MFTs
   are unlocked and driven through their `METransformNeedInput` / `METransformHaveOutput` events,
   including output type renegotiation after a stream-change response.
+- **Hardware encoder startup probe** (`src/live_encode.rs`): each hardware candidate is
+  probe-encoded with synthetic frames before it is selected, and rebuilt cleanly after a
+  successful probe. A MFT that activates but then fails during encoding is rejected and
+  selection falls through to the next hardware candidate, software fallback, or JPEG replay.
+  Asynchronous encoder event waits are bounded so a stalled transform cannot hang startup.
 - **Encoded replay ring lifecycle** (`src/engine.rs`): the encoded replay buffer now counts as
   running when syncing the replay buffer with the foreground target, so the UI tick does not
-  restart it continuously.
+  restart it continuously. The ring's H.264 sequence header is refreshed when a hardware MFT
+  emits it after the first stream-change negotiation.
+- **WGC frame-size stability** (`src/capture.rs`, `src/game.rs`): replay capture now uses the
+  DWM extended frame bounds (excluding invisible resize borders) and discards stale frames from
+  an old WGC frame pool until the pool matches the reported content size. Transient size
+  mismatches can no longer alternate frames between encoder sizes, recreate the H.264 encoder,
+  and clear the replay ring during `--self-test` or normal capture.
 
 ### Notes
 - The saved clip uses the F8 replay mode's bitrate and resolution and AAC audio.

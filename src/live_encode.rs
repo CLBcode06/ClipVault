@@ -16,6 +16,7 @@ use crate::encoder::bgra_to_nv12;
 use crate::replay_encoded::{EncodedAudio, EncodedSample};
 use anyhow::{anyhow, Result};
 use std::mem::ManuallyDrop;
+use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
@@ -23,8 +24,8 @@ use windows::Win32::Media::MediaFoundation::{
     MFAudioFormat_PCM, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Audio,
     MFMediaType_Video, MFSampleExtension_CleanPoint, MFTEnumEx, MFT_FRIENDLY_NAME_Attribute,
     MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG_ALL, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
@@ -255,6 +256,133 @@ pub struct VideoEncoder {
     is_async: bool,
     input_credits: u32,
     drain_complete: bool,
+    /// Maximum time to wait for one asynchronous encoder event before declaring it stalled.
+    event_timeout: Duration,
+}
+
+unsafe fn build_video_encoder(
+    activate: &IMFActivate,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate: u32,
+    hardware: bool,
+) -> Result<VideoEncoder> {
+    let friendly_name = mft_friendly_name(activate);
+    let transform: IMFTransform = activate
+        .ActivateObject()
+        .map_err(|e| anyhow!("activate transform '{friendly_name}': {e}"))?;
+    let attrs = transform
+        .GetAttributes()
+        .map_err(|e| anyhow!("get attributes on '{friendly_name}': {e}"))?;
+    let is_async = attrs
+        .GetUINT32(&MF_TRANSFORM_ASYNC)
+        .map(|v| v != 0)
+        .unwrap_or(false);
+    if is_async {
+        // Hardware encoder MFTs are asynchronous. Unlocking allows this module to drive them,
+        // but their input/output still arrives through events.
+        attrs
+            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
+            .map_err(|e| anyhow!("unlock async transform '{friendly_name}': {e}"))?;
+    }
+    let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+
+    let out = MFCreateMediaType()?;
+    out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+    out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate.max(1))?;
+    out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+    out.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
+    out.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
+    out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
+    let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, 77);
+    let _ = out.SetUINT32(&MF_MT_MPEG2_LEVEL, 42);
+
+    let inp = MFCreateMediaType()?;
+    inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+    inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+    inp.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
+    inp.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
+    inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
+    inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
+
+    // Encoders generally expect the output type first, but a few require input first.
+    if transform.SetOutputType(0, &out, 0).is_err() || transform.SetInputType(0, &inp, 0).is_err() {
+        transform
+            .SetInputType(0, &inp, 0)
+            .map_err(|e| anyhow!("set input type on '{friendly_name}': {e}"))?;
+        transform
+            .SetOutputType(0, &out, 0)
+            .map_err(|e| anyhow!("set output type on '{friendly_name}': {e}"))?;
+    }
+    let output_type = transform
+        .GetOutputCurrentType(0)
+        .map_err(|e| anyhow!("get output type on '{friendly_name}': {e}"))?;
+    let info = transform
+        .GetOutputStreamInfo(0)
+        .map_err(|e| anyhow!("get output stream info on '{friendly_name}': {e}"))?;
+    let provides_samples = info.dwFlags
+        & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32
+        != 0;
+    let output_size = if info.cbSize > 0 {
+        info.cbSize
+    } else {
+        (width * height).max(1024 * 1024)
+    };
+    let events = if is_async {
+        Some(
+            transform
+                .cast::<IMFMediaEventGenerator>()
+                .map_err(|e| anyhow!("get event generator on '{friendly_name}': {e}"))?,
+        )
+    } else {
+        None
+    };
+    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+    let sequence_header = get_sequence_header(&transform);
+    let nv12 = vec![0u8; (width as usize * height as usize * 3 / 2).max(1)];
+    Ok(VideoEncoder {
+        transform,
+        width,
+        height,
+        fps,
+        hardware,
+        name: friendly_name,
+        provides_samples,
+        output_size,
+        sequence_header,
+        nv12,
+        next_pts: 0,
+        frame_dur: 10_000_000 / fps as i64,
+        output_type,
+        events,
+        is_async,
+        input_credits: 0,
+        drain_complete: false,
+        event_timeout: Duration::from_secs(5),
+    })
+}
+
+/// For a hardware candidate, run `probe` before accepting it and rebuild a clean instance (via
+/// `rebuild`) after the probe succeeds. On probe failure the candidate is rejected while a
+/// software candidate is returned as-is. Pure over `T` so the rejection/rebuild contract can be
+/// unit-tested independently of the Media Foundation transforms.
+fn probe_candidate<T>(
+    hardware: bool,
+    candidate: T,
+    probe: impl FnOnce(&mut T) -> Result<()>,
+    rebuild: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let mut candidate = candidate;
+    if !hardware {
+        return Ok(candidate);
+    }
+    probe(&mut candidate)?;
+    drop(candidate);
+    rebuild()
 }
 
 impl VideoEncoder {
@@ -274,115 +402,35 @@ impl VideoEncoder {
                 MFVideoFormat_H264,
                 true,
                 |activate, hardware| {
-                    let friendly_name = mft_friendly_name(activate);
-                    let transform: IMFTransform = activate
-                        .ActivateObject()
-                        .map_err(|e| anyhow!("activate transform '{friendly_name}': {e}"))?;
-                    let attrs = transform
-                        .GetAttributes()
-                        .map_err(|e| anyhow!("get attributes on '{friendly_name}': {e}"))?;
-                    let is_async = attrs
-                        .GetUINT32(&MF_TRANSFORM_ASYNC)
-                        .map(|v| v != 0)
-                        .unwrap_or(false);
-                    if is_async {
-                        // Hardware encoder MFTs are asynchronous. Unlocking allows this module
-                        // to drive them, but their input/output still arrives through events.
-                        attrs
-                            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
-                            .map_err(|e| {
-                                anyhow!("unlock async transform '{friendly_name}': {e}")
-                            })?;
-                    }
-                    let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
-
-                    let out = MFCreateMediaType()?;
-                    out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                    out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-                    out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate.max(1))?;
-                    out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                    out.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
-                    out.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
-                    out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
-                    let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, 77);
-                    let _ = out.SetUINT32(&MF_MT_MPEG2_LEVEL, 42);
-
-                    let inp = MFCreateMediaType()?;
-                    inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                    inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-                    inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                    inp.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
-                    inp.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
-                    inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
-                    inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
-
-                    // Encoders generally expect the output type first, but a few require input first.
-                    if transform.SetOutputType(0, &out, 0).is_err()
-                        || transform.SetInputType(0, &inp, 0).is_err()
-                    {
-                        transform
-                            .SetInputType(0, &inp, 0)
-                            .map_err(|e| anyhow!("set input type on '{friendly_name}': {e}"))?;
-                        transform
-                            .SetOutputType(0, &out, 0)
-                            .map_err(|e| anyhow!("set output type on '{friendly_name}': {e}"))?;
-                    }
-                    let output_type = transform
-                        .GetOutputCurrentType(0)
-                        .map_err(|e| anyhow!("get output type on '{friendly_name}': {e}"))?;
-                    let info = transform
-                        .GetOutputStreamInfo(0)
-                        .map_err(|e| anyhow!("get output stream info on '{friendly_name}': {e}"))?;
-                    let provides_samples = info.dwFlags
-                        & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0
-                            | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
-                            as u32
-                        != 0;
-                    let output_size = if info.cbSize > 0 {
-                        info.cbSize
-                    } else {
-                        (width * height).max(1024 * 1024)
-                    };
-                    let events = if is_async {
-                        Some(transform.cast::<IMFMediaEventGenerator>().map_err(|e| {
-                            anyhow!("get event generator on '{friendly_name}': {e}")
-                        })?)
-                    } else {
-                        None
-                    };
-                    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-                    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-                    let sequence_header = get_sequence_header(&transform);
-                    let nv12 = vec![0u8; (width as usize * height as usize * 3 / 2).max(1)];
-                    let encoder = Self {
-                        transform,
-                        width,
-                        height,
-                        fps,
+                    let first =
+                        build_video_encoder(activate, width, height, fps, bitrate, hardware)?;
+                    let candidate = probe_candidate(
                         hardware,
-                        name: friendly_name,
-                        provides_samples,
-                        output_size,
-                        sequence_header,
-                        nv12,
-                        next_pts: 0,
-                        frame_dur: 10_000_000 / fps as i64,
-                        output_type,
-                        events,
-                        is_async,
-                        input_credits: 0,
-                        drain_complete: false,
-                    };
+                        first,
+                        |encoder| {
+                            encoder
+                                .probe_encode()
+                                .map_err(|e| anyhow!("hardware probe encode failed: {e:#}"))
+                        },
+                        || {
+                            // ActivateObject caches its instance; shut it down so the real encoder
+                            // is a fresh MFT with a clean stream state and event/timestamp queues.
+                            activate
+                                .ShutdownObject()
+                                .map_err(|e| anyhow!("shutdown probe transform: {e}"))?;
+                            build_video_encoder(activate, width, height, fps, bitrate, hardware)
+                        },
+                    )?;
                     crate::log::info(format!(
                         "H.264 encoder selected: '{}' ({})",
-                        encoder.name,
-                        if encoder.hardware {
+                        candidate.name,
+                        if candidate.hardware {
                             "hardware"
                         } else {
                             "software"
                         }
                     ));
-                    Ok(encoder)
+                    Ok(candidate)
                 },
             )
         }
@@ -410,6 +458,37 @@ impl VideoEncoder {
     }
     pub fn output_type(&self) -> &IMFMediaType {
         &self.output_type
+    }
+
+    /// Encode synthetic frames to verify that this encoder actually produces H.264 output.
+    /// Used at startup for hardware MFT candidates that activate and negotiate media types
+    /// successfully but fail on the first real encode (driver/session limitations).
+    fn probe_encode(&mut self) -> Result<()> {
+        const MAX_PROBE_FRAMES: usize = 8;
+        self.event_timeout = Duration::from_secs(2);
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let stride = width * 4;
+        let mut frame = vec![0u8; stride * height];
+        for (y, row) in frame.chunks_exact_mut(stride).enumerate() {
+            for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                px[0] = ((x ^ y) & 0xff) as u8;
+                px[1] = ((y.wrapping_mul(3)) & 0xff) as u8;
+                px[2] = ((x.wrapping_mul(5)) & 0xff) as u8;
+                px[3] = 255;
+            }
+        }
+        for _ in 0..MAX_PROBE_FRAMES {
+            frame[0] = frame[0].wrapping_add(17);
+            let samples = self.encode(&frame, stride)?;
+            if samples.iter().any(|sample| !sample.data.is_empty()) {
+                if self.sequence_header.is_empty() {
+                    self.sequence_header = get_sequence_header(&self.transform);
+                }
+                return Ok(());
+            }
+        }
+        Err(anyhow!("encoder produced no output during probe encode"))
     }
 
     /// Run one `ProcessOutput` call. Handles dynamic output-type changes by retrying.
@@ -481,20 +560,15 @@ impl VideoEncoder {
         Ok(samples)
     }
 
-    /// Read and handle one event from an asynchronous (hardware) MFT. Returns false when
-    /// `block` is false and no event is queued.
-    fn pump_async_event(&mut self, block: bool, samples: &mut Vec<EncodedSample>) -> Result<bool> {
+    /// Read and handle one event from an asynchronous (hardware) MFT. Returns false when no
+    /// event is currently queued.
+    fn pump_async_event(&mut self, samples: &mut Vec<EncodedSample>) -> Result<bool> {
         let Some(events) = self.events.clone() else {
             return Err(anyhow!("Asynchronous encoder has no event generator"));
         };
-        let flags = if block {
-            MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
-        } else {
-            MF_EVENT_FLAG_NO_WAIT
-        };
-        let event: IMFMediaEvent = match unsafe { events.GetEvent(flags) } {
+        let event: IMFMediaEvent = match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
             Ok(event) => event,
-            Err(e) if !block && e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(false),
+            Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(false),
             Err(e) => return Err(anyhow!("GetEvent failed: {e:?}")),
         };
         let status = unsafe { event.GetStatus()? };
@@ -516,8 +590,26 @@ impl VideoEncoder {
         Ok(true)
     }
 
+    /// Poll for an asynchronous event until one arrives or `timeout` elapses.
+    fn pump_async_wait(
+        &mut self,
+        timeout: Duration,
+        samples: &mut Vec<EncodedSample>,
+    ) -> Result<bool> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.pump_async_event(samples)? {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn pump_async_available(&mut self, samples: &mut Vec<EncodedSample>) -> Result<()> {
-        while self.pump_async_event(false, samples)? {}
+        while self.pump_async_event(samples)? {}
         Ok(())
     }
 
@@ -545,13 +637,10 @@ impl VideoEncoder {
         };
         if self.is_async {
             let mut samples = Vec::new();
-            let mut idle_events = 0u32;
             while self.input_credits == 0 {
-                self.pump_async_event(true, &mut samples)?;
-                idle_events += 1;
-                if idle_events > 10_000 {
+                if !self.pump_async_wait(self.event_timeout, &mut samples)? {
                     return Err(anyhow!(
-                        "Hardware encoder stopped requesting input (event wait timed out)"
+                        "Hardware encoder stopped requesting input (timed out)"
                     ));
                 }
             }
@@ -566,7 +655,11 @@ impl VideoEncoder {
                     {
                         // No credit after all; wait for the next input/output event.
                         while self.input_credits == 0 {
-                            self.pump_async_event(true, &mut samples)?;
+                            if !self.pump_async_wait(self.event_timeout, &mut samples)? {
+                                return Err(anyhow!(
+                                    "Hardware encoder rejected input and timed out waiting for another event"
+                                ));
+                            }
                         }
                         attempts += 1;
                         if attempts > 1_000 {
@@ -613,12 +706,9 @@ impl VideoEncoder {
                     .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
             }
             let mut samples = Vec::new();
-            let mut events = 0u32;
             while !self.drain_complete {
-                self.pump_async_event(true, &mut samples)?;
-                events += 1;
-                if events > 1_000_000 {
-                    return Err(anyhow!("Hardware encoder drain did not complete"));
+                if !self.pump_async_wait(self.event_timeout, &mut samples)? {
+                    return Err(anyhow!("Hardware encoder drain timed out"));
                 }
             }
             self.pump_async_available(&mut samples)?;
@@ -1085,6 +1175,47 @@ mod tests {
             assert!(!flags.contains(MFT_ENUM_FLAG_HARDWARE));
             assert!(!hardware);
         }
+    }
+
+    #[test]
+    fn failed_hardware_probe_rejects_candidate_without_rebuilding() {
+        let mut probed = false;
+        let mut rebuilt = false;
+        let rejected: Result<u32> = probe_candidate(
+            true,
+            7,
+            |_| {
+                probed = true;
+                Err(anyhow!("simulated probe encode failure"))
+            },
+            || {
+                rebuilt = true;
+                Ok(9)
+            },
+        );
+        assert!(rejected.is_err(), "probe failure must reject the candidate");
+        assert!(probed);
+        assert!(!rebuilt, "a rejected probe must not build a replacement");
+
+        // A successful hardware probe always rebuilds a fresh encoder so probe frames and
+        // timestamps cannot leak into the replay stream.
+        let accepted = probe_candidate(true, 7, |_| Ok(()), || Ok(9)).expect("probe success");
+        assert_eq!(accepted, 9);
+
+        // Software candidates are returned unchanged without probing or rebuilding.
+        let mut software_probed = false;
+        let software = probe_candidate(
+            false,
+            7,
+            |_| {
+                software_probed = true;
+                Ok(())
+            },
+            || panic!("software candidate must not rebuild"),
+        )
+        .expect("software candidate");
+        assert_eq!(software, 7);
+        assert!(!software_probed);
     }
 
     #[test]
