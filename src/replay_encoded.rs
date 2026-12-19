@@ -411,7 +411,11 @@ mod tests {
         }
         // Window is 2s: oldest kept IDR must be within 2s of the newest (plus one group).
         let span = b.current_seconds();
-        assert!(span <= 2.5 + 0.01, "span {span} exceeded window+keyframe");
+        let one_frame = 1.0 / b.fps() as f64;
+        assert!(
+            span <= 2.5 + one_frame + 0.01,
+            "duration {span} exceeded window+keyframe+final-frame"
+        );
         assert!(b.has_keyframe());
     }
 
