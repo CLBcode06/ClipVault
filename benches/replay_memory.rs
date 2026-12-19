@@ -53,14 +53,26 @@ fn reset_and_start() {
 }
 fn stop_and_read() -> (usize, usize) {
     TRACK.store(false, Ordering::SeqCst);
-    (ALLOCS.load(Ordering::Relaxed), BYTES.load(Ordering::Relaxed))
+    (
+        ALLOCS.load(Ordering::Relaxed),
+        BYTES.load(Ordering::Relaxed),
+    )
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let chunks = args.first().and_then(|v| v.parse().ok()).unwrap_or(300usize);
-    let source_samples = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(3200usize);
-    let target_samples = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(6400usize);
+    let chunks = args
+        .first()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300usize);
+    let source_samples = args
+        .get(1)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3200usize);
+    let target_samples = args
+        .get(2)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6400usize);
     assert!(chunks > 0 && source_samples > 0 && target_samples >= source_samples);
 
     println!("ClipVault replay-memory benchmark (release profile)");
@@ -115,7 +127,9 @@ fn main() {
     let start = Instant::now();
     for chunk in &input {
         let mut pcm = chunk.clone();
-        if pcm.len() < target_samples { pcm.resize(target_samples, 0); }
+        if pcm.len() < target_samples {
+            pcm.resize(target_samples, 0);
+        }
         black_box(pcm);
     }
     let old_audio_elapsed = start.elapsed();
@@ -131,8 +145,21 @@ fn main() {
     let new_audio_elapsed = start.elapsed();
     let (new_audio_allocs, new_audio_bytes) = stop_and_read();
 
-    println!("audio baseline: allocs={old_audio_allocs} bytes={old_audio_bytes} time_us={}", old_audio_elapsed.as_micros());
-    println!("audio optimized: allocs={new_audio_allocs} bytes={new_audio_bytes} time_us={}", new_audio_elapsed.as_micros());
-    println!("audio allocation reduction: {:.2}%", if old_audio_allocs == 0 { 0.0 } else { 100.0 * (1.0 - new_audio_allocs as f64 / old_audio_allocs as f64) });
+    println!(
+        "audio baseline: allocs={old_audio_allocs} bytes={old_audio_bytes} time_us={}",
+        old_audio_elapsed.as_micros()
+    );
+    println!(
+        "audio optimized: allocs={new_audio_allocs} bytes={new_audio_bytes} time_us={}",
+        new_audio_elapsed.as_micros()
+    );
+    println!(
+        "audio allocation reduction: {:.2}%",
+        if old_audio_allocs == 0 {
+            0.0
+        } else {
+            100.0 * (1.0 - new_audio_allocs as f64 / old_audio_allocs as f64)
+        }
+    );
     println!("Note: this isolates allocation churn; it does not measure process RSS or end-to-end capture memory.");
 }

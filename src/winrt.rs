@@ -11,7 +11,10 @@ pub struct CaptureAccess {
 }
 
 pub fn probe_capture_access() -> CaptureAccess {
-    let mut out = CaptureAccess { checked: true, ..CaptureAccess::default() };
+    let mut out = CaptureAccess {
+        checked: true,
+        ..CaptureAccess::default()
+    };
     // GraphicsCaptureSession::IsSupported() is the portable capability query on Windows 10 2004+.
     match windows::Graphics::Capture::GraphicsCaptureSession::IsSupported() {
         Ok(true) => {
@@ -19,7 +22,8 @@ pub fn probe_capture_access() -> CaptureAccess {
             out.status = "Windows Graphics Capture is supported on this system. If Windows asks for recording permission, allow it once.".into();
         }
         Ok(false) => {
-            out.status = "Graphics Capture is not supported; ClipVault will use DXGI/GDI capture.".into();
+            out.status =
+                "Graphics Capture is not supported; ClipVault will use DXGI/GDI capture.".into();
         }
         Err(_) => {
             out.status = "Graphics Capture support could not be queried; other capture engines will be used.".into();

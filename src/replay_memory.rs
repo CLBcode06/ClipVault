@@ -46,10 +46,14 @@ pub(crate) fn reuse_audio_chunk(scratch: &mut Vec<i16>, chunk: &[i16], target_sa
 }
 
 /// Bytes charged for an audio chunk held in the replay buffer or a save job (i16 PCM).
-pub fn audio_bytes(chunk: &[i16]) -> usize { std::mem::size_of_val(chunk) }
+pub fn audio_bytes(chunk: &[i16]) -> usize {
+    std::mem::size_of_val(chunk)
+}
 
 /// Bytes charged for a compressed frame.
-pub fn frame_bytes(frame: &[u8]) -> usize { frame.len() }
+pub fn frame_bytes(frame: &[u8]) -> usize {
+    frame.len()
+}
 
 pub struct ReplayMemory {
     budget: AtomicUsize,
@@ -69,14 +73,24 @@ impl ReplayMemory {
         })
     }
 
-    pub fn budget(&self) -> usize { self.budget.load(Ordering::Relaxed) }
+    pub fn budget(&self) -> usize {
+        self.budget.load(Ordering::Relaxed)
+    }
     /// Bytes currently owned by the live replay buffer plus any save jobs.
-    pub fn accounted(&self) -> usize { self.accounted.load(Ordering::Relaxed) }
-    pub fn peak(&self) -> usize { self.peak.load(Ordering::Relaxed) }
-    pub fn evicted(&self) -> usize { self.evicted.load(Ordering::Relaxed) }
+    pub fn accounted(&self) -> usize {
+        self.accounted.load(Ordering::Relaxed)
+    }
+    pub fn peak(&self) -> usize {
+        self.peak.load(Ordering::Relaxed)
+    }
+    pub fn evicted(&self) -> usize {
+        self.evicted.load(Ordering::Relaxed)
+    }
     // Used by unit tests only.
     #[cfg(test)]
-    pub fn over_budget(&self) -> bool { self.accounted() > self.budget() }
+    pub fn over_budget(&self) -> bool {
+        self.accounted() > self.budget()
+    }
 
     /// Try to reserve `bytes` from the shared budget atomically. Returns true and adds the
     /// bytes to the account only if `accounted + bytes <= budget`; the counter never exceeds
@@ -85,13 +99,27 @@ impl ReplayMemory {
         let budget = self.budget.load(Ordering::Relaxed);
         let mut cur = self.accounted.load(Ordering::Acquire);
         loop {
-            let Some(next) = cur.checked_add(bytes) else { return false; };
-            if next > budget { return false; }
-            match self.accounted.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            let Some(next) = cur.checked_add(bytes) else {
+                return false;
+            };
+            if next > budget {
+                return false;
+            }
+            match self.accounted.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => {
                     let mut peak = self.peak.load(Ordering::Relaxed);
                     while next > peak {
-                        match self.peak.compare_exchange_weak(peak, next, Ordering::AcqRel, Ordering::Relaxed) {
+                        match self.peak.compare_exchange_weak(
+                            peak,
+                            next,
+                            Ordering::AcqRel,
+                            Ordering::Relaxed,
+                        ) {
                             Ok(_) => break,
                             Err(p) => peak = p,
                         }
@@ -106,18 +134,27 @@ impl ReplayMemory {
     /// Return `bytes` to the shared budget (saturating at zero so a double release can never
     /// underflow the counter).
     pub fn release(&self, bytes: usize) {
-        if bytes == 0 { return; }
+        if bytes == 0 {
+            return;
+        }
         let mut cur = self.accounted.load(Ordering::Acquire);
         loop {
             let next = cur.saturating_sub(bytes);
-            match self.accounted.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            match self.accounted.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => break,
                 Err(p) => cur = p,
             }
         }
     }
 
-    pub fn note_evicted(&self, bytes: usize) { self.evicted.fetch_add(bytes, Ordering::Relaxed); }
+    pub fn note_evicted(&self, bytes: usize) {
+        self.evicted.fetch_add(bytes, Ordering::Relaxed);
+    }
 }
 
 // This file is also included by benches/replay_memory.rs (which builds with cfg(test) but
@@ -184,15 +221,28 @@ mod tests {
         // ReplayMemory floors the budget at 4 MiB.
         let mem = ReplayMemory::new(0);
         let budget = mem.budget();
-        assert!(mem.try_reserve(budget), "the whole budget must be reservable");
+        assert!(
+            mem.try_reserve(budget),
+            "the whole budget must be reservable"
+        );
         assert_eq!(mem.accounted(), budget);
-        assert!(!mem.try_reserve(1), "a reservation beyond the budget must be rejected");
-        assert_eq!(mem.accounted(), budget, "a rejected reservation must not change the account");
+        assert!(
+            !mem.try_reserve(1),
+            "a reservation beyond the budget must be rejected"
+        );
+        assert_eq!(
+            mem.accounted(),
+            budget,
+            "a rejected reservation must not change the account"
+        );
         assert!(!mem.over_budget());
         mem.release(1000);
         assert!(mem.try_reserve(1000));
         assert_eq!(mem.accounted(), budget);
-        assert!(!mem.try_reserve(usize::MAX), "overflowing reservations must be rejected");
+        assert!(
+            !mem.try_reserve(usize::MAX),
+            "overflowing reservations must be rejected"
+        );
     }
 
     #[test]
@@ -206,14 +256,19 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 let mut reserved = 0usize;
                 for _ in 0..200 {
-                    if m.try_reserve(chunk) { reserved += chunk; }
+                    if m.try_reserve(chunk) {
+                        reserved += chunk;
+                    }
                 }
                 reserved
             }));
         }
         let total: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
         assert!(total <= budget, "reserved {total} > budget {budget}");
-        assert!(total >= budget - 7 * chunk, "reservations should fill most of the budget, got {total}");
+        assert!(
+            total >= budget - 7 * chunk,
+            "reservations should fill most of the budget, got {total}"
+        );
         assert!(mem.accounted() <= mem.budget());
         assert!(!mem.over_budget());
     }

@@ -47,7 +47,13 @@ pub struct ReplayDrain {
 impl ReplayDrain {
     /// Total bytes (frames + audio) held by this drain, still charged to the shared budget.
     #[cfg(test)]
-    pub fn accounted_bytes(&self) -> usize { self.frames.iter().map(|f| frame_bytes(&f.jpeg)).sum::<usize>() + self.audio.iter().map(|c| audio_bytes(c)).sum::<usize>() }
+    pub fn accounted_bytes(&self) -> usize {
+        self.frames
+            .iter()
+            .map(|f| frame_bytes(&f.jpeg))
+            .sum::<usize>()
+            + self.audio.iter().map(|c| audio_bytes(c)).sum::<usize>()
+    }
 }
 
 impl Drop for ReplayDrain {
@@ -85,10 +91,22 @@ impl ReplayBuffer {
     // Used by unit tests (and other test modules) only.
     #[cfg(test)]
     pub fn new(seconds: f64, fps: u32, width: u32, height: u32) -> Self {
-        Self::with_memory(seconds, fps, width, height, ReplayMemory::new(DEFAULT_MEMORY_BUDGET_BYTES))
+        Self::with_memory(
+            seconds,
+            fps,
+            width,
+            height,
+            ReplayMemory::new(DEFAULT_MEMORY_BUDGET_BYTES),
+        )
     }
 
-    pub fn with_memory(seconds: f64, fps: u32, width: u32, height: u32, memory: Arc<ReplayMemory>) -> Self {
+    pub fn with_memory(
+        seconds: f64,
+        fps: u32,
+        width: u32,
+        height: u32,
+        memory: Arc<ReplayMemory>,
+    ) -> Self {
         Self {
             max_seconds: seconds.max(1.0),
             fps: fps.max(1),
@@ -107,12 +125,19 @@ impl ReplayBuffer {
     }
 
     #[cfg(test)]
-    pub fn memory(&self) -> &Arc<ReplayMemory> { &self.memory }
+    pub fn memory(&self) -> &Arc<ReplayMemory> {
+        &self.memory
+    }
 
-    fn capacity(&self) -> usize { ((self.max_seconds * self.fps as f64).ceil() as usize).max(2) }
+    fn capacity(&self) -> usize {
+        ((self.max_seconds * self.fps as f64).ceil() as usize).max(2)
+    }
 
     pub fn is_due(&self) -> bool {
-        match self.last_push { None => true, Some(t) => t.elapsed() >= self.frame_duration.saturating_sub(Duration::from_millis(1)) }
+        match self.last_push {
+            None => true,
+            Some(t) => t.elapsed() >= self.frame_duration.saturating_sub(Duration::from_millis(1)),
+        }
     }
 
     fn pop_front(&mut self) -> bool {
@@ -152,14 +177,20 @@ impl ReplayBuffer {
             // Evict the oldest pair to make room. If the buffer is already empty and the new
             // pair still does not fit (e.g. a save job holds most of the budget), drop the new
             // pair: the account never exceeds the budget and the next frame is tried again.
-            if self.frames.is_empty() { return; }
+            if self.frames.is_empty() {
+                return;
+            }
             let before = self.buffered_bytes;
             self.pop_front();
             let freed = before.saturating_sub(self.buffered_bytes);
             self.dropped_for_budget += 1;
             self.memory.note_evicted(freed);
         }
-        self.frames.push_back(BufferedFrame { jpeg, width: w, height: h });
+        self.frames.push_back(BufferedFrame {
+            jpeg,
+            width: w,
+            height: h,
+        });
         self.audio.push_back(audio_chunk);
         self.frame_bytes += fb;
         self.audio_bytes += ab;
@@ -172,15 +203,27 @@ impl ReplayBuffer {
         self.last_push = Some(Instant::now());
     }
 
-    pub fn current_seconds(&self) -> f64 { self.frames.len() as f64 / self.fps as f64 }
-    pub fn frame_count(&self) -> usize { self.frames.len() }
-    pub fn fps(&self) -> u32 { self.fps }
+    pub fn current_seconds(&self) -> f64 {
+        self.frames.len() as f64 / self.fps as f64
+    }
+    pub fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+    pub fn fps(&self) -> u32 {
+        self.fps
+    }
     /// Bytes held by this buffer (frames + audio).
-    pub fn buffered_bytes(&self) -> usize { self.buffered_bytes }
+    pub fn buffered_bytes(&self) -> usize {
+        self.buffered_bytes
+    }
     #[cfg(test)]
-    pub fn frame_bytes(&self) -> usize { self.frame_bytes }
+    pub fn frame_bytes(&self) -> usize {
+        self.frame_bytes
+    }
     #[cfg(test)]
-    pub fn audio_bytes(&self) -> usize { self.audio_bytes }
+    pub fn audio_bytes(&self) -> usize {
+        self.audio_bytes
+    }
 
     /// Drain the whole buffer for encoding. The audio chunks and frames are paired 1:1.
     /// The drained bytes remain charged to the shared budget until the returned `ReplayDrain`
@@ -199,7 +242,16 @@ impl ReplayBuffer {
         self.frame_bytes = 0;
         self.audio_bytes = 0;
         self.last_push = None;
-        ReplayDrain { frames, audio, seconds: dur, fps: self.fps, bytes, audio_bytes, memory: Some(self.memory.clone()), charged }
+        ReplayDrain {
+            frames,
+            audio,
+            seconds: dur,
+            fps: self.fps,
+            bytes,
+            audio_bytes,
+            memory: Some(self.memory.clone()),
+            charged,
+        }
     }
 
     /// Drop all buffered data and return its bytes to the shared budget.
@@ -238,7 +290,12 @@ mod tests {
 
     fn raw_frame(w: u32, h: u32) -> Frame {
         // JPEG-encodable synthetic frame (flat colour so the encoded size is tiny and stable).
-        Frame { width: w, height: h, bgra: vec![0x80; (w * h * 4) as usize], stride: (w * 4) as usize }
+        Frame {
+            width: w,
+            height: h,
+            bgra: vec![0x80; (w * h * 4) as usize],
+            stride: (w * 4) as usize,
+        }
     }
 
     #[test]
@@ -247,7 +304,11 @@ mod tests {
         let mut buffer = ReplayBuffer::with_memory(10.0, 15, 1920, 1080, mem.clone());
         buffer.frames = VecDeque::with_capacity(64);
         buffer.audio = VecDeque::with_capacity(64);
-        buffer.frames.push_back(BufferedFrame { jpeg: vec![1, 2, 3, 4], width: 1920, height: 1080 });
+        buffer.frames.push_back(BufferedFrame {
+            jpeg: vec![1, 2, 3, 4],
+            width: 1920,
+            height: 1080,
+        });
         buffer.audio.push_back(vec![10, 20, 30, 40]);
         buffer.frame_bytes = 4;
         buffer.audio_bytes = 8;
@@ -281,7 +342,11 @@ mod tests {
     fn drain_preserves_frame_audio_pairing_and_timing() {
         let mut buffer = ReplayBuffer::new(10.0, 15, 640, 480);
         for value in 0..3u8 {
-            buffer.frames.push_back(BufferedFrame { jpeg: vec![value], width: 640, height: 480 });
+            buffer.frames.push_back(BufferedFrame {
+                jpeg: vec![value],
+                width: 640,
+                height: 480,
+            });
             buffer.audio.push_back(vec![value as i16, -(value as i16)]);
         }
 
@@ -304,7 +369,10 @@ mod tests {
         buffer.push(&frame, vec![0i16; 3200]);
         assert_eq!(buffer.frame_count(), 2);
         assert_eq!(buffer.audio_bytes(), 2 * 6400);
-        assert_eq!(buffer.buffered_bytes(), buffer.frame_bytes() + buffer.audio_bytes());
+        assert_eq!(
+            buffer.buffered_bytes(),
+            buffer.frame_bytes() + buffer.audio_bytes()
+        );
         assert_eq!(mem.accounted(), buffer.buffered_bytes());
         assert_eq!(mem.budget(), 64 * 1024 * 1024);
         buffer.clear();
@@ -317,20 +385,38 @@ mod tests {
         // A noisy frame compresses poorly, so a 4 MiB budget is exceeded after a few frames.
         let mem = ReplayMemory::new(4 * 1024 * 1024);
         let mut buffer = buf_with(30.0, 15, mem.clone());
-        let w = 640u32; let h = 480u32;
+        let w = 640u32;
+        let h = 480u32;
         let mut bgra = vec![0u8; (w * h * 4) as usize];
         let mut seed = 0x1234_5678u32;
         for px in bgra.as_chunks_mut::<4>().0 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            px[0] = (seed >> 8) as u8; px[1] = (seed >> 16) as u8; px[2] = (seed >> 24) as u8; px[3] = 255;
+            px[0] = (seed >> 8) as u8;
+            px[1] = (seed >> 16) as u8;
+            px[2] = (seed >> 24) as u8;
+            px[3] = 255;
         }
-        let frame = Frame { width: w, height: h, bgra, stride: (w * 4) as usize };
+        let frame = Frame {
+            width: w,
+            height: h,
+            bgra,
+            stride: (w * 4) as usize,
+        };
         for _ in 0..300 {
             buffer.push(&frame, vec![0i16; 3200]);
         }
         assert!(buffer.frame_count() >= 2);
-        assert_eq!(buffer.audio_bytes() / 6400, buffer.frame_count(), "frames and audio stay paired 1:1");
-        assert!(mem.accounted() <= mem.budget(), "shared budget respected: {} > {}", mem.accounted(), mem.budget());
+        assert_eq!(
+            buffer.audio_bytes() / 6400,
+            buffer.frame_count(),
+            "frames and audio stay paired 1:1"
+        );
+        assert!(
+            mem.accounted() <= mem.budget(),
+            "shared budget respected: {} > {}",
+            mem.accounted(),
+            mem.budget()
+        );
         assert!(buffer.dropped_for_budget > 0);
         assert_eq!(mem.accounted(), buffer.buffered_bytes());
     }
@@ -361,15 +447,26 @@ mod tests {
         // close to the budget, drain it (a save job now owns the data) and keep pushing.
         let mem = ReplayMemory::new(4 * 1024 * 1024);
         let mut buffer = buf_with(30.0, 15, mem.clone());
-        let w = 640u32; let h = 480u32;
+        let w = 640u32;
+        let h = 480u32;
         let mut bgra = vec![0u8; (w * h * 4) as usize];
         let mut seed = 0x9e37_79b9u32;
         for px in bgra.as_chunks_mut::<4>().0 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            px[0] = (seed >> 8) as u8; px[1] = (seed >> 16) as u8; px[2] = (seed >> 24) as u8; px[3] = 255;
+            px[0] = (seed >> 8) as u8;
+            px[1] = (seed >> 16) as u8;
+            px[2] = (seed >> 24) as u8;
+            px[3] = 255;
         }
-        let frame = Frame { width: w, height: h, bgra, stride: (w * 4) as usize };
-        for _ in 0..40 { buffer.push(&frame, vec![0i16; 3200]); }
+        let frame = Frame {
+            width: w,
+            height: h,
+            bgra,
+            stride: (w * 4) as usize,
+        };
+        for _ in 0..40 {
+            buffer.push(&frame, vec![0i16; 3200]);
+        }
         assert!(mem.accounted() <= mem.budget());
         let drain = buffer.drain();
         let drain_bytes = drain.accounted_bytes();
@@ -377,13 +474,21 @@ mod tests {
         // Push many frames while the save job still owns most/all of the budget.
         for _ in 0..80 {
             buffer.push(&frame, vec![0i16; 3200]);
-            assert!(mem.accounted() <= mem.budget(), "account {} exceeded budget {} while a save job held {} bytes", mem.accounted(), mem.budget(), drain_bytes);
+            assert!(
+                mem.accounted() <= mem.budget(),
+                "account {} exceeded budget {} while a save job held {} bytes",
+                mem.accounted(),
+                mem.budget(),
+                drain_bytes
+            );
         }
         assert_eq!(mem.accounted(), drain_bytes + buffer.buffered_bytes());
         // Once the save job drops its drain, the live buffer can grow again.
         let before = buffer.buffered_bytes();
         drop(drain);
-        for _ in 0..5 { buffer.push(&frame, vec![0i16; 3200]); }
+        for _ in 0..5 {
+            buffer.push(&frame, vec![0i16; 3200]);
+        }
         assert!(mem.accounted() <= mem.budget());
         assert!(buffer.buffered_bytes() > 0 || before == 0);
         assert_eq!(mem.accounted(), buffer.buffered_bytes());
@@ -400,13 +505,34 @@ mod tests {
         let mut seed = 0x1234_5678u32;
         for px in bgra.as_chunks_mut::<4>().0 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            px[0] = (seed >> 8) as u8; px[1] = (seed >> 16) as u8; px[2] = (seed >> 24) as u8; px[3] = 255;
+            px[0] = (seed >> 8) as u8;
+            px[1] = (seed >> 16) as u8;
+            px[2] = (seed >> 24) as u8;
+            px[3] = 255;
         }
-        let huge = Frame { width: w, height: h, bgra, stride: (w * 4) as usize };
+        let huge = Frame {
+            width: w,
+            height: h,
+            bgra,
+            stride: (w * 4) as usize,
+        };
         buffer.push(&huge, vec![0i16; 3200]);
-        assert!(mem.accounted() <= mem.budget(), "account {} > budget {}", mem.accounted(), mem.budget());
-        assert_eq!(buffer.frame_count(), 0, "an oversized frame must not be stored");
-        assert_eq!(mem.accounted(), 0, "a rejected frame must not leave bytes charged");
+        assert!(
+            mem.accounted() <= mem.budget(),
+            "account {} > budget {}",
+            mem.accounted(),
+            mem.budget()
+        );
+        assert_eq!(
+            buffer.frame_count(),
+            0,
+            "an oversized frame must not be stored"
+        );
+        assert_eq!(
+            mem.accounted(),
+            0,
+            "a rejected frame must not leave bytes charged"
+        );
     }
 
     #[test]
