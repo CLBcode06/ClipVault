@@ -47,9 +47,21 @@ This does real work and prints diagnostics:
 - audio endpoint probes (`audio_capture=mic:… system_loopback:…`) and an `AudioPipe` mix test
 - replay buffer fill (waits ~2.5 s), then an F8-equivalent replay clip save and player
   playback/seek check (`in_app_player=opened duration=… played_to=… seek_mid=… seek_back=…`)
+- required capture/recording/player/replay failures are reported and cause a non-zero process exit;
+  microphone and system-loopback endpoint availability is reported but is not mandatory
 
-Exit code 0 means every step succeeded. Run it from an interactive desktop session (it captures
-the actual screen, so the self-test's temporary library root should be a writable folder).
+Exit code 0 means every required check succeeded. A failed screenshot, missing live clip, player
+open failure, or failed replay save/player check returns a non-zero exit code with a failure
+summary. Audio endpoint availability is diagnostic because some PCs have no microphone or
+loopback endpoint. Run it from an interactive desktop session (it captures the actual screen,
+so the self-test's temporary library root should be a writable folder).
+
+## Capture reliability notes
+
+- Desktop Duplication crops are relative to the selected DXGI output's actual desktop origin;
+  this supports monitors placed left of or above the primary display.
+- The GDI fallback keeps negative desktop coordinates rather than clamping them to zero.
+- The replay buffer resets when either the foreground window handle or its title changes.
 
 ## Probing a clip
 
