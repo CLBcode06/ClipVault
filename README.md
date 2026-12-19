@@ -64,6 +64,22 @@ Earlier builds used up to ~4 GB during long recordings because the sink writer r
 and WGC live capture preferred HEVC (slow software encode); both are fixed, and recordings now
 use H.264 by default when available.
 
+## What's new in 0.1.1
+
+See [CHANGELOG.md](CHANGELOG.md) for full details. Highlights from the
+`fix/capture-reliability` branch:
+
+- **Replay buffer follows target changes correctly** — a new window handle *or* a changed window
+  title now starts a fresh buffer segment (previously both had to change, so switching tabs or
+  pages could leave F8 pointing at stale footage).
+- **Multi-monitor capture origins fixed** — Desktop Duplication crops relative to the selected
+  DXGI output's real desktop origin, and the GDI fallback keeps negative screen coordinates, so
+  monitors left of or above the primary display capture the right region.
+- **Recoverable settings/library writes** — unique temp files, backup + restore on failure
+  instead of deleting the previous file first.
+- **Strict self-test** — a failed required check (screenshot, live clip, player, replay save)
+  now makes `--self-test` print a failure summary to stderr and exit non-zero.
+
 ## Important limits
 
 - Clips are H.264/HEVC + AAC MP4; "lossless" applies to screenshots (PNG) and to the in-memory

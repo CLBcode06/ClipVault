@@ -56,12 +56,16 @@ summary. Audio endpoint availability is diagnostic because some PCs have no micr
 loopback endpoint. Run it from an interactive desktop session (it captures the actual screen,
 so the self-test's temporary library root should be a writable folder).
 
-## Capture reliability notes
+## Capture reliability notes (v0.1.1)
 
 - Desktop Duplication crops are relative to the selected DXGI output's actual desktop origin;
   this supports monitors placed left of or above the primary display.
 - The GDI fallback keeps negative desktop coordinates rather than clamping them to zero.
 - The replay buffer resets when either the foreground window handle or its title changes.
+- Settings/library JSON writes use unique temp files and back up the previous file before
+  replacing it, restoring it if the install fails.
+- The self-test returns a non-zero exit code when a required check fails (screenshot, live clip,
+  player open, replay save/player); audio endpoints stay diagnostic only.
 
 ## Probing a clip
 
