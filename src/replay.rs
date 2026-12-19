@@ -110,8 +110,7 @@ impl ReplayBuffer {
         // implementation allocated a second set of queue storage and left the original
         // VecDeque capacities resident in the live buffer while the save thread encoded.
         // `take` transfers ownership of those allocations to the drain with no element copies.
-        let frames = std::mem::take(&mut self.frames);
-        let audio = std::mem::take(&mut self.audio);
+        let (frames, audio) = crate::replay_memory::take_replay_queues(&mut self.frames, &mut self.audio);
         let dur = frames.len() as f64 / self.fps.max(1) as f64;
         let bytes = self.buffered_bytes;
         self.buffered_bytes = 0;
