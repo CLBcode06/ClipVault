@@ -5971,6 +5971,19 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             6,
         );
         let _ = ly;
+        d.text(
+            if crate::encoder::hardware_h264_encoder_available() {
+                "F8 encoding: continuous H.264 (hardware encoder available)"
+            } else {
+                "F8 encoding: JPEG replay buffer (no hardware H.264 encoder found)"
+            },
+            cx,
+            ly,
+            col_w - d.sc(10),
+            d.sc(18),
+            &d.fonts.tiny,
+            MUTED_2,
+        );
         let mut ry = sy;
         ry = toggle_row(
             st,
