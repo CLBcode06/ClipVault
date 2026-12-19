@@ -667,6 +667,57 @@ pub fn mf_h264_guid() -> GUID {
     MFVideoFormat_H264
 }
 
+#[allow(dead_code)]
+/// Best-effort detection of a hardware H.264 encoder (Media Foundation MFT). Used by the v0.3.0
+/// replay path to decide whether to encode continuously in hardware or fall back to the JPEG
+/// replay buffer. Returns false on any failure (no hardware encoder, MF unavailable, etc.).
+pub fn hardware_h264_encoder_available() -> bool {
+    if init_media().is_err() {
+        return false;
+    }
+    unsafe {
+        use windows::Win32::Media::MediaFoundation::{
+            MFMediaType_Video, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
+            MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+            MFT_REGISTER_TYPE_INFO,
+        };
+        use windows::Win32::System::Com::CoTaskMemFree;
+        let input = MFT_REGISTER_TYPE_INFO {
+            guidMajorType: MFMediaType_Video,
+            guidSubtype: MFVideoFormat_NV12,
+        };
+        let output = MFT_REGISTER_TYPE_INFO {
+            guidMajorType: MFMediaType_Video,
+            guidSubtype: MFVideoFormat_H264,
+        };
+        let mut activates: *mut Option<windows::Win32::Media::MediaFoundation::IMFActivate> =
+            std::ptr::null_mut();
+        let mut count = 0u32;
+        let hr = MFTEnumEx(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+            Some(&input),
+            Some(&output),
+            &mut activates,
+            &mut count,
+        );
+        if hr.is_err() || count == 0 || activates.is_null() {
+            if !activates.is_null() {
+                CoTaskMemFree(Some(activates as *const _));
+            }
+            return false;
+        }
+        // Release each activate object before freeing the array.
+        for i in 0..count as usize {
+            let slot = activates.add(i);
+            let obj = std::ptr::read(slot);
+            drop(obj);
+        }
+        CoTaskMemFree(Some(activates as *const _));
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
