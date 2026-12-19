@@ -1,5 +1,22 @@
-//! Small allocation helpers shared by the application and the reproducible replay benchmark.
+//! Small allocation helpers shared by the application and the reproducible replay benchmark,
+//! plus the process-wide replay memory accounting.
+//!
+//! Accounting model:
+//! - `ReplayMemory` is a shared, atomically updated counter of the bytes currently owned by the
+//!   replay subsystem (compressed frames + PCM audio chunks) across the live buffer and any F8
+//!   save job. The budget is enforced by the live buffer (`ReplayBuffer::push`) and is never
+//!   bypassed: drained data stays charged to the same `ReplayMemory` until the save job drops
+//!   its `ReplayDrain`, at which point the bytes are returned.
+//! - Audio is charged with the same rule everywhere: `reported_bytes = samples * 2` (i16 PCM).
+//!   Queue slot capacity is charged separately by the live buffer when it reserves slots.
+//! - The accounting is lock-free (atomics) so the capture worker and the save thread never block
+//!   each other on accounting.
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// Default hard cap for replay data (compressed frames + audio + save-job data) in bytes.
+pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = 96 * 1024 * 1024;
 
 /// Transfer both replay queues into the save job without copying their elements.
 pub(crate) fn take_replay_queues<T, U>(
@@ -17,6 +34,67 @@ pub(crate) fn reuse_audio_chunk(scratch: &mut Vec<i16>, chunk: &[i16], target_sa
     if scratch.len() < target_samples {
         scratch.resize(target_samples, 0);
     }
+}
+
+/// Bytes charged for an audio chunk held in the replay buffer or a save job (i16 PCM).
+pub fn audio_bytes(chunk: &[i16]) -> usize { chunk.len() * std::mem::size_of::<i16>() }
+
+/// Bytes charged for a compressed frame.
+pub fn frame_bytes(frame: &[u8]) -> usize { frame.len() }
+
+pub struct ReplayMemory {
+    budget: AtomicUsize,
+    accounted: AtomicUsize,
+    peak: AtomicUsize,
+    /// Bytes evicted from the front of the buffer because of the budget (diagnostics).
+    evicted: AtomicUsize,
+}
+
+impl ReplayMemory {
+    pub fn new(budget: usize) -> Arc<Self> {
+        Arc::new(Self {
+            budget: AtomicUsize::new(budget.max(4 * 1024 * 1024)),
+            accounted: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            evicted: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn budget(&self) -> usize { self.budget.load(Ordering::Relaxed) }
+    /// Bytes currently owned by the live replay buffer plus any save jobs.
+    pub fn accounted(&self) -> usize { self.accounted.load(Ordering::Relaxed) }
+    pub fn peak(&self) -> usize { self.peak.load(Ordering::Relaxed) }
+    pub fn evicted(&self) -> usize { self.evicted.load(Ordering::Relaxed) }
+    pub fn over_budget(&self) -> bool { self.accounted() > self.budget() }
+
+    /// Charge `bytes` to the shared budget and update the high-water mark.
+    pub fn charge(&self, bytes: usize) {
+        let now = self.accounted.fetch_add(bytes, Ordering::AcqRel) + bytes;
+        let mut peak = self.peak.load(Ordering::Relaxed);
+        while now > peak {
+            match self.peak.compare_exchange_weak(peak, now, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(p) => peak = p,
+            }
+        }
+    }
+
+    /// Return `bytes` to the shared budget (saturating at zero so a double release can never
+    /// underflow the counter).
+    pub fn release(&self, bytes: usize) {
+        if bytes == 0 { return; }
+        let mut cur = self.accounted.load(Ordering::Acquire);
+        loop {
+            let next = cur.saturating_sub(bytes);
+            match self.accounted.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(p) => cur = p,
+            }
+        }
+    }
+
+    pub fn note_evicted(&self, bytes: usize) { self.evicted.fetch_add(bytes, Ordering::Relaxed); }
+    pub fn reset_peak(&self) { self.peak.store(self.accounted(), Ordering::Relaxed); }
 }
 
 #[cfg(test)]
@@ -54,5 +132,31 @@ mod tests {
         reuse_audio_chunk(&mut scratch, &chunk[..100], 6400);
         assert_eq!(&scratch[..100], &chunk[..100]);
         assert!(scratch[100..].iter().all(|sample| *sample == 0));
+    }
+
+    #[test]
+    fn memory_accounting_tracks_charge_release_and_peak() {
+        let mem = ReplayMemory::new(8 * 1024 * 1024);
+        assert_eq!(mem.accounted(), 0);
+        assert_eq!(mem.budget(), 8 * 1024 * 1024);
+        mem.charge(1000);
+        mem.charge(500);
+        assert_eq!(mem.accounted(), 1500);
+        assert_eq!(mem.peak(), 1500);
+        mem.release(700);
+        assert_eq!(mem.accounted(), 800);
+        assert_eq!(mem.peak(), 1500);
+        // Releasing more than is accounted clamps at zero.
+        mem.release(5000);
+        assert_eq!(mem.accounted(), 0);
+        assert!(!mem.over_budget());
+    }
+
+    #[test]
+    fn memory_budget_floor_and_audio_byte_count() {
+        let mem = ReplayMemory::new(0);
+        assert_eq!(mem.budget(), 4 * 1024 * 1024);
+        assert_eq!(audio_bytes(&[0i16; 3200]), 6400);
+        assert_eq!(frame_bytes(&[0u8; 1234]), 1234);
     }
 }

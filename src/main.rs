@@ -180,9 +180,12 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
         let before_count = engine.snapshot().library.items.iter().filter(|i| i.kind == "clip").count();
         let buf_info = engine.replay_buffer.lock().ok().and_then(|b| b.as_ref().map(|b| { let g = b.lock().unwrap(); (g.frame_count(), g.current_seconds(), g.fps(), g.buffered_bytes()) }));
         let started = engine.capture_replay_clip();
-        lines.push(format!("replay_buffer_started={started} replay_elapsed={:.1} buffer(frames,seconds,fps,buffered_bytes)={:?}", engine.snapshot().replay_elapsed, buf_info));
+        lines.push(format!("replay_buffer_started={started} replay_elapsed={:.1} buffer(frames,seconds,fps,bytes)={:?} shared_accounted={} budget={}", engine.snapshot().replay_elapsed, buf_info, engine.replay_memory.accounted(), engine.replay_memory.budget()));
         if !started {
             failures.push("replay buffer did not contain enough frames to start saving".into());
+        }
+        if engine.replay_memory.accounted() > engine.replay_memory.budget() {
+            failures.push(format!("shared replay budget exceeded: {} > {}", engine.replay_memory.accounted(), engine.replay_memory.budget()));
         }
         let save_start = std::time::Instant::now();
         let mut replay_saved = false;
@@ -193,6 +196,7 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let snap = engine.snapshot();
+        lines.push(format!("replay_memory_after_save(accounted,peak,budget,evicted)={:?}", (engine.replay_memory.accounted(), engine.replay_memory.peak(), engine.replay_memory.budget(), engine.replay_memory.evicted())));
         if replay_saved {
             if let Some(item) = snap.library.items.iter().filter(|i| i.kind == "clip").max_by_key(|i| i.created_at) {
                 lines.push(format!("replay_clip={} duration={:.1}s {}x{} {} bytes", item.file, item.duration_seconds, item.width, item.height, item.size_bytes));

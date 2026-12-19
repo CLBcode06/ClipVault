@@ -6,6 +6,7 @@ use crate::game;
 use crate::library::{now_millis, parse_png_size, sanitize_filename, stamp_now, slugify, Library};
 use crate::models::*;
 use crate::replay::{ReplayBuffer, ReplayDrain};
+use crate::replay_memory::ReplayMemory;
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,6 +26,8 @@ pub struct Engine {
     pub recording_config_ms: Mutex<u64>,
     /// Continuous rolling replay buffer running whenever ClipVault is open (idle).
     pub replay_buffer: Mutex<Option<Arc<Mutex<ReplayBuffer>>>>,
+    /// Shared replay memory account (live buffer + in-flight F8 save jobs).
+    pub replay_memory: Arc<ReplayMemory>,
     pub replay_started_ms: AtomicU64,
     pub replay_fps: AtomicU64,
     pub replay_audio: Mutex<Option<Arc<Mutex<crate::audio::AudioPipe>>>>,
@@ -56,6 +59,7 @@ impl Engine {
             recording_elapsed_ms: AtomicU64::new(0),
             recording_config_ms: Mutex::new(0),
             replay_buffer: Mutex::new(None),
+            replay_memory: ReplayMemory::new(crate::replay::DEFAULT_MEMORY_BUDGET_BYTES),
             replay_started_ms: AtomicU64::new(0),
             replay_fps: AtomicU64::new(30),
             replay_audio: Mutex::new(None),
@@ -226,7 +230,8 @@ impl Engine {
         let mut audio_pipe = crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
         let _ = audio_pipe.start();
         let audio = Arc::new(Mutex::new(audio_pipe));
-        let buffer = Arc::new(Mutex::new(ReplayBuffer::new(s.max_clip_seconds as f64, fps, w, h).with_budget(crate::replay::DEFAULT_MEMORY_BUDGET_BYTES)));
+        // One shared replay memory account across the live buffer and any in-flight save jobs.
+        let buffer = Arc::new(Mutex::new(ReplayBuffer::with_memory(s.max_clip_seconds as f64, fps, w, h, self.replay_memory.clone())));
         *self.replay_buffer.lock().unwrap() = Some(buffer.clone());
         *self.replay_audio.lock().unwrap() = Some(audio.clone());
         *self.replay_target.lock().unwrap() = Some(target.clone());
@@ -245,6 +250,9 @@ impl Engine {
         let mut capture = Self::open_replay_capture(&current_target, &s);
         let chunk_frames = (crate::audio::SAMPLE_RATE / fps.max(1)).max(1) as usize;
         let mut since_target_check = 0u32;
+        // Reused per-frame scratch: the f32 samples from the audio pipe and their i16 conversion.
+        let mut pcm_f32: Vec<f32> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
+        let mut pcm16: Vec<i16> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
         // Keep the last raw frame for static-screen repeats and error recovery; raw BGRA is only
         // retained for one frame, not the whole buffer.
         let mut last_frame: Option<capture::Frame> = None;
@@ -282,8 +290,10 @@ impl Engine {
                     b.clear();
                 }
             }
-            let pcm_f32 = if let Ok(mut a) = audio.lock() { a.next_chunk(chunk_frames) } else { vec![0.0f32; chunk_frames * crate::audio::CHANNELS] };
-            let pcm16: Vec<i16> = pcm_f32.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
+            pcm_f32.clear();
+            if let Ok(mut a) = audio.lock() { pcm_f32.extend_from_slice(&a.next_chunk(chunk_frames)); } else { pcm_f32.resize(chunk_frames * crate::audio::CHANNELS, 0.0); }
+            pcm16.clear();
+            pcm16.extend(pcm_f32.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16));
             let captured = capture.grab();
             let frame = match captured {
                 Ok(f) => { last_frame = Some(f); last_frame.as_ref() }
@@ -291,7 +301,7 @@ impl Engine {
             };
             if let Some(f) = frame {
                 let mut b = buffer.lock().unwrap();
-                b.push(f, pcm16);
+                b.push(f, std::mem::take(&mut pcm16));
             } else {
                 // No frame yet: keep real-time cadence while the first capture succeeds.
                 std::thread::sleep(Duration::from_millis((1000 / fps.max(1)) as u64));
