@@ -397,8 +397,13 @@ pub fn encode_replay_to_mp4(
         }
         if let Some(astream) = audio_stream {
             let audio_dur = 10_000_000i64 * chunk_frames as i64 / crate::audio::SAMPLE_RATE as i64;
+            // Reuse one scratch allocation for all chunks rather than cloning a fresh Vec for
+            // every audio sample. The PCM values, padding, timestamps and encoded output stay
+            // identical; only the temporary allocation pattern changes.
+            let mut pcm = Vec::new();
             for (i, chunk) in drain.audio.iter().take(written_frames.max(0) as usize).enumerate() {
-                let mut pcm = chunk.clone();
+                pcm.clear();
+                pcm.extend_from_slice(chunk);
                 if pcm.len() < chunk_frames * 2 { pcm.resize(chunk_frames * 2, 0); }
                 write_audio_i16(&writer, astream, &pcm, i as i64 * audio_dur, audio_dur)?;
             }
