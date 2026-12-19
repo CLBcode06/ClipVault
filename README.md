@@ -28,8 +28,9 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
 - **Rolling pre-roll replay buffer**: the last N seconds of screen and audio are kept in the
   background; F8 saves exactly that footage. Buffered frames are JPEG-compressed with WIC and
   audio is stored as 16-bit PCM, so a full 30 s buffer stays in tens of megabytes instead of
-  gigabytes (with a 192 MB hard budget). The buffer follows the foreground game/browser/app
-  and clears when the target changes.
+  gigabytes (with a 96 MiB hard budget shared by live buffering and in-flight F8 saves,
+  including audio). The buffer follows the foreground game/browser/app and clears when the
+  target changes.
 - **Real audio in clips**: microphone (default/selected capture endpoint) and **system /
   recipient audio** (default output endpoint, WASAPI loopback) are mixed to 48 kHz stereo and
   encoded as an AAC track in every recorded clip and replay clip. Both can be toggled in
@@ -63,6 +64,18 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
 Earlier builds used up to ~4 GB during long recordings because the sink writer ran un-throttled
 and WGC live capture preferred HEVC (slow software encode); both are fixed, and recordings now
 use H.264 by default when available.
+
+## Replay memory optimisation (unreleased, branch `perf/comprehensive-memory-optimisation`)
+
+Replay data (compressed frames + audio PCM) is accounted against one shared 96 MiB budget
+covering both the live buffer and any F8 save job in flight; the drain stays charged until the
+save job drops it. Desktop Duplication now copies only the requested crop out of the mapped
+staging texture (no full-desktop CPU frame per grab), WGC no longer performs an extra GPU copy,
+and the replay worker reuses its PCM scratch buffers. Replay stays at 15 fps with unchanged JPEG
+quality, resolution, bitrate, 48 kHz audio, encoder configuration and configured replay
+duration. See [docs/memory-optimisation.md](docs/memory-optimisation.md) (Phase 0 baseline),
+[docs/memory-benchmarks.md](docs/memory-benchmarks.md) (Phase 3 results) and
+[CHANGELOG.md](CHANGELOG.md) for details.
 
 ## Replay-save allocation efficiency
 

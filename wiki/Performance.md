@@ -13,8 +13,11 @@ Measured on the release build (Windows 11 x64, 1920×1072 capture target, replay
 ## Why the numbers look like this
 
 - **Replay buffer memory**: buffered frames are JPEG-encoded (WIC) on capture at 15 fps and
-  decoded one frame at a time while encoding a clip. Audio is kept as 16-bit PCM. A 192 MB cap
-  evicts the oldest frames if clip length × frame size would exceed it.
+  decoded one frame at a time while encoding a clip. Audio is kept as 16-bit PCM. A 96 MiB cap
+  (shared by the live buffer and F8 save jobs, counting both frames and audio) evicts the
+  oldest frame+audio pairs if clip length × frame size would exceed it. Desktop Duplication
+  crops straight out of the mapped staging texture (no full-desktop CPU copy), and WGC copies
+  the frame texture directly into the staging texture. See `docs/memory-benchmarks.md`.
 - **Screenshots**: lossless PNG with zlib deflate and adaptive row filters (instead of stored
   uncompressed blocks), an ~80× size reduction at 4K.
 - **Bounded encoder memory**: the Media Foundation sink writer runs with its normal throttling,

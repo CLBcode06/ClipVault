@@ -15,7 +15,8 @@ while a live recording (F9) is running.
 ## A clip is shorter than expected
 
 The replay buffer runs at 15 fps and holds at most **Clip length** seconds (default 30 s) or up
-to the 192 MB compressed memory budget. If you change the target window (alt-tab), the buffer
+to the 96 MiB replay memory budget (frames + audio, shared with in-flight F8 saves). If you
+change the target window (alt-tab), the buffer
 starts over from empty so clips never mix different targets. Live recordings are limited by
 **Clip length** as well.
 

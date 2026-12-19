@@ -109,6 +109,25 @@ cargo test --locked
 
 A GitHub Actions workflow also runs this command on Windows for pushes and pull requests. The tests are committed but must pass in CI before the branch should be merged. The changes do not alter capture cadence, image dimensions, JPEG quality, encoder bitrate, or audio format.
 
+## Shared replay memory accounting tests (branch `perf/comprehensive-memory-optimisation`)
+
+The comprehensive memory optimisation adds accounting and ownership tests:
+
+- `src/replay_memory.rs`: `memory_accounting_tracks_charge_release_and_peak`,
+  `memory_budget_floor_and_audio_byte_count` — shared budget charge/release/peak and the audio
+  byte rule (`samples * 2`).
+- `src/replay.rs`: `push_counts_frames_and_audio_and_releases_on_clear`,
+  `budget_evicts_oldest_pairs_and_never_drops_below_two_frames`,
+  `shared_budget_counts_drained_data_until_save_job_drops_it`,
+  `new_buffer_uses_default_96_mib_budget`.
+- `src/capture.rs`: `crop_bounds_rounds_to_even_and_clamps` — crop clamping/even rounding used by
+  the direct-from-staging crop (`DuplicationCapture::grab_cropped`).
+
+The `--self-test` output now includes `shared_accounted`, `budget` and
+`replay_memory_after_save(accounted,peak,budget,evicted)` lines and fails if the shared budget
+is exceeded. Baseline investigation is in `docs/memory-optimisation.md`; Phase 3 measurements
+are in `docs/memory-benchmarks.md`.
+
 
 ## Reproducible replay allocation benchmark
 

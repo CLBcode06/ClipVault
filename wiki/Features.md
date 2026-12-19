@@ -13,8 +13,9 @@ menu's **Save clip**) saves exactly what just happened — not the next N second
 - Idle buffering runs at 15 fps to keep CPU and memory low.
 - Buffered frames are **JPEG-compressed with WIC** when they enter the buffer and decoded back
   to pixels only while the clip is being encoded, so a full 30 s buffer uses tens of megabytes
-  rather than gigabytes. A hard **192 MB** budget evicts the oldest frames if a very long
-  clip length would exceed it.
+  rather than gigabytes. A hard **96 MiB** budget (shared with any in-flight F8 save and
+  including audio PCM) evicts the oldest frame+audio pairs if a very long clip length would
+  exceed it.
 - Saved clips are re-encoded to H.264 or HEVC MP4 with an AAC audio track.
 
 ## Live recording (F9)

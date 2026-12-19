@@ -1,6 +1,48 @@
 # Changelog
 
 All notable changes to ClipVault are documented here.
+
+## [Unreleased] - Comprehensive memory optimisation
+
+Branch `perf/comprehensive-memory-optimisation`. See `docs/memory-optimisation.md` (Phase 0
+baseline) and `docs/memory-benchmarks.md` (Phase 3 results).
+
+### Changed
+- **Replay memory budget reduced from 192 MiB to 96 MiB** (`DEFAULT_MEMORY_BUDGET_BYTES`), now
+  covering compressed frames **and** audio PCM. Queue slot capacity is no longer charged; the
+  audio rule is `samples * 2` bytes everywhere.
+- **Shared replay memory accounting** (`replay_memory::ReplayMemory`): the live replay buffer
+  and any in-flight F8 save jobs share one atomic account. Drained data stays charged to the
+  budget until the save job drops its `ReplayDrain`, so the live buffer and a saving clip can
+  never exceed the budget together. A replaced buffer (`ReplayBuffer::drop`) returns its bytes.
+- **Eviction is pair-wise**: the buffer evicts the oldest frame + its audio chunk together and
+  never drops below 2 frames; no silent audio/video loss for in-budget data. Replay fps (15),
+  JPEG quality, capture resolution, audio (48 kHz PCM/AAC), bitrate, encoder config and the
+  configured replay duration are unchanged.
+- **Capture crop happens at map time** (`DuplicationCapture::grab_cropped`): the staging
+  texture is mapped once and only the requested crop rows are copied to the CPU — the
+  full-desktop BGRA allocation per frame is gone for replay and for Desktop Duplication
+  recording (which now also crops to the target rect correctly).
+- **Windows Graphics Capture**: removed the intermediate copy texture; the frame texture is
+  copied straight into the staging texture (one less GPU texture + copy per frame).
+- **Replay worker** reuses `pcm_f32`/`pcm16` scratch buffers per frame instead of allocating
+  them on every frame.
+
+### Added
+- `ReplayBuffer::with_memory` (shared account), `buffered_bytes()` (frames + audio),
+  `frame_bytes()`, `audio_bytes()`, `shared_accounted_bytes()`; `ReplayDrain::accounted_bytes()`.
+- `ReplayMemory` with `budget()`, `accounted()`, `peak()`, `evicted()`, `charge()`, `release()`.
+- Self-test output now reports `shared_accounted`, `budget` and `replay_memory_after_save`.
+- Unit tests: replay accounting/ownership (5 tests), replay memory helper (2 tests), crop
+  bounds (1 test).
+- Docs: `docs/memory-optimisation.md` and `docs/memory-benchmarks.md`.
+
+### Trade-off
+- With a 96 MiB budget the effective replay window is shorter at high resolutions and
+  high-entropy content (measured on synthetic worst-case frames: 7.6 s vs 15.3 s at 1080p,
+  4.3 s vs 8.7 s at 1440p, 1.9 s vs 3.9 s at 4K). The configured replay duration is unchanged;
+  the budget only evicts the oldest pairs when exceeded. Typical content compresses much better.
+
 ## [0.1.2] - Replay allocation efficiency
 
 ### Changed
