@@ -263,7 +263,8 @@ impl Library {
                             .collect();
                         files.sort();
                         for path in files {
-                            if let Some(item) = item_from_file(&path, &category, &game_name, &sidecar) {
+                            let rel = path.strip_prefix(&self.working_dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                            if let Some(item) = item_from_file(&path, &rel, &category, &game_name, &sidecar) {
                                 let stale = self.index.get(&item.id).map(|old| old.duration_seconds).unwrap_or(0.0);
                                 let mut item = item;
                                 if item.kind == "clip" && item.duration_seconds <= 0.0 && stale > 0.0 { item.duration_seconds = stale; }
@@ -361,14 +362,23 @@ impl Library {
             }
             if fs::read_dir(from)?.next().is_none() { let _ = fs::remove_dir(from); }
         }
+        // `item.file` is relative to `working_dir` (e.g. `Captures/Games/<slug>/...`), while
+        // `from`/`to` are absolute folders, so compare relative paths rather than raw prefixes.
+        let rel_of = |p: &Path| -> Option<String> {
+            let stripped = p.strip_prefix(&self.working_dir).ok()?;
+            let s = stripped.to_string_lossy().replace('\\', "/");
+            Some(s.trim_end_matches('/').to_string())
+        };
+        let (Some(from_rel), Some(to_rel)) = (rel_of(from), rel_of(to)) else { return Ok(()); };
+        let from_prefix = format!("{}/", from_rel);
+        let to_prefix = format!("{}/", to_rel);
         for item in self.index.values_mut() {
-            let prefix = from.to_string_lossy().to_string();
-            if item.file.starts_with(&prefix) {
-                let rest = &item.file[prefix.len()..];
-                let rest = rest.trim_start_matches(['\\', '/']);
-                item.file = to.join(rest).to_string_lossy().to_string();
+            let file_norm = item.file.replace('\\', "/");
+            if let Some(rest) = file_norm.strip_prefix(&from_prefix) {
+                item.file = format!("{}{}", to_prefix, rest);
             }
         }
+        let _ = self.persist_index();
         Ok(())
     }
 
@@ -519,7 +529,13 @@ pub fn is_media_file(path: &Path) -> bool {
     matches!(path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(), Some("png" | "mp4" | "mkv" | "webm" | "gif"))
 }
 
-fn item_from_file(path: &Path, category: &str, game: &str, sidecar: &BTreeMap<String, MediaItem>) -> Option<MediaItem> {
+/// Rebuild an index entry from a file on disk. `rel` is the path relative to
+/// `CaptureLibrary` (e.g. `Captures/Games/<slug>/<file>` or legacy `Games/<slug>/<file>`);
+/// it is stored verbatim as `MediaItem.file` so `working_dir.join(file)` keeps resolving to
+/// the real file after a rebuild. Metadata (favorite, game display name, duration, ...) is
+/// restored from the folder sidecar (`metadata.json`) by matching the stored relative path,
+/// falling back to the legacy `Category_filename` id prefix for entries written by older builds.
+fn item_from_file(path: &Path, rel: &str, category: &str, game: &str, sidecar: &BTreeMap<String, MediaItem>) -> Option<MediaItem> {
     let bytes = fs::metadata(path).ok()?.len();
     let file_name = path.file_name()?.to_string_lossy().to_string();
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
@@ -528,23 +544,30 @@ fn item_from_file(path: &Path, category: &str, game: &str, sidecar: &BTreeMap<St
     let (ts, _) = stem.split_once("_clipvault_").unwrap_or((&stem, ""));
     let created = parse_timestamp_ms(ts).unwrap_or_else(|| fs::metadata(path).ok().and_then(|m| m.created().ok().or_else(|| m.modified().ok())).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0));
     let name_id = format!("{}_{}", category, file_name);
-    if let Some(old) = sidecar.values().find(|x| x.title.eq_ignore_ascii_case(&file_name) && x.id.starts_with(&name_id)) {
+    let old = sidecar.values().find(|x| x.file.eq_ignore_ascii_case(rel))
+        .or_else(|| sidecar.values().find(|x| x.title.eq_ignore_ascii_case(&file_name) && x.id.starts_with(&name_id)));
+    if let Some(old) = old {
         let mut r = old.clone();
         r.size_bytes = bytes;
-        r.file = format!("{}/{}/{}", category, game, file_name);
+        r.file = rel.to_string();
         r.exists = true;
+        if r.game.trim().is_empty() { r.game = game.to_string(); }
+        if r.slug.trim().is_empty() { r.slug = slugify(&r.game); }
         return Some(r);
     }
+    // Without a sidecar the folder slug is all we have; prefer a catalog display name if the
+    // slug matches a known game.
+    let display = default_rules().into_iter().find(|r| r.slug.eq_ignore_ascii_case(game)).map(|r| r.name).unwrap_or_else(|| game.to_string());
     let id = format!("{}_{}", name_id, created);
     let human_time = format_date(created);
     Some(MediaItem {
         id,
         title: file_name.clone(),
-        game: game.to_string(),
-        slug: slugify(game),
+        game: display.clone(),
+        slug: slugify(&display),
         category: category.to_string(),
         kind: kind.to_string(),
-        file: format!("{}/{}/{}", category, game, file_name),
+        file: rel.to_string(),
         created_at: created,
         created_label: human_time,
         size_bytes: bytes,
@@ -650,6 +673,80 @@ pub fn require_file(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("clipvault-test-{}-{}-{}", tag, std::process::id(), now_millis()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn index_rebuild_preserves_paths_favorites_game_name_and_delete() {
+        let root = temp_root("rebuild");
+        let mut lib = Library::open(root.clone()).unwrap();
+        // Create a capture the way the engine does (CaptureLibrary/Captures/Games/<slug>/<file>).
+        let dir = lib.captures_parent().join("Games").join("counter-strike-2");
+        fs::create_dir_all(&dir).unwrap();
+        let file_name = "2026-12-18_10-30-00_clip_vault-001.mp4".to_string();
+        let path = dir.join(&file_name);
+        fs::write(&path, b"fake-mp4").unwrap();
+        let rel = format!("Captures/Games/counter-strike-2/{file_name}");
+        let id = lib.new_id("clip");
+        let item = MediaItem {
+            id: id.clone(),
+            title: file_name.clone(),
+            game: "Counter-Strike 2".into(),
+            slug: "counter-strike-2".into(),
+            category: "Games".into(),
+            kind: "clip".into(),
+            file: rel.clone(),
+            created_at: now_millis(),
+            created_label: format_date(now_millis()),
+            size_bytes: 8,
+            duration_seconds: 12.0,
+            width: 1920,
+            height: 1080,
+            favorite: true,
+            exists: true,
+        };
+        lib.index.insert(id.clone(), item.clone());
+        lib.persist_sidecar(&item).unwrap();
+        lib.persist_index().unwrap();
+
+        lib.rebuild_index().unwrap();
+        let rebuilt = lib.index.get(&id).unwrap_or_else(|| panic!("item {id} missing after rebuild; index keys: {:?}", lib.index.keys().collect::<Vec<_>>()));
+        assert!(lib.working_dir.join(&rebuilt.file).exists(), "rebuilt path {} does not resolve under working_dir", rebuilt.file);
+        assert_eq!(rebuilt.file, rel);
+        assert!(rebuilt.favorite, "favorite was lost on rebuild");
+        assert_eq!(rebuilt.game, "Counter-Strike 2", "display game name was lost on rebuild");
+        assert_eq!(rebuilt.duration_seconds, 12.0);
+        assert_eq!(rebuilt.width, 1920);
+
+        // delete_item must remove the real file on disk.
+        lib.delete_item(&id).unwrap();
+        assert!(!path.exists(), "delete_item did not remove the real file");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_game_dir_rewrites_relative_item_paths() {
+        let root = temp_root("rename");
+        let mut lib = Library::open(root.clone()).unwrap();
+        let old_dir = lib.captures_parent().join("Games").join("old-slug");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::write(old_dir.join("a.mp4"), b"x").unwrap();
+        lib.index.insert("clip-0001".into(), MediaItem {
+            id: "clip-0001".into(), title: "a.mp4".into(), game: "Old".into(), slug: "old-slug".into(),
+            category: "Games".into(), kind: "clip".into(), file: "Captures/Games/old-slug/a.mp4".into(),
+            created_at: 1, created_label: String::new(), size_bytes: 1, duration_seconds: 1.0, width: 1, height: 1, favorite: false, exists: true,
+        });
+        let new_dir = lib.captures_parent().join("Games").join("new-slug");
+        lib.rename_game_dir(&old_dir, &new_dir).unwrap();
+        assert_eq!(lib.index["clip-0001"].file, "Captures/Games/new-slug/a.mp4");
+        assert!(lib.working_dir.join(&lib.index["clip-0001"].file).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn parse_timestamp_handles_non_ascii_and_short_names() {
