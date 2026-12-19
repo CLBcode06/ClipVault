@@ -779,8 +779,7 @@ impl Engine {
             let elapsed_us = last_pts_us
                 .map(|last| now_us.saturating_sub(last))
                 .unwrap_or(1_000_000 / nominal_fps as u64);
-            let want_frames = (elapsed_us
-                .saturating_mul(crate::audio::SAMPLE_RATE as u64)
+            let want_frames = (elapsed_us.saturating_mul(crate::audio::SAMPLE_RATE as u64)
                 / 1_000_000)
                 .max(1)
                 .min(crate::audio::SAMPLE_RATE as u64) as usize;
