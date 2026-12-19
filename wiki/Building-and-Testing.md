@@ -92,3 +92,48 @@ Foundation decoder as the in-app player.
   release-optimized Media Foundation and GDI code paths.
 - `--root` and the self-test accept any folder; tests never touch the default library unless run
   without `--root`.
+
+
+## Replay memory efficiency tests
+
+The replay memory-efficiency branch adds unit tests in `src/replay.rs`:
+
+- `drain_moves_queue_allocations_out_of_live_buffer` verifies draining transfers the queue allocations and preserves the buffered JPEG/audio payloads and byte count.
+- `drain_preserves_frame_audio_pairing_and_timing` verifies chronological pairing and the reported duration/FPS survive draining.
+
+Run the full suite on Windows with:
+
+```powershell
+cargo test --locked
+```
+
+A GitHub Actions workflow also runs this command on Windows for pushes and pull requests. The tests are committed but must pass in CI before the branch should be merged. The changes do not alter capture cadence, image dimensions, JPEG quality, encoder bitrate, or audio format.
+
+
+## Reproducible replay allocation benchmark
+
+A standalone release-mode benchmark isolates the exact shared helpers used by production replay
+saving: queue ownership transfer and reusable PCM chunk preparation.
+
+Run on Windows with Rust stable:
+
+```powershell
+cargo bench --bench replay_memory
+```
+
+Optional positional arguments are chunk count, source i16 samples per audio chunk, and target
+samples after zero-padding. Defaults are 300, 3200, and 6400. For example:
+
+```powershell
+cargo bench --bench replay_memory -- 300 3200 6400
+```
+
+The benchmark prints allocation/reallocation call counts, requested allocation bytes, elapsed
+microseconds/nanoseconds, and retained live-queue capacity. Setup allocations are excluded from
+the measured sections. It compares the original `drain(..).collect()` and clone/resize patterns
+with the same helper functions called by production code.
+
+Results are machine- and allocator-dependent. The benchmark measures allocation churn in these
+isolated code paths; it does **not** measure process RSS, working set, capture textures, or total
+end-to-end RAM usage. Do not interpret fewer temporary allocations as a reduction in baseline
+replay-buffer RAM.

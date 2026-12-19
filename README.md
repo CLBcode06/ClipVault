@@ -64,6 +64,10 @@ Earlier builds used up to ~4 GB during long recordings because the sink writer r
 and WGC live capture preferred HEVC (slow software encode); both are fixed, and recordings now
 use H.264 by default when available.
 
+## Replay-save allocation efficiency
+
+Replay saving avoids temporary queue copies and reuses an audio PCM scratch buffer. This reduces allocation churn during F8 saves; it does not materially reduce the replay buffer's baseline working set or process RSS. Capture cadence, image dimensions, JPEG quality, bitrate, audio format and the 192 MiB frame budget are unchanged. Run `cargo bench --bench replay_memory` to reproduce the isolated allocation benchmark. See [CHANGELOG.md](CHANGELOG.md) and [Building and Testing](wiki/Building-and-Testing.md) for details.
+
 ## What's new in 0.1.1
 
 See [CHANGELOG.md](CHANGELOG.md) for full details. Highlights from the

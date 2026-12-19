@@ -1,0 +1,19 @@
+name: Rust tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Windows unit tests
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests
+        run: cargo test --locked
+      - name: Run replay allocation benchmark
+        run: cargo bench --bench replay_memory
