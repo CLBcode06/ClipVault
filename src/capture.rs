@@ -7,23 +7,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use windows::core::{IInspectable, Interface};
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::{IDirect3DDevice, IDirect3DSurface};
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
+};
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11CreateDevice, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{
-    IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
-    CreateDXGIFactory1, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTPUT_DESC,
-};
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
+    IDXGIOutputDuplication, IDXGIResource, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTPUT_DESC,
+};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
@@ -50,12 +54,20 @@ pub struct GraphicsDevice {
 pub fn list_adapters() -> Vec<(String, String, u64, bool)> {
     let mut out = Vec::new();
     unsafe {
-        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return out; };
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return out;
+        };
         let mut i = 0u32;
         loop {
-            let Ok(adapter) = factory.EnumAdapters1(i) else { break; };
+            let Ok(adapter) = factory.EnumAdapters1(i) else {
+                break;
+            };
             if let Ok(desc) = adapter.GetDesc1() {
-                let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+                let end = desc
+                    .Description
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(desc.Description.len());
                 let name = String::from_utf16_lossy(&desc.Description[..end]);
                 let vram = desc.DedicatedVideoMemory as u64 / 1024 / 1024;
                 let software = desc.Flags & 2 != 0; // DXGI_ADAPTER_FLAG_SOFTWARE
@@ -63,7 +75,9 @@ pub fn list_adapters() -> Vec<(String, String, u64, bool)> {
                 out.push((id, name, vram, software));
             }
             i += 1;
-            if i > 32 { break; }
+            if i > 32 {
+                break;
+            }
         }
     }
     out
@@ -71,15 +85,28 @@ pub fn list_adapters() -> Vec<(String, String, u64, bool)> {
 
 pub fn find_adapter(gpu: &str) -> Option<IDXGIAdapter1> {
     let want = gpu.trim();
-    if want.is_empty() || want.eq_ignore_ascii_case("auto") { return None; }
+    if want.is_empty() || want.eq_ignore_ascii_case("auto") {
+        return None;
+    }
     unsafe {
-        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return None; };
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return None;
+        };
         let mut i = 0u32;
         let mut best: Option<(u64, IDXGIAdapter1)> = None;
         loop {
-            let Ok(adapter) = factory.EnumAdapters1(i) else { break; };
-            let Ok(desc) = adapter.GetDesc1() else { i += 1; continue; };
-            let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+            let Ok(adapter) = factory.EnumAdapters1(i) else {
+                break;
+            };
+            let Ok(desc) = adapter.GetDesc1() else {
+                i += 1;
+                continue;
+            };
+            let end = desc
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.Description.len());
             let name = String::from_utf16_lossy(&desc.Description[..end]);
             let id = format!("{}:{}", desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart);
             let software = desc.Flags & 2 != 0;
@@ -88,7 +115,9 @@ pub fn find_adapter(gpu: &str) -> Option<IDXGIAdapter1> {
                 break;
             }
             i += 1;
-            if i > 32 { break; }
+            if i > 32 {
+                break;
+            }
         }
         best.map(|(_, a)| a)
     }
@@ -104,18 +133,66 @@ pub fn create_graphics_device(gpu: &str) -> Result<GraphicsDevice> {
         let levels = [D3D_FEATURE_LEVEL_11_0];
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
         if let Some(ref a) = adapter {
-            D3D11CreateDevice(a, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), flags, Some(&levels), 7, Some(&mut device), None, Some(&mut context))
-                .or_else(|_| D3D11CreateDevice(a, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), flags, None, 7, Some(&mut device), None, Some(&mut context)))
-                .context("D3D11CreateDevice on selected GPU")?;
+            D3D11CreateDevice(
+                a,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                flags,
+                Some(&levels),
+                7,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .or_else(|_| {
+                D3D11CreateDevice(
+                    a,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    HMODULE::default(),
+                    flags,
+                    None,
+                    7,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            })
+            .context("D3D11CreateDevice on selected GPU")?;
             if let Ok(desc) = a.GetDesc1() {
-                let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+                let end = desc
+                    .Description
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(desc.Description.len());
                 adapter_name = String::from_utf16_lossy(&desc.Description[..end]);
                 adapter_id = format!("{}:{}", desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart);
             }
         } else {
-            D3D11CreateDevice(None::<&IDXGIAdapter>, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, Some(&levels), 7, Some(&mut device), None, Some(&mut context))
-                .or_else(|_| D3D11CreateDevice(None::<&IDXGIAdapter>, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, 7, Some(&mut device), None, Some(&mut context)))
-                .context("D3D11CreateDevice")?;
+            D3D11CreateDevice(
+                None::<&IDXGIAdapter>,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                flags,
+                Some(&levels),
+                7,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .or_else(|_| {
+                D3D11CreateDevice(
+                    None::<&IDXGIAdapter>,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    HMODULE::default(),
+                    flags,
+                    None,
+                    7,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            })
+            .context("D3D11CreateDevice")?;
         }
         let device = device.ok_or_else(|| anyhow!("D3D11 device unavailable"))?;
         let context = context.ok_or_else(|| anyhow!("D3D11 context unavailable"))?;
@@ -124,21 +201,36 @@ pub fn create_graphics_device(gpu: &str) -> Result<GraphicsDevice> {
                 if let Ok(a) = dxgi_device.GetAdapter() {
                     if let Ok(a1) = a.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>() {
                         if let Ok(desc) = a1.GetDesc1() {
-                            let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+                            let end = desc
+                                .Description
+                                .iter()
+                                .position(|&c| c == 0)
+                                .unwrap_or(desc.Description.len());
                             adapter_name = String::from_utf16_lossy(&desc.Description[..end]);
-                            adapter_id = format!("{}:{}", desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart);
+                            adapter_id = format!(
+                                "{}:{}",
+                                desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart
+                            );
                         }
                     }
                 }
             }
         }
         let dxgi_device: IDXGIDevice = device.cast().context("IDXGIDevice cast")?;
-        let inspectable: IInspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device).context("CreateDirect3D11DeviceFromDXGIDevice")?;
+        let inspectable: IInspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)
+            .context("CreateDirect3D11DeviceFromDXGIDevice")?;
         let winrt: IDirect3DDevice = inspectable.cast().context("IDirect3DDevice cast")?;
         if !adapter_name.is_empty() || !adapter_id.is_empty() {
-            crate::log::info(format!("D3D11 device on adapter '{}' (id {adapter_id})", adapter_name));
+            crate::log::info(format!(
+                "D3D11 device on adapter '{}' (id {adapter_id})",
+                adapter_name
+            ));
         }
-        Ok(GraphicsDevice { device, context, winrt })
+        Ok(GraphicsDevice {
+            device,
+            context,
+            winrt,
+        })
     }
 }
 
@@ -162,18 +254,39 @@ impl WgcCapture {
     pub fn new(hwnd: isize, width: u32, height: u32, gpu: &str, cursor: bool) -> Result<Self> {
         let device = create_graphics_device(gpu)?;
         unsafe {
-            let factory: IGraphicsCaptureItemInterop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().context("WGC interop factory")?;
+            let factory: IGraphicsCaptureItemInterop =
+                windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+                    .context("WGC interop factory")?;
             let item: GraphicsCaptureItem = factory.CreateForWindow(HWND(hwnd as *mut _))?;
             let raw = item.Size()?;
-            let size = SizeInt32 { Width: raw.Width, Height: raw.Height };
+            let size = SizeInt32 {
+                Width: raw.Width,
+                Height: raw.Height,
+            };
             let w = size.Width.max(width as i32).max(2) as u32;
             let h = size.Height.max(height as i32).max(2) as u32;
-            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: w as i32, Height: h as i32 })?;
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &device.winrt,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                SizeInt32 {
+                    Width: w as i32,
+                    Height: h as i32,
+                },
+            )?;
             let session = pool.CreateCaptureSession(&item)?;
             let _ = session.SetIsCursorCaptureEnabled(cursor);
             let _ = session.SetIsBorderRequired(false);
             session.StartCapture()?;
-            Ok(Self { device, pool, session, staging: None, pool_size: (w, h), width: w, height: h })
+            Ok(Self {
+                device,
+                pool,
+                session,
+                staging: None,
+                pool_size: (w, h),
+                width: w,
+                height: h,
+            })
         }
     }
 
@@ -184,7 +297,9 @@ impl WgcCapture {
     /// after Recreate, so callers must finish copying before calling this.
     fn resize_pool(&mut self, content_w: u32, content_h: u32) -> Result<()> {
         let desired = pool_size_for(content_w, content_h);
-        if desired == self.pool_size { return Ok(()); }
+        if desired == self.pool_size {
+            return Ok(());
+        }
         self.pool.Recreate(&self.device.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: desired.0 as i32, Height: desired.1 as i32 })
             .context("Windows Graphics Capture frame pool could not be recreated for the new window size")?;
         self.pool_size = desired;
@@ -196,16 +311,35 @@ impl WgcCapture {
             let mut frame = None;
             for attempt in 0..30 {
                 match self.pool.TryGetNextFrame() {
-                    Ok(f) => { frame = Some(f); break; }
-                    Err(_) => { if attempt < 29 { std::thread::sleep(Duration::from_millis(4)); } }
+                    Ok(f) => {
+                        frame = Some(f);
+                        break;
+                    }
+                    Err(_) => {
+                        if attempt < 29 {
+                            std::thread::sleep(Duration::from_millis(4));
+                        }
+                    }
                 }
             }
-            let frame = frame.ok_or_else(|| anyhow!("No frame arrived from Windows Graphics Capture"))?;
-            let content = frame.ContentSize().ok().map(|s| SizeInt32 { Width: s.Width, Height: s.Height }).unwrap_or(SizeInt32 { Width: self.width as i32, Height: self.height as i32 });
+            let frame =
+                frame.ok_or_else(|| anyhow!("No frame arrived from Windows Graphics Capture"))?;
+            let content = frame
+                .ContentSize()
+                .ok()
+                .map(|s| SizeInt32 {
+                    Width: s.Width,
+                    Height: s.Height,
+                })
+                .unwrap_or(SizeInt32 {
+                    Width: self.width as i32,
+                    Height: self.height as i32,
+                });
             let w = content.Width.max(2) as u32;
             let h = content.Height.max(2) as u32;
             let surface: IDirect3DSurface = frame.Surface()?;
-            let access: windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess = surface.cast()?;
+            let access: windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess =
+                surface.cast()?;
             let tex: ID3D11Texture2D = access.GetInterface()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
@@ -224,7 +358,12 @@ impl WgcCapture {
         }
     }
 
-    unsafe fn copy_texture(&mut self, tex: &ID3D11Texture2D, width: u32, height: u32) -> Result<Frame> {
+    unsafe fn copy_texture(
+        &mut self,
+        tex: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+    ) -> Result<Frame> {
         let need_new = match &self.staging {
             Some((sw, sh, _)) => *sw != width || *sh != height,
             None => true,
@@ -236,14 +375,19 @@ impl WgcCapture {
                 MipLevels: 1,
                 ArraySize: 1,
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Usage: D3D11_USAGE_STAGING,
                 BindFlags: 0,
                 CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
                 MiscFlags: 0,
             };
             let mut staging: Option<ID3D11Texture2D> = None;
-            self.device.device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+            self.device
+                .device
+                .CreateTexture2D(&desc, None, Some(&mut staging))?;
             let staging = staging.ok_or_else(|| anyhow!("Staging texture unavailable"))?;
             self.staging = Some((width, height, staging));
         }
@@ -252,17 +396,30 @@ impl WgcCapture {
         // straight into the staging texture (no intermediate DEFAULT-usage copy texture).
         self.device.context.CopyResource(staging, tex);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        self.device.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        self.device
+            .context
+            .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         let stride = mapped.RowPitch as usize;
         let mut data = vec![0u8; stride * height as usize];
         std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), data.len());
         self.device.context.Unmap(staging, 0);
-        Ok(Frame { width, height, bgra: data, stride })
+        Ok(Frame {
+            width,
+            height,
+            bgra: data,
+            stride,
+        })
     }
 
     pub fn capture_png(&mut self, path: &Path) -> Result<(u32, u32)> {
         let frame = self.grab()?;
-        crate::png::encode_png_from_bgra_opaque(frame.width, frame.height, &frame.bgra, frame.stride, path)?;
+        crate::png::encode_png_from_bgra_opaque(
+            frame.width,
+            frame.height,
+            &frame.bgra,
+            frame.stride,
+            path,
+        )?;
         Ok((frame.width, frame.height))
     }
 }
@@ -297,18 +454,29 @@ struct FrameGuard<'a> {
 }
 
 impl<'a> FrameGuard<'a> {
-    fn new(duplication: &'a IDXGIOutputDuplication) -> Self { Self { duplication, acquired: false } }
-    fn mark_acquired(&mut self) { self.acquired = true; }
+    fn new(duplication: &'a IDXGIOutputDuplication) -> Self {
+        Self {
+            duplication,
+            acquired: false,
+        }
+    }
+    fn mark_acquired(&mut self) {
+        self.acquired = true;
+    }
     fn release(&mut self) {
         if self.acquired {
             self.acquired = false;
-            unsafe { let _ = self.duplication.ReleaseFrame(); }
+            unsafe {
+                let _ = self.duplication.ReleaseFrame();
+            }
         }
     }
 }
 
 impl Drop for FrameGuard<'_> {
-    fn drop(&mut self) { self.release(); }
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl DuplicationCapture {
@@ -322,18 +490,33 @@ impl DuplicationCapture {
             let mut idx = 0u32;
             while let Ok(o) = adapter.EnumOutputs(idx) {
                 if let Ok(d) = o.GetDesc() {
-                    if point_in_rect(screen_x, screen_y, &d.DesktopCoordinates) { chosen = Some(o); break; }
+                    if point_in_rect(screen_x, screen_y, &d.DesktopCoordinates) {
+                        chosen = Some(o);
+                        break;
+                    }
                 }
                 idx += 1;
-                if idx > 8 { break; }
+                if idx > 8 {
+                    break;
+                }
             }
             let output = chosen.unwrap_or(first);
             let desc: DXGI_OUTPUT_DESC = output.GetDesc()?;
             let output1: IDXGIOutput1 = output.cast()?;
             let duplication = output1.DuplicateOutput(&device.device)?;
-            let width = (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left).max(2) as u32;
-            let height = (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top).max(2) as u32;
-            Ok(Self { device, duplication, output: output1, staging: None, width, height, desktop_origin: (desc.DesktopCoordinates.left, desc.DesktopCoordinates.top) })
+            let width =
+                (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left).max(2) as u32;
+            let height =
+                (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top).max(2) as u32;
+            Ok(Self {
+                device,
+                duplication,
+                output: output1,
+                staging: None,
+                width,
+                height,
+                desktop_origin: (desc.DesktopCoordinates.left, desc.DesktopCoordinates.top),
+            })
         }
     }
 
@@ -342,7 +525,9 @@ impl DuplicationCapture {
     fn recreate_duplication(&mut self) -> Result<()> {
         unsafe {
             self.staging = None;
-            self.duplication = self.output.DuplicateOutput(&self.device.device)
+            self.duplication = self
+                .output
+                .DuplicateOutput(&self.device.device)
                 .context("Desktop Duplication could not be recreated after the desktop changed")?;
         }
         Ok(())
@@ -367,11 +552,19 @@ impl DuplicationCapture {
             let mut acquired = false;
             let mut recreated = false;
             for _ in 0..40 {
-                match self.duplication.AcquireNextFrame(50, &mut info, &mut resource) {
-                    Ok(_) => { acquired = true; break; }
+                match self
+                    .duplication
+                    .AcquireNextFrame(50, &mut info, &mut resource)
+                {
+                    Ok(_) => {
+                        acquired = true;
+                        break;
+                    }
                     Err(e) => {
                         match classify_acquire_error(true, e.code().0 as u32) {
-                            ProbeAction::Retry => { last_err = Some(e); }
+                            ProbeAction::Retry => {
+                                last_err = Some(e);
+                            }
                             ProbeAction::Recreate if !recreated => {
                                 // Desktop switch, mode change or secure desktop: recreate the
                                 // duplication once and retry within the same budget.
@@ -385,13 +578,18 @@ impl DuplicationCapture {
                 }
             }
             if !acquired {
-                let detail = last_err.map(|e| e.to_string()).unwrap_or_else(|| "no frame".into());
-                return Err(anyhow!("Desktop Duplication timed out waiting for a new frame ({detail})"));
+                let detail = last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "no frame".into());
+                return Err(anyhow!(
+                    "Desktop Duplication timed out waiting for a new frame ({detail})"
+                ));
             }
             // Release the acquired frame on every path from here on.
             let mut guard = FrameGuard::new(&self.duplication);
             guard.mark_acquired();
-            let resource = resource.ok_or_else(|| anyhow!("Desktop Duplication returned no frame resource"))?;
+            let resource = resource
+                .ok_or_else(|| anyhow!("Desktop Duplication returned no frame resource"))?;
             let tex: ID3D11Texture2D = resource.cast()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
@@ -400,27 +598,56 @@ impl DuplicationCapture {
             let frame = Self::copy(&self.device, &mut self.staging, tex, w, h, crop);
             guard.release();
             let result = frame?;
-            if crop.is_none() { self.width = w; self.height = h; }
+            if crop.is_none() {
+                self.width = w;
+                self.height = h;
+            }
             Ok(result)
         }
     }
 
-    unsafe fn copy(device: &GraphicsDevice, staging: &mut Option<(u32, u32, ID3D11Texture2D)>, tex: ID3D11Texture2D, width: u32, height: u32, crop: Option<(i32, i32, u32, u32)>) -> Result<Frame> {
-        let need_new = match staging { Some((sw, sh, _)) => *sw != width || *sh != height, None => true };
+    unsafe fn copy(
+        device: &GraphicsDevice,
+        staging: &mut Option<(u32, u32, ID3D11Texture2D)>,
+        tex: ID3D11Texture2D,
+        width: u32,
+        height: u32,
+        crop: Option<(i32, i32, u32, u32)>,
+    ) -> Result<Frame> {
+        let need_new = match staging {
+            Some((sw, sh, _)) => *sw != width || *sh != height,
+            None => true,
+        };
         if need_new {
             let desc = D3D11_TEXTURE2D_DESC {
-                Width: width, Height: height, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0,
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
             };
             let mut st: Option<ID3D11Texture2D> = None;
             device.device.CreateTexture2D(&desc, None, Some(&mut st))?;
-            *staging = Some((width, height, st.ok_or_else(|| anyhow!("Staging texture unavailable"))?));
+            *staging = Some((
+                width,
+                height,
+                st.ok_or_else(|| anyhow!("Staging texture unavailable"))?,
+            ));
         }
         let (_, _, st) = staging.as_ref().unwrap();
         device.context.CopyResource(st, &tex);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        device.context.Map(st, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        device
+            .context
+            .Map(st, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         let pitch = mapped.RowPitch as usize;
         let result = if let Some((cx, cy, cw, ch)) = crop {
             match crop_bounds(width, height, cx, cy, cw, ch) {
@@ -435,14 +662,24 @@ impl DuplicationCapture {
                         let dst = data.as_mut_ptr().add(yy * row);
                         std::ptr::copy_nonoverlapping(src, dst, row);
                     }
-                    Ok(Frame { width: cw, height: ch as u32, bgra: data, stride: row })
+                    Ok(Frame {
+                        width: cw,
+                        height: ch as u32,
+                        bgra: data,
+                        stride: row,
+                    })
                 }
             }
         } else {
             let stride = pitch;
             let mut data = vec![0u8; stride * height as usize];
             std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), data.len());
-            Ok(Frame { width, height, bgra: data, stride })
+            Ok(Frame {
+                width,
+                height,
+                bgra: data,
+                stride,
+            })
         };
         device.context.Unmap(st, 0);
         result
@@ -450,7 +687,13 @@ impl DuplicationCapture {
 
     pub fn capture_png(&mut self, path: &Path) -> Result<(u32, u32)> {
         let frame = self.grab()?;
-        crate::png::encode_png_from_bgra_opaque(frame.width, frame.height, &frame.bgra, frame.stride, path)?;
+        crate::png::encode_png_from_bgra_opaque(
+            frame.width,
+            frame.height,
+            &frame.bgra,
+            frame.stride,
+            path,
+        )?;
         Ok((frame.width, frame.height))
     }
 }
@@ -462,8 +705,16 @@ fn point_in_rect(x: i32, y: i32, r: &RECT) -> bool {
 /// GDI desktop capture fallback. Captures the primary display (or a rectangle within it).
 pub fn gdi_capture(screen_w: i32, screen_h: i32, origin_x: i32, origin_y: i32) -> Result<Frame> {
     unsafe {
-        let sw = if screen_w > 0 { screen_w } else { GetSystemMetrics(SM_CXSCREEN).max(640) };
-        let sh = if screen_h > 0 { screen_h } else { GetSystemMetrics(SM_CYSCREEN).max(360) };
+        let sw = if screen_w > 0 {
+            screen_w
+        } else {
+            GetSystemMetrics(SM_CXSCREEN).max(640)
+        };
+        let sh = if screen_h > 0 {
+            screen_h
+        } else {
+            GetSystemMetrics(SM_CYSCREEN).max(360)
+        };
         // GetDC(NULL) uses virtual-desktop screen coordinates; negative origins are valid
         // for monitors positioned left of or above the primary display.
         let src_x = origin_x;
@@ -473,21 +724,51 @@ pub fn gdi_capture(screen_w: i32, screen_h: i32, origin_x: i32, origin_y: i32) -
         let bmp = CreateCompatibleBitmap(src_dc, sw, sh);
         let old = SelectObject(mem_dc, bmp.into());
         BitBlt(mem_dc, 0, 0, sw, sh, Some(src_dc), src_x, src_y, SRCCOPY)?;
-        let mut bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: sw, biHeight: -sh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: sw,
+                biHeight: -sh,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let stride = sw as usize * 4;
         let mut data = vec![0u8; stride * sh as usize];
-        let lines = GetDIBits(mem_dc, bmp, 0, sh as u32, Some(data.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
+        let lines = GetDIBits(
+            mem_dc,
+            bmp,
+            0,
+            sh as u32,
+            Some(data.as_mut_ptr() as *mut _),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
         SelectObject(mem_dc, old);
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(mem_dc);
         ReleaseDC(None, src_dc);
-        if lines == 0 { return Err(anyhow!("GetDIBits returned no scanlines")); }
-        Ok(Frame { width: sw as u32, height: sh as u32, bgra: data, stride })
+        if lines == 0 {
+            return Err(anyhow!("GetDIBits returned no scanlines"));
+        }
+        Ok(Frame {
+            width: sw as u32,
+            height: sh as u32,
+            bgra: data,
+            stride,
+        })
     }
 }
 
 struct StopToken(Arc<AtomicBool>);
-impl StopToken { fn stop(&self) { self.0.store(true, Ordering::Relaxed); } }
+impl StopToken {
+    fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 pub struct RecorderControl {
     stop: StopToken,
@@ -497,12 +778,22 @@ pub struct RecorderControl {
 impl RecorderControl {
     // NOTE: checking `stop` here would make the engine stop a clip the instant a second press
     // requests early stop, before the worker had a chance to flush and finalize the MP4.
-    pub fn is_running(&self) -> bool { self.thread.as_ref().map(|t| !t.is_finished()).unwrap_or(false) }
-    pub fn request_stop(&mut self) { self.stop.stop(); }
+    pub fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .map(|t| !t.is_finished())
+            .unwrap_or(false)
+    }
+    pub fn request_stop(&mut self) {
+        self.stop.stop();
+    }
     pub fn join(&mut self) -> Result<()> {
         self.stop.stop();
         if let Some(t) = self.thread.take() {
-            return match t.join() { Ok(result) => result, Err(_) => Err(anyhow!("Recording thread panicked")) };
+            return match t.join() {
+                Ok(result) => result,
+                Err(_) => Err(anyhow!("Recording thread panicked")),
+            };
         }
         Ok(())
     }
@@ -523,33 +814,59 @@ pub struct ReplayCapture {
 
 impl ReplayCapture {
     /// Construct for a screen-space rectangle (window rect) with cropping for duplication frames.
-    pub fn new_rect(hwnd: Option<HWND>, rect: RECT, gpu: &str, cursor: bool, prefer_wgc: bool) -> Self {
+    pub fn new_rect(
+        hwnd: Option<HWND>,
+        rect: RECT,
+        gpu: &str,
+        cursor: bool,
+        prefer_wgc: bool,
+    ) -> Self {
         let w = (rect.right - rect.left).max(2) as u32;
         let h = (rect.bottom - rect.top).max(2) as u32;
         let dup = DuplicationCapture::new(rect.left, rect.top, gpu).ok();
-        let dup_origin = dup.as_ref().map(|d| d.desktop_origin).unwrap_or((rect.left, rect.top));
+        let dup_origin = dup
+            .as_ref()
+            .map(|d| d.desktop_origin)
+            .unwrap_or((rect.left, rect.top));
         Self {
-            rect, w, h,
-            wgc: if prefer_wgc { hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok()) } else { None },
+            rect,
+            w,
+            h,
+            wgc: if prefer_wgc {
+                hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok())
+            } else {
+                None
+            },
             dup,
             dup_origin,
             use_gdi: false,
         }
     }
     pub fn start(&mut self) -> Result<()> {
-        if self.wgc.is_some() || self.dup.is_some() { return Ok(()); }
+        if self.wgc.is_some() || self.dup.is_some() {
+            return Ok(());
+        }
         self.use_gdi = true;
         Ok(())
     }
     pub fn grab(&mut self) -> Result<Frame> {
         if let Some(c) = self.wgc.as_mut() {
-            if let Ok(f) = c.grab() { return Ok(f); }
+            if let Ok(f) = c.grab() {
+                return Ok(f);
+            }
         }
         if let Some(d) = self.dup.as_mut() {
             // Crop straight out of the mapped staging texture: only the window-sized region is
             // copied to the CPU (no full-desktop BGRA allocation per frame).
-            let crop = (self.rect.left - self.dup_origin.0, self.rect.top - self.dup_origin.1, self.w, self.h);
-            if let Ok(frame) = d.grab_cropped(Some(crop)) { return Ok(frame); }
+            let crop = (
+                self.rect.left - self.dup_origin.0,
+                self.rect.top - self.dup_origin.1,
+                self.w,
+                self.h,
+            );
+            if let Ok(frame) = d.grab_cropped(Some(crop)) {
+                return Ok(frame);
+            }
         }
         gdi_capture(self.w as i32, self.h as i32, self.rect.left, self.rect.top)
     }
@@ -560,7 +877,14 @@ impl ReplayCapture {
 /// the JPEG/H.264 paths). Negative origins (a window partly off the left/top of the duplicated
 /// output) shrink the intersection from the left/top instead of extending the right/bottom edge.
 /// Returns `None` if the intersection is smaller than 2x2. Pure so it can be unit-tested.
-fn crop_bounds(src_w: u32, src_h: u32, cx: i32, cy: i32, cw: u32, ch: u32) -> Option<(usize, usize, u32, u32)> {
+fn crop_bounds(
+    src_w: u32,
+    src_h: u32,
+    cx: i32,
+    cy: i32,
+    cw: u32,
+    ch: u32,
+) -> Option<(usize, usize, u32, u32)> {
     let sw = src_w as i64;
     let sh = src_h as i64;
     let left = (cx as i64).max(0);
@@ -569,27 +893,35 @@ fn crop_bounds(src_w: u32, src_h: u32, cx: i32, cy: i32, cw: u32, ch: u32) -> Op
     let bottom = ((cy as i64) + ch as i64).min(sh);
     let w = (right - left).max(0) & !1;
     let h = (bottom - top).max(0) & !1;
-    if w < 2 || h < 2 { return None; }
+    if w < 2 || h < 2 {
+        return None;
+    }
     Some((left as usize, top as usize, w as u32, h as u32))
 }
 
 /// Outcome of one Desktop Duplication `AcquireNextFrame` attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProbeAction { GotFrame, Retry, Recreate, Fatal }
+pub enum ProbeAction {
+    GotFrame,
+    Retry,
+    Recreate,
+    Fatal,
+}
 
 /// Classify a Desktop Duplication `AcquireNextFrame` result. Only `DXGI_ERROR_WAIT_TIMEOUT` is
 /// retried; `DXGI_ERROR_ACCESS_LOST` asks the caller to recreate the duplication (desktop switch,
 /// mode change, lock screen / UAC secure desktop); any other error is fatal and reported as-is.
 /// `is_err` is whether the call failed at all; `hresult` its HRESULT (as u32) in that case.
 pub fn classify_acquire_error(is_err: bool, hresult: u32) -> ProbeAction {
-    if !is_err { return ProbeAction::GotFrame; }
+    if !is_err {
+        return ProbeAction::GotFrame;
+    }
     match hresult {
         0x887A0027 => ProbeAction::Retry,    // DXGI_ERROR_WAIT_TIMEOUT
         0x887A0026 => ProbeAction::Recreate, // DXGI_ERROR_ACCESS_LOST
         _ => ProbeAction::Fatal,
     }
 }
-
 
 pub struct RecorderConfig {
     pub hwnd: isize,
@@ -617,7 +949,10 @@ pub fn start_recording(cfg: RecorderConfig) -> Result<RecorderControl> {
         .stack_size(24 * 1024 * 1024)
         .spawn(move || record_thread(cfg, stop2))
         .context("Could not start the capture worker thread")?;
-    Ok(RecorderControl { stop: StopToken(stop), thread: Some(handle) })
+    Ok(RecorderControl {
+        stop: StopToken(stop),
+        thread: Some(handle),
+    })
 }
 
 fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
@@ -627,32 +962,72 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
     if cfg.prefer_wgc && cfg.hwnd != 0 {
         match WgcCapture::new(cfg.hwnd, w as u32, h as u32, &cfg.gpu, cfg.cursor) {
             Ok(mut cap) => {
-                crate::log::info(format!("Recording started with Windows Graphics Capture ({}x{}, {} fps, {} bps)", w, h, cfg.fps, cfg.bitrate_bps));
-                match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || cap.grab()) {
+                crate::log::info(format!(
+                    "Recording started with Windows Graphics Capture ({}x{}, {} fps, {} bps)",
+                    w, h, cfg.fps, cfg.bitrate_bps
+                ));
+                match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || {
+                    cap.grab()
+                }) {
                     Ok(()) => return Ok(()),
-                    Err(e) => { crate::log::warn(format!("WGC capture/encode failed, trying fallbacks: {e}")); last_error = Some(format!("WGC encode failed: {e}")); }
+                    Err(e) => {
+                        crate::log::warn(format!(
+                            "WGC capture/encode failed, trying fallbacks: {e}"
+                        ));
+                        last_error = Some(format!("WGC encode failed: {e}"));
+                    }
                 }
             }
-            Err(e) => { crate::log::info(format!("WGC unavailable, falling back: {e}")); last_error = Some(format!("WGC unavailable: {e}")); }
+            Err(e) => {
+                crate::log::info(format!("WGC unavailable, falling back: {e}"));
+                last_error = Some(format!("WGC unavailable: {e}"));
+            }
         }
     }
-    if stop.load(Ordering::Relaxed) { return Err(anyhow!(last_error.unwrap_or_else(|| "Recording cancelled".into()))); }
+    if stop.load(Ordering::Relaxed) {
+        return Err(anyhow!(
+            last_error.unwrap_or_else(|| "Recording cancelled".into())
+        ));
+    }
     match DuplicationCapture::new(cfg.rect.left, cfg.rect.top, &cfg.gpu) {
         Ok(mut dup) => {
             crate::log::info("Recording started with DXGI Desktop Duplication");
             // Copy only the target rectangle (in the duplicated output's frame coordinates)
             // out of the mapped staging texture instead of the whole desktop.
-            let crop = (cfg.rect.left - dup.desktop_origin.0, cfg.rect.top - dup.desktop_origin.1, w.max(2) as u32, h.max(2) as u32);
-            match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || dup.grab_cropped(Some(crop))) {
+            let crop = (
+                cfg.rect.left - dup.desktop_origin.0,
+                cfg.rect.top - dup.desktop_origin.1,
+                w.max(2) as u32,
+                h.max(2) as u32,
+            );
+            match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || {
+                dup.grab_cropped(Some(crop))
+            }) {
                 Ok(()) => return Ok(()),
-                Err(e) => { crate::log::warn(format!("Desktop Duplication capture/encode failed, trying GDI: {e}")); last_error = Some(format!("Desktop Duplication failed: {e}")); }
+                Err(e) => {
+                    crate::log::warn(format!(
+                        "Desktop Duplication capture/encode failed, trying GDI: {e}"
+                    ));
+                    last_error = Some(format!("Desktop Duplication failed: {e}"));
+                }
             }
         }
-        Err(e) => { crate::log::info(format!("Desktop Duplication unavailable, falling back to GDI: {e}")); last_error = Some(format!("Desktop Duplication unavailable: {e}")); }
+        Err(e) => {
+            crate::log::info(format!(
+                "Desktop Duplication unavailable, falling back to GDI: {e}"
+            ));
+            last_error = Some(format!("Desktop Duplication unavailable: {e}"));
+        }
     }
-    if stop.load(Ordering::Relaxed) { return Err(anyhow!(last_error.unwrap_or_else(|| "Recording cancelled".into()))); }
+    if stop.load(Ordering::Relaxed) {
+        return Err(anyhow!(
+            last_error.unwrap_or_else(|| "Recording cancelled".into())
+        ));
+    }
     crate::log::warn("Recording started with the GDI fallback capture");
-    let gdi_result = run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || gdi_capture(w, h, cfg.rect.left, cfg.rect.top));
+    let gdi_result = run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || {
+        gdi_capture(w, h, cfg.rect.left, cfg.rect.top)
+    });
     match gdi_result {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -663,8 +1038,17 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
     }
 }
 
-fn run_encoder<F>(cfg: &RecorderConfig, stop: Arc<AtomicBool>, w: i32, h: i32, prefer_h264: bool, grab: &mut F) -> Result<()>
-where F: FnMut() -> Result<Frame> {
+fn run_encoder<F>(
+    cfg: &RecorderConfig,
+    stop: Arc<AtomicBool>,
+    w: i32,
+    h: i32,
+    prefer_h264: bool,
+    grab: &mut F,
+) -> Result<()>
+where
+    F: FnMut() -> Result<Frame>,
+{
     crate::encoder::record_to_mp4(
         &cfg.out_path,
         cfg.duration,
@@ -681,7 +1065,14 @@ where F: FnMut() -> Result<Frame> {
 }
 
 /// Writes a single PNG screenshot using the best available engine.
-pub fn write_screenshot(out_path: &Path, window: Option<&HWND>, rect: RECT, gpu: &str, cursor: bool, wgc: bool) -> Result<(u32, u32, &'static str)> {
+pub fn write_screenshot(
+    out_path: &Path,
+    window: Option<&HWND>,
+    rect: RECT,
+    gpu: &str,
+    cursor: bool,
+    wgc: bool,
+) -> Result<(u32, u32, &'static str)> {
     let w = (rect.right - rect.left).max(2) as u32;
     let h = (rect.bottom - rect.top).max(2) as u32;
     if wgc {
@@ -689,49 +1080,90 @@ pub fn write_screenshot(out_path: &Path, window: Option<&HWND>, rect: RECT, gpu:
             match WgcCapture::new(hwnd.0 as isize, w, h, gpu, cursor) {
                 Ok(mut cap) => match cap.capture_png(out_path) {
                     Ok((a, b)) => return Ok((a, b, "Windows Graphics Capture")),
-                    Err(e) => crate::log::warn(format!("Screenshot: Windows Graphics Capture failed, trying next engine: {e:#}")),
+                    Err(e) => crate::log::warn(format!(
+                        "Screenshot: Windows Graphics Capture failed, trying next engine: {e:#}"
+                    )),
                 },
-                Err(e) => crate::log::warn(format!("Screenshot: Windows Graphics Capture unavailable: {e:#}")),
+                Err(e) => crate::log::warn(format!(
+                    "Screenshot: Windows Graphics Capture unavailable: {e:#}"
+                )),
             }
         }
     }
     match DuplicationCapture::new(rect.left, rect.top, gpu) {
         Ok(mut dup) => match dup.capture_png(out_path) {
             Ok((a, b)) => return Ok((a, b, "DXGI Desktop Duplication")),
-            Err(e) => crate::log::warn(format!("Screenshot: Desktop Duplication failed, falling back to GDI: {e:#}")),
+            Err(e) => crate::log::warn(format!(
+                "Screenshot: Desktop Duplication failed, falling back to GDI: {e:#}"
+            )),
         },
-        Err(e) => crate::log::warn(format!("Screenshot: Desktop Duplication unavailable, falling back to GDI: {e:#}")),
+        Err(e) => crate::log::warn(format!(
+            "Screenshot: Desktop Duplication unavailable, falling back to GDI: {e:#}"
+        )),
     }
     let frame = gdi_capture(w as i32, h as i32, rect.left, rect.top)?;
-    crate::png::encode_png_from_bgra_opaque(frame.width, frame.height, &frame.bgra, frame.stride, out_path)?;
+    crate::png::encode_png_from_bgra_opaque(
+        frame.width,
+        frame.height,
+        &frame.bgra,
+        frame.stride,
+        out_path,
+    )?;
     Ok((frame.width, frame.height, "GDI fallback"))
 }
 
 pub fn write_gdi_screenshot(out_path: &Path, w: i32, h: i32, x: i32, y: i32) -> Result<(u32, u32)> {
     let frame = gdi_capture(w, h, x, y)?;
-    crate::png::encode_png_from_bgra_opaque(frame.width, frame.height, &frame.bgra, frame.stride, out_path)?;
+    crate::png::encode_png_from_bgra_opaque(
+        frame.width,
+        frame.height,
+        &frame.bgra,
+        frame.stride,
+        out_path,
+    )?;
     Ok((frame.width, frame.height))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{crop_bounds, classify_acquire_error, ProbeAction};
+    use super::{classify_acquire_error, crop_bounds, ProbeAction};
 
     #[test]
     fn crop_bounds_rounds_to_even_and_clamps() {
-        assert_eq!(crop_bounds(1920, 1080, 10, 20, 800, 600), Some((10, 20, 800, 600)));
-        assert_eq!(crop_bounds(1920, 1080, 10, 20, 801, 601), Some((10, 20, 800, 600)));
+        assert_eq!(
+            crop_bounds(1920, 1080, 10, 20, 800, 600),
+            Some((10, 20, 800, 600))
+        );
+        assert_eq!(
+            crop_bounds(1920, 1080, 10, 20, 801, 601),
+            Some((10, 20, 800, 600))
+        );
         // Crop extending past the right/bottom edge is clamped to the source.
-        assert_eq!(crop_bounds(1920, 1080, 1900, 1070, 100, 100), Some((1900, 1070, 20, 10)));
+        assert_eq!(
+            crop_bounds(1920, 1080, 1900, 1070, 100, 100),
+            Some((1900, 1070, 20, 10))
+        );
         // Negative origin: the rectangle [cx, cx + cw) intersects the source => width is
         // cw + cx (95 -> 94 even), NOT the full requested 100 (the old clamp-to-zero bug).
-        assert_eq!(crop_bounds(1920, 1080, -5, -5, 100, 100), Some((0, 0, 94, 94)));
+        assert_eq!(
+            crop_bounds(1920, 1080, -5, -5, 100, 100),
+            Some((0, 0, 94, 94))
+        );
         // Anchored on the right/bottom edge with a negative origin: full source retained.
-        assert_eq!(crop_bounds(1920, 1080, -100, -50, 2020, 1130), Some((0, 0, 1920, 1080)));
+        assert_eq!(
+            crop_bounds(1920, 1080, -100, -50, 2020, 1130),
+            Some((0, 0, 1920, 1080))
+        );
         // Spanning the whole left edge to the middle of the source.
-        assert_eq!(crop_bounds(1000, 800, -200, -100, 700, 500), Some((0, 0, 500, 400)));
+        assert_eq!(
+            crop_bounds(1000, 800, -200, -100, 700, 500),
+            Some((0, 0, 500, 400))
+        );
         // Odd intersection width rounds down after intersection (97 -> 96).
-        assert_eq!(crop_bounds(1920, 1080, -3, 0, 100, 100), Some((0, 0, 96, 100)));
+        assert_eq!(
+            crop_bounds(1920, 1080, -3, 0, 100, 100),
+            Some((0, 0, 96, 100))
+        );
         // Outside the source or degenerate: no frame.
         assert_eq!(crop_bounds(1920, 1080, 1920, 0, 100, 100), None);
         assert_eq!(crop_bounds(1920, 1080, 0, 0, 1, 100), None);
@@ -741,7 +1173,10 @@ mod tests {
         assert_eq!(crop_bounds(1920, 1080, i32::MIN, i32::MIN, 100, 100), None);
         // Overflowing right/bottom edge is clamped with i64 arithmetic instead of wrapping.
         assert_eq!(crop_bounds(1920, 1080, i32::MAX, 0, u32::MAX, 100), None);
-        assert_eq!(crop_bounds(1920, 1080, 1900, 0, u32::MAX, 100), Some((1900, 0, 20, 100)));
+        assert_eq!(
+            crop_bounds(1920, 1080, 1900, 0, u32::MAX, 100),
+            Some((1900, 0, 20, 100))
+        );
     }
 
     #[test]
@@ -749,7 +1184,10 @@ mod tests {
         // DXGI_ERROR_WAIT_TIMEOUT = 0x887A0027
         assert_eq!(classify_acquire_error(true, 0x887A0027), ProbeAction::Retry);
         // DXGI_ERROR_ACCESS_LOST = 0x887A0026 -> recreate the duplication
-        assert_eq!(classify_acquire_error(true, 0x887A0026), ProbeAction::Recreate);
+        assert_eq!(
+            classify_acquire_error(true, 0x887A0026),
+            ProbeAction::Recreate
+        );
         // DXGI_ERROR_DEVICE_REMOVED = 0x887A0005 / RESET 0x887A0007 / INVALID_CALL 0x887A0001 -> fatal
         assert_eq!(classify_acquire_error(true, 0x887A0005), ProbeAction::Fatal);
         assert_eq!(classify_acquire_error(true, 0x887A0007), ProbeAction::Fatal);
@@ -757,7 +1195,10 @@ mod tests {
         // Any other error is fatal rather than silently treated as a timeout.
         assert_eq!(classify_acquire_error(true, 0x80004005), ProbeAction::Fatal);
         // HRESULT is only inspected for failures; a success never retries.
-        assert_eq!(classify_acquire_error(false, 0x887A0027), ProbeAction::GotFrame);
+        assert_eq!(
+            classify_acquire_error(false, 0x887A0027),
+            ProbeAction::GotFrame
+        );
     }
 
     #[test]

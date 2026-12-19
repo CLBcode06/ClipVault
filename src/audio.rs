@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::PWSTR;
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceCollection,
-    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    DEVICE_STATE_ACTIVE,
+    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
@@ -20,7 +20,9 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
 fn wide_to_string(ptr: *mut u16) -> String {
-    if ptr.is_null() { return String::new(); }
+    if ptr.is_null() {
+        return String::new();
+    }
     unsafe {
         let s = PWSTR(ptr).to_string().unwrap_or_default();
         CoTaskMemFree(Some(ptr as *const _));
@@ -32,9 +34,13 @@ fn friendly_name(device: &IMMDevice, index: usize, fallback_prefix: &str) -> Str
     let mut name = String::new();
     unsafe {
         if let Ok(store) = device.OpenPropertyStore(STGM_READ) {
-            if let Ok(value) = store.GetValue(&windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName) {
+            if let Ok(value) = store
+                .GetValue(&windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName)
+            {
                 let pv: PROPVARIANT = value;
-                if let Ok(pw) = windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(&pv) {
+                if let Ok(pw) =
+                    windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(&pv)
+                {
                     name = PWSTR(pw.0).to_string().unwrap_or_default();
                     // PropVariantToStringAlloc returns a CoTaskMemAlloc'd buffer.
                     CoTaskMemFree(Some(pw.0 as *const _));
@@ -42,7 +48,9 @@ fn friendly_name(device: &IMMDevice, index: usize, fallback_prefix: &str) -> Str
             }
         }
     }
-    if name.is_empty() { name = format!("{fallback_prefix} {}", index + 1); }
+    if name.is_empty() {
+        name = format!("{fallback_prefix} {}", index + 1);
+    }
     name
 }
 
@@ -50,52 +58,109 @@ pub fn list_microphones() -> Vec<AudioDeviceInfo> {
     let mut out = Vec::new();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator = match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
-            Ok(v) => v,
-            Err(_) => return fallback(),
-        };
-        let default_id = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).ok().and_then(|d| d.GetId().ok()).map(|p| wide_to_string(p.0)).unwrap_or_default();
-        let collection: IMMDeviceCollection = match enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
-            Ok(c) => c,
-            Err(_) => return fallback(),
-        };
+        let enumerator: IMMDeviceEnumerator =
+            match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+                Ok(v) => v,
+                Err(_) => return fallback(),
+            };
+        let default_id = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .ok()
+            .and_then(|d| d.GetId().ok())
+            .map(|p| wide_to_string(p.0))
+            .unwrap_or_default();
+        let collection: IMMDeviceCollection =
+            match enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
+                Ok(c) => c,
+                Err(_) => return fallback(),
+            };
         let count = collection.GetCount().unwrap_or(0);
         for i in 0..count {
-            let Ok(device) = collection.Item(i) else { continue; };
-            let id = device.GetId().ok().map(|p| wide_to_string(p.0)).unwrap_or_default();
+            let Ok(device) = collection.Item(i) else {
+                continue;
+            };
+            let id = device
+                .GetId()
+                .ok()
+                .map(|p| wide_to_string(p.0))
+                .unwrap_or_default();
             let name = friendly_name(&device, i as usize, "Microphone");
             let is_default = !default_id.is_empty() && default_id == id;
-            out.push(AudioDeviceInfo { id: if id.is_empty() { format!("mic-{i}") } else { id }, name, is_default });
+            out.push(AudioDeviceInfo {
+                id: if id.is_empty() {
+                    format!("mic-{i}")
+                } else {
+                    id
+                },
+                name,
+                is_default,
+            });
         }
     }
-    if out.is_empty() { fallback() } else {
-        out.insert(0, AudioDeviceInfo { id: "Default".into(), name: "System default".into(), is_default: true });
+    if out.is_empty() {
+        fallback()
+    } else {
+        out.insert(
+            0,
+            AudioDeviceInfo {
+                id: "Default".into(),
+                name: "System default".into(),
+                is_default: true,
+            },
+        );
         out
     }
 }
 
 fn fallback() -> Vec<AudioDeviceInfo> {
-    vec![AudioDeviceInfo { id: "Default".into(), name: "System default".into(), is_default: true }]
+    vec![AudioDeviceInfo {
+        id: "Default".into(),
+        name: "System default".into(),
+        is_default: true,
+    }]
 }
 
 /// Endpoint sample encoding (what the bytes of one channel sample mean).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SampleKind { Int, Float }
+pub enum SampleKind {
+    Int,
+    Float,
+}
 
 /// SubFormat GUIDs for WAVE_FORMAT_EXTENSIBLE (little-endian byte layout as stored in
 /// WAVEFORMATEXTENSIBLE.SubFormat: Data1/Data2/Data3 little-endian followed by Data4).
-const SUBTYPE_PCM: [u8; 16] = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
-const SUBTYPE_IEEE_FLOAT: [u8; 16] = [0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
+const SUBTYPE_PCM: [u8; 16] = [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+];
+const SUBTYPE_IEEE_FLOAT: [u8; 16] = [
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+];
 
 /// Decide the sample encoding from a WAVEFORMATEX tag, bit depth and (for WAVE_FORMAT_EXTENSIBLE
 /// / 0xFFFE) the 16-byte SubFormat GUID. Returns None for unsupported formats.
-pub fn classify_format(w_format_tag: u16, bits: u16, subformat: Option<[u8; 16]>) -> Option<SampleKind> {
+pub fn classify_format(
+    w_format_tag: u16,
+    bits: u16,
+    subformat: Option<[u8; 16]>,
+) -> Option<SampleKind> {
     match w_format_tag {
-        1 => match bits { 8 | 16 | 24 | 32 => Some(SampleKind::Int), _ => None },       // WAVE_FORMAT_PCM
-        3 => match bits { 32 | 64 => Some(SampleKind::Float), _ => None },              // WAVE_FORMAT_IEEE_FLOAT
+        1 => match bits {
+            8 | 16 | 24 | 32 => Some(SampleKind::Int),
+            _ => None,
+        }, // WAVE_FORMAT_PCM
+        3 => match bits {
+            32 | 64 => Some(SampleKind::Float),
+            _ => None,
+        }, // WAVE_FORMAT_IEEE_FLOAT
         0xFFFE => match subformat {
-            Some(g) if g == SUBTYPE_PCM => match bits { 8 | 16 | 24 | 32 => Some(SampleKind::Int), _ => None },
-            Some(g) if g == SUBTYPE_IEEE_FLOAT => match bits { 32 | 64 => Some(SampleKind::Float), _ => None },
+            Some(g) if g == SUBTYPE_PCM => match bits {
+                8 | 16 | 24 | 32 => Some(SampleKind::Int),
+                _ => None,
+            },
+            Some(g) if g == SUBTYPE_IEEE_FLOAT => match bits {
+                32 | 64 => Some(SampleKind::Float),
+                _ => None,
+            },
             _ => None,
         },
         _ => None,
@@ -107,23 +172,40 @@ pub fn classify_format(w_format_tag: u16, bits: u16, subformat: Option<[u8; 16]>
 pub fn decode_sample(kind: SampleKind, bits: usize, bytes: &[u8]) -> f32 {
     let v = match (kind, bits) {
         (SampleKind::Int, 8) => (bytes.first().copied().unwrap_or(128) as f32 - 128.0) / 128.0,
-        (SampleKind::Int, 16) if bytes.len() >= 2 => i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32_768.0,
+        (SampleKind::Int, 16) if bytes.len() >= 2 => {
+            i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32_768.0
+        }
         (SampleKind::Int, 24) if bytes.len() >= 3 => {
             // Little-endian 24-bit two's complement: the top byte carries the sign.
             let v = ((bytes[2] as i8 as i32) << 16) | ((bytes[1] as i32) << 8) | (bytes[0] as i32);
             v as f32 / 8_388_608.0
         }
-        (SampleKind::Int, 32) if bytes.len() >= 4 => i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32 / 2_147_483_648.0,
-        (SampleKind::Float, 32) if bytes.len() >= 4 => f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-        (SampleKind::Float, 64) if bytes.len() >= 8 => f64::from_le_bytes(bytes[..8].try_into().unwrap()) as f32,
+        (SampleKind::Int, 32) if bytes.len() >= 4 => {
+            i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32 / 2_147_483_648.0
+        }
+        (SampleKind::Float, 32) if bytes.len() >= 4 => {
+            f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+        }
+        (SampleKind::Float, 64) if bytes.len() >= 8 => {
+            f64::from_le_bytes(bytes[..8].try_into().unwrap()) as f32
+        }
         _ => return 0.0,
     };
-    if v.is_nan() { 0.0 } else { v.clamp(-1.0, 1.0) }
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(-1.0, 1.0)
+    }
 }
 
 /// Endpoint frame layout used to convert raw packets into stereo float.
 #[derive(Debug, Clone, Copy)]
-pub struct SampleLayout { pub channels: usize, pub block_align: usize, pub bits: usize, pub kind: SampleKind }
+pub struct SampleLayout {
+    pub channels: usize,
+    pub block_align: usize,
+    pub bits: usize,
+    pub kind: SampleKind,
+}
 
 /// Decode one endpoint frame at `frame_index` into (left, right). Mono is duplicated to both
 /// channels; extra channels beyond the first two are ignored.
@@ -132,23 +214,46 @@ pub fn decode_frame(layout: &SampleLayout, bytes: &[u8], frame_index: usize) -> 
     let channels = layout.channels.max(1);
     let one = |ch: usize| -> f32 {
         let ch = ch.min(channels - 1);
-        let Some(off) = frame_index.checked_mul(layout.block_align).and_then(|o| o.checked_add(ch * bps)) else { return 0.0; };
-        if off + bps > bytes.len() { return 0.0; }
+        let Some(off) = frame_index
+            .checked_mul(layout.block_align)
+            .and_then(|o| o.checked_add(ch * bps))
+        else {
+            return 0.0;
+        };
+        if off + bps > bytes.len() {
+            return 0.0;
+        }
         decode_sample(layout.kind, layout.bits, &bytes[off..off + bps])
     };
-    if channels == 1 { let m = one(0); (m, m) } else { (one(0), one(1)) }
+    if channels == 1 {
+        let m = one(0);
+        (m, m)
+    } else {
+        (one(0), one(1))
+    }
 }
 
 /// What to do with one `IAudioCaptureClient::GetBuffer` result. Pure so it can be tested:
 /// a silent packet may legitimately have a null data pointer, and is still a packet that must
 /// be released with ReleaseBuffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PacketAction { Stop, Silence(u32), Convert(u32), Drop }
+pub enum PacketAction {
+    Stop,
+    Silence(u32),
+    Convert(u32),
+    Drop,
+}
 
 pub fn classify_packet(get_ok: bool, frames: u32, flags: u32, data_is_null: bool) -> PacketAction {
-    if !get_ok || frames == 0 { return PacketAction::Stop; }
-    if (flags & 0x2) != 0 { return PacketAction::Silence(frames); } // AUDCLNT_BUFFERFLAGS_SILENT
-    if data_is_null { return PacketAction::Drop; }
+    if !get_ok || frames == 0 {
+        return PacketAction::Stop;
+    }
+    if (flags & 0x2) != 0 {
+        return PacketAction::Silence(frames);
+    } // AUDCLNT_BUFFERFLAGS_SILENT
+    if data_is_null {
+        return PacketAction::Drop;
+    }
     PacketAction::Convert(frames)
 }
 
@@ -167,8 +272,12 @@ unsafe impl Send for Stream {}
 impl Drop for Stream {
     fn drop(&mut self) {
         unsafe {
-            if self.started { let _ = self.client.Stop(); }
-            if !self.format.is_null() { CoTaskMemFree(Some(self.format as *const _)); }
+            if self.started {
+                let _ = self.client.Stop();
+            }
+            if !self.format.is_null() {
+                CoTaskMemFree(Some(self.format as *const _));
+            }
         }
     }
 }
@@ -176,15 +285,19 @@ impl Drop for Stream {
 fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-            .context("Core Audio enumerator unavailable")?;
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .context("Core Audio enumerator unavailable")?;
         let device: IMMDevice = if loopback {
-            enumerator.GetDefaultAudioEndpoint(eRender, eConsole).context("No default playback device for system audio")?
+            enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .context("No default playback device for system audio")?
         } else {
             let want = mic_name.trim();
             let mut chosen = None;
             if !want.is_empty() && want != "Default" && want != "System default" {
-                if let Ok(collection) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
+                if let Ok(collection) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+                {
                     let count = collection.GetCount().unwrap_or(0);
                     for i in 0..count {
                         if let Ok(candidate) = collection.Item(i) {
@@ -198,12 +311,20 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
             }
             match chosen {
                 Some(d) => d,
-                None => enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).context("No default microphone available")?,
+                None => enumerator
+                    .GetDefaultAudioEndpoint(eCapture, eConsole)
+                    .context("No default microphone available")?,
             }
         };
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).context("IAudioClient unavailable")?;
-        let format = client.GetMixFormat().context("Audio mix format unavailable")?;
-        if format.is_null() { return Err(anyhow!("Audio endpoint returned no format")); }
+        let client: IAudioClient = device
+            .Activate(CLSCTX_ALL, None)
+            .context("IAudioClient unavailable")?;
+        let format = client
+            .GetMixFormat()
+            .context("Audio mix format unavailable")?;
+        if format.is_null() {
+            return Err(anyhow!("Audio endpoint returned no format"));
+        }
         let f = &*format;
         let channels = (f.nChannels as usize).max(1);
         let sample_rate = f.nSamplesPerSec.max(8_000);
@@ -218,18 +339,37 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
             let mut g = [0u8; 16];
             std::ptr::copy_nonoverlapping((format as *const u8).add(24), g.as_mut_ptr(), 16);
             Some(g)
-        } else { None };
+        } else {
+            None
+        };
         let kind = classify_format(format_tag, bits as u16, subformat)
             .ok_or_else(|| anyhow!("Unsupported audio format (tag 0x{:04X}, {} bits, {} channel(s)) - expected PCM or IEEE float", format_tag, bits, channels))?;
-        let layout = SampleLayout { channels, block_align, bits, kind };
-        let flags = if loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
+        let layout = SampleLayout {
+            channels,
+            block_align,
+            bits,
+            kind,
+        };
+        let flags = if loopback {
+            AUDCLNT_STREAMFLAGS_LOOPBACK
+        } else {
+            0
+        };
         // 200 ms shared buffer; enough cushion for the polling capture loop.
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, format, None)
+        client
+            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, format, None)
             .context("Audio endpoint initialization failed")?;
-        let capture: IAudioCaptureClient = client.GetService().context("IAudioCaptureClient unavailable")?;
+        let capture: IAudioCaptureClient = client
+            .GetService()
+            .context("IAudioCaptureClient unavailable")?;
         client.Start().context("Audio capture could not start")?;
         Ok(Stream {
-            client, capture, format, layout, sample_rate, started: true,
+            client,
+            capture,
+            format,
+            layout,
+            sample_rate,
+            started: true,
         })
     }
 }
@@ -242,13 +382,18 @@ impl Stream {
             let mut data = std::ptr::null_mut::<u8>();
             let mut frames = 0u32;
             let mut flags = 0u32;
-            let res = unsafe { self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) };
+            let res = unsafe {
+                self.capture
+                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+            };
             match classify_packet(res.is_ok(), frames, flags, data.is_null()) {
                 PacketAction::Stop => {
                     // Nothing queued right now: wait a few times for a packet to arrive.
                     if res.is_ok() && frames == 0 && wait_if_empty.is_some() && idle < 6 {
                         idle += 1;
-                        std::thread::sleep(wait_if_empty.unwrap_or(std::time::Duration::from_millis(4)));
+                        std::thread::sleep(
+                            wait_if_empty.unwrap_or(std::time::Duration::from_millis(4)),
+                        );
                         continue;
                     }
                     break;
@@ -262,14 +407,22 @@ impl Stream {
                     // Non-silent packet without data: release it and skip it.
                 }
                 PacketAction::Convert(n) => {
-                    let bytes = unsafe { std::slice::from_raw_parts(data, n as usize * self.layout.block_align) };
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(data, n as usize * self.layout.block_align)
+                    };
                     let mut mono: Vec<(f32, f32)> = Vec::with_capacity(n as usize);
-                    for fi in 0..n as usize { mono.push(decode_frame(&self.layout, bytes, fi)); }
+                    for fi in 0..n as usize {
+                        mono.push(decode_frame(&self.layout, bytes, fi));
+                    }
                     resampler.push_stereo(&mono, self.sample_rate, self.layout.channels);
                 }
             }
-            unsafe { let _ = self.capture.ReleaseBuffer(frames); }
-            if frames < 32 { break; }
+            unsafe {
+                let _ = self.capture.ReleaseBuffer(frames);
+            }
+            if frames < 32 {
+                break;
+            }
         }
     }
 }
@@ -288,7 +441,15 @@ struct Resampler {
 }
 
 impl Resampler {
-    fn new() -> Self { Self { fifo: std::collections::VecDeque::new(), src: std::collections::VecDeque::new(), src_rate: SAMPLE_RATE, phase: 0.0, max_src_frames: SAMPLE_RATE as usize * 4 } }
+    fn new() -> Self {
+        Self {
+            fifo: std::collections::VecDeque::new(),
+            src: std::collections::VecDeque::new(),
+            src_rate: SAMPLE_RATE,
+            phase: 0.0,
+            max_src_frames: SAMPLE_RATE as usize * 4,
+        }
+    }
 
     fn push_silence(&mut self, frames: usize, rate: u32, _channels: usize) {
         self.src_rate = rate;
@@ -300,34 +461,53 @@ impl Resampler {
     fn push_stereo(&mut self, frames: &[(f32, f32)], rate: u32, _channels: usize) {
         self.src_rate = rate;
         if rate == SAMPLE_RATE {
-            for (l, r) in frames { self.src.push_back(*l); self.src.push_back(*r); }
+            for (l, r) in frames {
+                self.src.push_back(*l);
+                self.src.push_back(*r);
+            }
         } else {
-            for (_, _) in frames { /* source frames are already stereo, so they go to src for phase stepping */ }
-            for (l, r) in frames { self.src.push_back(*l); self.src.push_back(*r); }
+            for (_, _) in frames { /* source frames are already stereo, so they go to src for phase stepping */
+            }
+            for (l, r) in frames {
+                self.src.push_back(*l);
+                self.src.push_back(*r);
+            }
         }
         self.bound();
     }
 
     fn bound(&mut self) {
         let max = self.max_src_frames * CHANNELS;
-        if self.src.len() > max { let drop = self.src.len() - max; self.src.drain(..drop); self.phase = self.phase.min(1.0); }
+        if self.src.len() > max {
+            let drop = self.src.len() - max;
+            self.src.drain(..drop);
+            self.phase = self.phase.min(1.0);
+        }
     }
 
     /// Fill the canonical FIFO with as much audio as can be produced from buffered source data.
     fn canonicalize(&mut self) {
-        let step = if self.src_rate == SAMPLE_RATE { 1.0 } else { self.src_rate as f64 / SAMPLE_RATE as f64 };
+        let step = if self.src_rate == SAMPLE_RATE {
+            1.0
+        } else {
+            self.src_rate as f64 / SAMPLE_RATE as f64
+        };
         let max_iters = self.src.len() + 8;
         let mut iters = 0usize;
         while iters < max_iters {
             iters += 1;
             let src_frames = self.src.len() / CHANNELS;
             let idx = self.phase.floor() as usize;
-            if idx + 1 >= src_frames { break; }
+            if idx + 1 >= src_frames {
+                break;
+            }
             let frac = (self.phase - idx as f64) as f32;
             for c in 0..CHANNELS {
                 let ia = idx * CHANNELS + c;
                 let ib = (idx + 1) * CHANNELS + c;
-                if ib >= self.src.len() { break; }
+                if ib >= self.src.len() {
+                    break;
+                }
                 let a = self.src[ia];
                 let b = self.src[ib];
                 self.fifo.push_back(a + (b - a) * frac);
@@ -339,14 +519,18 @@ impl Resampler {
                 self.src.drain(..n);
                 self.phase -= (n / CHANNELS) as f64;
             }
-            if self.phase > 4096.0 { self.phase = 0.0; }
+            if self.phase > 4096.0 {
+                self.phase = 0.0;
+            }
         }
     }
 
     fn take(&mut self, frames: usize) -> Vec<f32> {
         let want = frames * CHANNELS;
         let mut out = Vec::with_capacity(want);
-        while out.len() < want { out.push(self.fifo.pop_front().unwrap_or(0.0)); }
+        while out.len() < want {
+            out.push(self.fifo.pop_front().unwrap_or(0.0));
+        }
         out
     }
 }
@@ -370,9 +554,15 @@ pub struct AudioPipe {
 impl AudioPipe {
     pub fn new(mic_wanted: bool, mic_name: &str, system_wanted: bool) -> Self {
         Self {
-            mic_name: mic_name.to_string(), mic_wanted, system_wanted,
-            mic: None, system: None, mic_resampler: Resampler::new(), sys_resampler: Resampler::new(),
-            microphone_ok: AtomicBool::new(false), system_ok: AtomicBool::new(false),
+            mic_name: mic_name.to_string(),
+            mic_wanted,
+            system_wanted,
+            mic: None,
+            system: None,
+            mic_resampler: Resampler::new(),
+            sys_resampler: Resampler::new(),
+            microphone_ok: AtomicBool::new(false),
+            system_ok: AtomicBool::new(false),
             error: std::sync::Mutex::new(None),
             last_emit: None,
         }
@@ -383,13 +573,19 @@ impl AudioPipe {
         let mut errors = Vec::new();
         if self.mic_wanted {
             match open_stream(false, &self.mic_name) {
-                Ok(s) => { self.mic = Some(s); self.microphone_ok.store(true, Ordering::Relaxed); }
+                Ok(s) => {
+                    self.mic = Some(s);
+                    self.microphone_ok.store(true, Ordering::Relaxed);
+                }
                 Err(e) => errors.push(format!("Microphone: {e}")),
             }
         }
         if self.system_wanted {
             match open_stream(true, "") {
-                Ok(s) => { self.system = Some(s); self.system_ok.store(true, Ordering::Relaxed); }
+                Ok(s) => {
+                    self.system = Some(s);
+                    self.system_ok.store(true, Ordering::Relaxed);
+                }
                 Err(e) => errors.push(format!("System audio: {e}")),
             }
         }
@@ -399,16 +595,24 @@ impl AudioPipe {
             self.pump(Duration::from_millis(30));
         }
         if !errors.is_empty() {
-            for e in &errors { crate::log::warn(format!("Audio capture: {e}")); }
-            if let Ok(mut slot) = self.error.lock() { *slot = Some(errors.join("; ")); }
+            for e in &errors {
+                crate::log::warn(format!("Audio capture: {e}"));
+            }
+            if let Ok(mut slot) = self.error.lock() {
+                *slot = Some(errors.join("; "));
+            }
         }
         self.mic.is_some() || self.system.is_some()
     }
 
     /// Pump both endpoints and fill the canonical FIFOs with newly captured audio.
     fn pump(&mut self, wait: Duration) {
-        if let Some(mic) = self.mic.as_mut() { mic.pump(&mut self.mic_resampler, Some(wait)); }
-        if let Some(sys) = self.system.as_mut() { sys.pump(&mut self.sys_resampler, Some(wait)); }
+        if let Some(mic) = self.mic.as_mut() {
+            mic.pump(&mut self.mic_resampler, Some(wait));
+        }
+        if let Some(sys) = self.system.as_mut() {
+            sys.pump(&mut self.sys_resampler, Some(wait));
+        }
         self.mic_resampler.canonicalize();
         self.sys_resampler.canonicalize();
     }
@@ -421,7 +625,8 @@ impl AudioPipe {
             return vec![0.0f32; frames * CHANNELS];
         }
         let want_pcm = frames * CHANNELS;
-        let ready = self.mic_resampler.fifo.len().min(want_pcm) + self.sys_resampler.fifo.len().min(want_pcm);
+        let ready = self.mic_resampler.fifo.len().min(want_pcm)
+            + self.sys_resampler.fifo.len().min(want_pcm);
         if ready < want_pcm {
             self.pump(Duration::from_millis(4));
         }
@@ -429,7 +634,9 @@ impl AudioPipe {
         let mic = self.mic_resampler.take(frames);
         let sys = self.sys_resampler.take(frames);
         let mut out = Vec::with_capacity(want_pcm);
-        for i in 0..want_pcm { out.push((mic[i] + sys[i]).clamp(-1.0, 1.0)); }
+        for i in 0..want_pcm {
+            out.push((mic[i] + sys[i]).clamp(-1.0, 1.0));
+        }
         let now = std::time::Instant::now();
         if let Some(last) = self.last_emit {
             let dt = now.duration_since(last).as_millis() as i64;
@@ -449,18 +656,27 @@ impl AudioPipe {
             return vec![0.0f32; frames * CHANNELS];
         }
         let want_pcm = frames * CHANNELS;
-        let ready = self.mic_resampler.fifo.len().min(want_pcm) + self.sys_resampler.fifo.len().min(want_pcm);
-        if ready < want_pcm { self.pump(Duration::from_millis(4)); }
+        let ready = self.mic_resampler.fifo.len().min(want_pcm)
+            + self.sys_resampler.fifo.len().min(want_pcm);
+        if ready < want_pcm {
+            self.pump(Duration::from_millis(4));
+        }
         let mic = self.mic_resampler.take(frames);
         let sys = self.sys_resampler.take(frames);
         let mut out = Vec::with_capacity(want_pcm);
-        for i in 0..want_pcm { out.push((mic[i] + sys[i]).clamp(-1.0, 1.0)); }
+        for i in 0..want_pcm {
+            out.push((mic[i] + sys[i]).clamp(-1.0, 1.0));
+        }
         self.last_emit = Some(std::time::Instant::now());
         out
     }
 
-    pub fn available(&self) -> bool { self.mic.is_some() || self.system.is_some() }
-    pub fn error_text(&self) -> Option<String> { self.error.lock().ok().and_then(|x| x.clone()) }
+    pub fn available(&self) -> bool {
+        self.mic.is_some() || self.system.is_some()
+    }
+    pub fn error_text(&self) -> Option<String> {
+        self.error.lock().ok().and_then(|x| x.clone())
+    }
 }
 
 use std::time::Duration;
@@ -483,9 +699,15 @@ mod tests {
         // +max (0x7FFFFF) -> ~+1.0
         assert!((decode_sample(SampleKind::Int, 24, &[0xFF, 0xFF, 0x7F]) - 0.9999999).abs() < 1e-6);
         // -min (0x800000) -> -1.0
-        assert_eq!(decode_sample(SampleKind::Int, 24, &[0x00, 0x00, 0x80]), -1.0);
+        assert_eq!(
+            decode_sample(SampleKind::Int, 24, &[0x00, 0x00, 0x80]),
+            -1.0
+        );
         // -1 (0xFFFFFF) -> -1/8388608
-        assert!((decode_sample(SampleKind::Int, 24, &[0xFF, 0xFF, 0xFF]) + 1.0 / 8_388_608.0).abs() < 1e-9);
+        assert!(
+            (decode_sample(SampleKind::Int, 24, &[0xFF, 0xFF, 0xFF]) + 1.0 / 8_388_608.0).abs()
+                < 1e-9
+        );
         // +0x400000 -> +0.5 (0x40 in the top byte, little-endian)
         assert!((decode_sample(SampleKind::Int, 24, &[0x00, 0x00, 0x40]) - 0.5).abs() < 1e-6);
         // -0x400000 -> -0.5
@@ -501,13 +723,25 @@ mod tests {
         assert_eq!(decode_sample(SampleKind::Int, 16, &[0x00, 0x00]), 0.0);
         assert_eq!(decode_sample(SampleKind::Int, 16, &[0x00, 0x80]), -1.0);
         assert!((decode_sample(SampleKind::Int, 16, &[0xFF, 0x7F]) - 0.9999695).abs() < 1e-4);
-        assert_eq!(decode_sample(SampleKind::Int, 32, &[0x00, 0x00, 0x00, 0x80]), -1.0);
+        assert_eq!(
+            decode_sample(SampleKind::Int, 32, &[0x00, 0x00, 0x00, 0x80]),
+            -1.0
+        );
         assert!((decode_sample(SampleKind::Int, 32, &[0x00, 0x00, 0x00, 0x40]) - 0.5).abs() < 1e-6);
-        assert_eq!(decode_sample(SampleKind::Float, 32, &(-1.0f32).to_le_bytes()), -1.0);
+        assert_eq!(
+            decode_sample(SampleKind::Float, 32, &(-1.0f32).to_le_bytes()),
+            -1.0
+        );
         assert!((decode_sample(SampleKind::Float, 32, &0.25f32.to_le_bytes()) - 0.25).abs() < 1e-6);
         // Out-of-range float input is clamped, NaN becomes silence.
-        assert_eq!(decode_sample(SampleKind::Float, 32, &2.5f32.to_le_bytes()), 1.0);
-        assert_eq!(decode_sample(SampleKind::Float, 32, &f32::NAN.to_le_bytes()), 0.0);
+        assert_eq!(
+            decode_sample(SampleKind::Float, 32, &2.5f32.to_le_bytes()),
+            1.0
+        );
+        assert_eq!(
+            decode_sample(SampleKind::Float, 32, &f32::NAN.to_le_bytes()),
+            0.0
+        );
         assert!((decode_sample(SampleKind::Int, 8, &[0x80]) - 0.0).abs() < 1e-6);
         assert_eq!(decode_sample(SampleKind::Int, 8, &[0x00]), -1.0);
         assert!((decode_sample(SampleKind::Int, 8, &[0xFF]) - 127.0 / 128.0).abs() < 1e-6);
@@ -516,10 +750,22 @@ mod tests {
     #[test]
     fn wave_format_extensible_uses_subformat_guid() {
         // 32-bit extensible PCM must NOT be treated as float.
-        assert_eq!(classify_format(0xFFFE, 32, Some(SUBTYPE_PCM)), Some(SampleKind::Int));
-        assert_eq!(classify_format(0xFFFE, 32, Some(SUBTYPE_IEEE_FLOAT)), Some(SampleKind::Float));
-        assert_eq!(classify_format(0xFFFE, 24, Some(SUBTYPE_PCM)), Some(SampleKind::Int));
-        assert_eq!(classify_format(0xFFFE, 16, Some(SUBTYPE_PCM)), Some(SampleKind::Int));
+        assert_eq!(
+            classify_format(0xFFFE, 32, Some(SUBTYPE_PCM)),
+            Some(SampleKind::Int)
+        );
+        assert_eq!(
+            classify_format(0xFFFE, 32, Some(SUBTYPE_IEEE_FLOAT)),
+            Some(SampleKind::Float)
+        );
+        assert_eq!(
+            classify_format(0xFFFE, 24, Some(SUBTYPE_PCM)),
+            Some(SampleKind::Int)
+        );
+        assert_eq!(
+            classify_format(0xFFFE, 16, Some(SUBTYPE_PCM)),
+            Some(SampleKind::Int)
+        );
         // Unknown SubFormat, missing SubFormat or unsupported bit depth are rejected.
         assert_eq!(classify_format(0xFFFE, 32, None), None);
         assert_eq!(classify_format(0xFFFE, 32, Some([0u8; 16])), None);
@@ -536,9 +782,18 @@ mod tests {
     #[test]
     fn silent_packets_with_null_data_are_classified_for_release() {
         // WASAPI loopback silent packet: flag 0x2, valid frame count, null data pointer.
-        assert_eq!(classify_packet(true, 480, 0x2, true), PacketAction::Silence(480));
-        assert_eq!(classify_packet(true, 480, 0x2, false), PacketAction::Silence(480));
-        assert_eq!(classify_packet(true, 480, 0x0, false), PacketAction::Convert(480));
+        assert_eq!(
+            classify_packet(true, 480, 0x2, true),
+            PacketAction::Silence(480)
+        );
+        assert_eq!(
+            classify_packet(true, 480, 0x2, false),
+            PacketAction::Silence(480)
+        );
+        assert_eq!(
+            classify_packet(true, 480, 0x0, false),
+            PacketAction::Convert(480)
+        );
         assert_eq!(classify_packet(true, 480, 0x0, true), PacketAction::Drop);
         assert_eq!(classify_packet(true, 0, 0x0, true), PacketAction::Stop);
         assert_eq!(classify_packet(false, 480, 0x0, false), PacketAction::Stop);
@@ -546,8 +801,16 @@ mod tests {
 
     #[test]
     fn decode_frame_supports_mono_stereo_and_bounds() {
-        let stereo16 = SampleLayout { channels: 2, block_align: 4, bits: 16, kind: SampleKind::Int };
-        let bytes: Vec<u8> = [0x00i16, 0x4000, i16::MIN, 0x2000].iter().flat_map(|s| s.to_le_bytes()).collect();
+        let stereo16 = SampleLayout {
+            channels: 2,
+            block_align: 4,
+            bits: 16,
+            kind: SampleKind::Int,
+        };
+        let bytes: Vec<u8> = [0x00i16, 0x4000, i16::MIN, 0x2000]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
         let (l, r) = decode_frame(&stereo16, &bytes, 0);
         assert!((l - 0.0).abs() < 1e-6 && (r - 0.5).abs() < 1e-4);
         let (l, r) = decode_frame(&stereo16, &bytes, 1);
@@ -557,7 +820,12 @@ mod tests {
         assert_eq!(decode_frame(&stereo16, &bytes, 99), (0.0, 0.0));
         assert_eq!(decode_frame(&stereo16, &bytes[..2], 0), (0.0, 0.0));
         // Mono is duplicated to both channels.
-        let mono24 = SampleLayout { channels: 1, block_align: 3, bits: 24, kind: SampleKind::Int };
+        let mono24 = SampleLayout {
+            channels: 1,
+            block_align: 3,
+            bits: 24,
+            kind: SampleKind::Int,
+        };
         let (l, r) = decode_frame(&mono24, &[0x00, 0x00, 0x40], 0);
         assert!((l - 0.5).abs() < 1e-6 && l == r);
     }
@@ -565,9 +833,15 @@ mod tests {
     #[test]
     fn resampler_source_fifo_is_bounded() {
         let mut rs = Resampler::new();
-        let frames: Vec<(f32, f32)> = (0..(SAMPLE_RATE as usize * 20)).map(|i| ((i % 100) as f32 / 100.0, 0.0)).collect();
+        let frames: Vec<(f32, f32)> = (0..(SAMPLE_RATE as usize * 20))
+            .map(|i| ((i % 100) as f32 / 100.0, 0.0))
+            .collect();
         rs.push_stereo(&frames, SAMPLE_RATE, 2);
-        assert!(rs.src.len() <= rs.max_src_frames * CHANNELS, "src FIFO grew past its bound: {}", rs.src.len());
+        assert!(
+            rs.src.len() <= rs.max_src_frames * CHANNELS,
+            "src FIFO grew past its bound: {}",
+            rs.src.len()
+        );
         rs.canonicalize();
         assert!(rs.fifo.len() <= (rs.max_src_frames + 8) * CHANNELS);
     }

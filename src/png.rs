@@ -8,11 +8,19 @@ fn crc32(data: &[u8]) -> u32 {
     let mut table = [0u32; 256];
     for n in 0..256u32 {
         let mut c = n;
-        for _ in 0..8 { c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 }; }
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xedb8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
         table[n as usize] = c;
     }
     let mut c = 0xffff_ffffu32;
-    for &b in data { c = table[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8); }
+    for &b in data {
+        c = table[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
+    }
     c ^ 0xffff_ffff
 }
 
@@ -26,8 +34,18 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 }
 
 /// Write an opaque RGB8 PNG from a top-down BGRA frame (alpha is ignored; every pixel is opaque).
-pub fn encode_png_from_bgra_opaque(width: u32, height: u32, bgra: &[u8], stride: usize, out_path: &Path) -> Result<()> {
-    if width == 0 || height == 0 || stride < width as usize * 4 || bgra.len() < stride * height as usize {
+pub fn encode_png_from_bgra_opaque(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    stride: usize,
+    out_path: &Path,
+) -> Result<()> {
+    if width == 0
+        || height == 0
+        || stride < width as usize * 4
+        || bgra.len() < stride * height as usize
+    {
         return Err(anyhow!("Invalid frame dimensions for PNG"));
     }
     // Lossless PNG with real zlib deflate (miniz_oxide) and per-row adaptive filtering. RGB8
@@ -55,9 +73,20 @@ pub fn encode_png_from_bgra_opaque(width: u32, height: u32, bgra: &[u8], stride:
         let mut best_buf: Vec<u8> = Vec::new();
         for filter in 0u8..5u8 {
             match filter {
-                0 => { cand.copy_from_slice(&row); }
-                1 => { for i in 0..rgb_row { let left = if i >= 3 { row[i - 3] } else { 0 }; cand[i] = row[i].wrapping_sub(left); } }
-                2 => { for i in 0..rgb_row { cand[i] = row[i].wrapping_sub(prev[i]); } }
+                0 => {
+                    cand.copy_from_slice(&row);
+                }
+                1 => {
+                    for i in 0..rgb_row {
+                        let left = if i >= 3 { row[i - 3] } else { 0 };
+                        cand[i] = row[i].wrapping_sub(left);
+                    }
+                }
+                2 => {
+                    for i in 0..rgb_row {
+                        cand[i] = row[i].wrapping_sub(prev[i]);
+                    }
+                }
                 3 => {
                     for i in 0..rgb_row {
                         let left = if i >= 3 { row[i - 3] as u16 } else { 0 };
@@ -71,15 +100,31 @@ pub fn encode_png_from_bgra_opaque(width: u32, height: u32, bgra: &[u8], stride:
                         let b = prev[i] as i16;
                         let c = if i >= 3 { prev[i - 3] as i16 } else { 0 };
                         let p = a + b - c;
-                        let pa = (p - a).abs(); let pb = (p - b).abs(); let pc = (p - c).abs();
-                        let pred = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c };
+                        let pa = (p - a).abs();
+                        let pb = (p - b).abs();
+                        let pc = (p - c).abs();
+                        let pred = if pa <= pb && pa <= pc {
+                            a
+                        } else if pb <= pc {
+                            b
+                        } else {
+                            c
+                        };
                         cand[i] = row[i].wrapping_sub(pred as u8);
                     }
                 }
             }
             let mut score = 0u64;
-            for &b in cand.iter() { let v = b as i8 as i32; score += v.unsigned_abs() as u64; }
-            if score < best_score { best_score = score; best_filter = filter; best_buf.clear(); best_buf.extend_from_slice(&cand); }
+            for &b in cand.iter() {
+                let v = b as i8 as i32;
+                score += v.unsigned_abs() as u64;
+            }
+            if score < best_score {
+                best_score = score;
+                best_filter = filter;
+                best_buf.clear();
+                best_buf.extend_from_slice(&cand);
+            }
         }
         filtered.push(best_filter);
         filtered.extend_from_slice(&best_buf);
@@ -121,11 +166,16 @@ mod tests {
         let mut idat = Vec::new();
         let mut saw_iend = false;
         while pos < bytes.len() {
-            let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+            let len =
+                u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+                    as usize;
             let kind = &bytes[pos + 4..pos + 8];
             let data = &bytes[pos + 8..pos + 8 + len];
             let crc = u32::from_be_bytes([
-                bytes[pos + 8 + len], bytes[pos + 9 + len], bytes[pos + 10 + len], bytes[pos + 11 + len],
+                bytes[pos + 8 + len],
+                bytes[pos + 9 + len],
+                bytes[pos + 10 + len],
+                bytes[pos + 11 + len],
             ]);
             let mut check = Vec::with_capacity(4 + len);
             check.extend_from_slice(kind);
@@ -135,16 +185,24 @@ mod tests {
                 b"IHDR" => {
                     width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
                     height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
-                    assert_eq!(&data[8..13], &[8, 2, 0, 0, 0], "expected RGB8, no interlace");
+                    assert_eq!(
+                        &data[8..13],
+                        &[8, 2, 0, 0, 0],
+                        "expected RGB8, no interlace"
+                    );
                 }
                 b"IDAT" => idat.extend_from_slice(data),
-                b"IEND" => { saw_iend = true; break; }
+                b"IEND" => {
+                    saw_iend = true;
+                    break;
+                }
                 _ => {}
             }
             pos += 12 + len;
         }
         assert!(saw_iend, "missing IEND");
-        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat).expect("IDAT zlib stream must inflate");
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat)
+            .expect("IDAT zlib stream must inflate");
         let row_len = width as usize * 3;
         assert_eq!(raw.len(), (row_len + 1) * height as usize);
         let mut out = vec![0u8; row_len * height as usize];
@@ -152,9 +210,21 @@ mod tests {
             let filter = raw[y * (row_len + 1)];
             let src = &raw[y * (row_len + 1) + 1..y * (row_len + 1) + 1 + row_len];
             for i in 0..row_len {
-                let a = if i >= 3 { out[y * row_len + i - 3] as i16 } else { 0 };
-                let b = if y > 0 { out[(y - 1) * row_len + i] as i16 } else { 0 };
-                let c = if i >= 3 && y > 0 { out[(y - 1) * row_len + i - 3] as i16 } else { 0 };
+                let a = if i >= 3 {
+                    out[y * row_len + i - 3] as i16
+                } else {
+                    0
+                };
+                let b = if y > 0 {
+                    out[(y - 1) * row_len + i] as i16
+                } else {
+                    0
+                };
+                let c = if i >= 3 && y > 0 {
+                    out[(y - 1) * row_len + i - 3] as i16
+                } else {
+                    0
+                };
                 let pred: u8 = match filter {
                     0 => 0,
                     1 => a as u8,
@@ -162,8 +232,16 @@ mod tests {
                     3 => ((a + b) / 2) as u8,
                     4 => {
                         let p = a + b - c;
-                        let pa = (p - a).abs(); let pb = (p - b).abs(); let pc = (p - c).abs();
-                        (if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }) as u8
+                        let pa = (p - a).abs();
+                        let pb = (p - b).abs();
+                        let pc = (p - c).abs();
+                        (if pa <= pb && pa <= pc {
+                            a
+                        } else if pb <= pc {
+                            b
+                        } else {
+                            c
+                        }) as u8
                     }
                     other => panic!("unexpected PNG filter {other}"),
                 };
@@ -183,7 +261,10 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&bytes[12..16], b"IHDR");
-        assert_eq!(u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]), 2);
+        assert_eq!(
+            u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+            2
+        );
         assert!(bytes.windows(4).any(|w| w == b"IDAT"));
     }
 
@@ -195,8 +276,8 @@ mod tests {
         for y in 0..h as usize {
             for x in 0..w as usize {
                 let p = y * stride + x * 4;
-                bgra[p] = (x * 17) as u8;               // B
-                bgra[p + 1] = (y * 40 + 3) as u8;       // G
+                bgra[p] = (x * 17) as u8; // B
+                bgra[p + 1] = (y * 40 + 3) as u8; // G
                 bgra[p + 2] = (200 - x * 30 + y) as u8; // R
                 bgra[p + 3] = (x as u8).wrapping_mul(9).wrapping_add(y as u8); // alpha must be ignored
             }
