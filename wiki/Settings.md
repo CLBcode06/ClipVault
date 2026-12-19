@@ -7,8 +7,7 @@ Open **Settings** in the dashboard sidebar. Changes apply when you press **Save 
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| Start with Windows | Off | Adds a shortcut to the user Startup folder. |
-| Launcher | Xbox Game Bar | Preferred launcher label shown in the app (informational). |
+| Start with Windows | Off | Stored only: not implemented yet (no Startup shortcut is created). |
 
 ## Capture
 
