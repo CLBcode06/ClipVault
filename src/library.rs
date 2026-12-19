@@ -57,14 +57,22 @@ fn ms_from_date(year: i32, month: u32, day: u32, h: u32, m: u32, s: u32) -> i64 
 }
 
 fn parse_timestamp_ms(value: &str) -> Option<i64> {
-    // YYYY-MM-DD_HH-MM-SS
+    // YYYY-MM-DD_HH-MM-SS. Use `get` so non-ASCII (multi-byte) names return None instead of
+    // panicking on a non-char-boundary slice; the separators must match exactly as well.
     if value.len() < 19 { return None; }
-    let year: i32 = value[0..4].parse().ok()?;
-    let month: u32 = value[5..7].parse().ok()?;
-    let day: u32 = value[8..10].parse().ok()?;
-    let h: u32 = value[11..13].parse().ok()?;
-    let m: u32 = value[14..16].parse().ok()?;
-    let s: u32 = value[17..19].parse().ok()?;
+    let year: i32 = value.get(0..4)?.parse().ok()?;
+    if value.get(4..5)? != "-" { return None; }
+    let month: u32 = value.get(5..7)?.parse().ok()?;
+    if value.get(7..8)? != "-" { return None; }
+    let day: u32 = value.get(8..10)?.parse().ok()?;
+    if value.get(10..11)? != "_" { return None; }
+    let h: u32 = value.get(11..13)?.parse().ok()?;
+    if value.get(13..14)? != "-" { return None; }
+    let m: u32 = value.get(14..16)?.parse().ok()?;
+    if value.get(16..17)? != "-" { return None; }
+    let s: u32 = value.get(17..19)?.parse().ok()?;
+    // Validate the calendar ranges loosely so garbage like "9999-99-99_99-99-99" is rejected.
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || h > 23 || m > 59 || s > 60 { return None; }
     Some(ms_from_date(year, month, day, h, m, s))
 }
 
@@ -637,4 +645,23 @@ pub fn move_or_copy(src: &Path, dst: &Path) -> Result<()> {
 #[allow(dead_code)]
 pub fn require_file(path: &Path) -> Result<()> {
     if path.is_file() { Ok(()) } else { Err(anyhow!("File not found: {}", path.display())) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_timestamp_handles_non_ascii_and_short_names() {
+        // Multi-byte characters at the slice offsets used to panic (byte slicing mid-char).
+        assert_eq!(parse_timestamp_ms("ゲーム動画クリップ.mp4"), None);
+        assert_eq!(parse_timestamp_ms("🎮🎮🎮🎮🎮🎮🎮🎮🎮🎮"), None);
+        assert_eq!(parse_timestamp_ms("2026-12-18_10-30-00_clip"), parse_timestamp_ms("2026-12-18_10-30-00"));
+        assert_eq!(parse_timestamp_ms("short"), None);
+        assert_eq!(parse_timestamp_ms(""), None);
+        assert!(parse_timestamp_ms("2026-12-18_10-30-00").is_some());
+        // A multibyte character overlapping the fixed offsets must not panic either.
+        assert_eq!(parse_timestamp_ms("2026-12-18_10-30-0é"), None);
+        assert_eq!(parse_timestamp_ms("2026-12-1é_10-30-00"), None);
+    }
 }
