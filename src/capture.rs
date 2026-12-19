@@ -147,7 +147,7 @@ pub struct WgcCapture {
     pub device: GraphicsDevice,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
-    staging: Option<(u32, u32, ID3D11Texture2D, ID3D11Texture2D)>,
+    staging: Option<(u32, u32, ID3D11Texture2D)>,
     pub width: u32,
     pub height: u32,
     pub target_hwnd: isize,
@@ -202,7 +202,7 @@ impl WgcCapture {
 
     unsafe fn copy_texture(&mut self, tex: ID3D11Texture2D, width: u32, height: u32) -> Result<Frame> {
         let need_new = match &self.staging {
-            Some((sw, sh, _, _)) => *sw != width || *sh != height,
+            Some((sw, sh, _)) => *sw != width || *sh != height,
             None => true,
         };
         if need_new {
@@ -221,26 +221,12 @@ impl WgcCapture {
             let mut staging: Option<ID3D11Texture2D> = None;
             self.device.device.CreateTexture2D(&desc, None, Some(&mut staging))?;
             let staging = staging.ok_or_else(|| anyhow!("Staging texture unavailable"))?;
-            let src_desc = D3D11_TEXTURE2D_DESC {
-                Width: width,
-                Height: height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: windows::Win32::Graphics::Direct3D11::D3D11_USAGE_DEFAULT,
-                BindFlags: 0,
-                CPUAccessFlags: 0,
-                MiscFlags: 0,
-            };
-            let mut copy: Option<ID3D11Texture2D> = None;
-            self.device.device.CreateTexture2D(&src_desc, None, Some(&mut copy))?;
-            let copy = copy.ok_or_else(|| anyhow!("Frame copy texture unavailable"))?;
-            self.staging = Some((width, height, staging, copy));
+            self.staging = Some((width, height, staging));
         }
-        let (_, _, staging, copy) = self.staging.as_ref().unwrap();
-        self.device.context.CopyResource(copy, &tex);
-        self.device.context.CopyResource(staging, copy);
+        let (_, _, staging) = self.staging.as_ref().unwrap();
+        // The WGC frame texture is already a BGRA texture on the same device, so copy it
+        // straight into the staging texture (no intermediate DEFAULT-usage copy texture).
+        self.device.context.CopyResource(staging, &tex);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         self.device.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         let stride = mapped.RowPitch as usize;
@@ -306,6 +292,15 @@ impl DuplicationCapture {
     }
 
     pub fn grab(&mut self) -> Result<Frame> {
+        self.grab_cropped(None)
+    }
+
+    /// Grab the next frame, optionally copying only a crop rectangle (in frame coordinates,
+    /// `(x, y, w, h)`) out of the mapped staging texture. The full-desktop CPU frame is never
+    /// allocated when a crop is given: only the cropped rows are copied into the output buffer.
+    /// The output is tightly packed (`stride = w * 4`) and has even width/height (see
+    /// `crop_bounds`).
+    pub fn grab_cropped(&mut self, crop: Option<(i32, i32, u32, u32)>) -> Result<Frame> {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource: Option<IDXGIResource> = None;
@@ -325,15 +320,15 @@ impl DuplicationCapture {
             tex.GetDesc(&mut desc);
             let w = desc.Width.max(2);
             let h = desc.Height.max(2);
-            let frame = Self::copy(&self.device, &mut self.staging, tex, w, h)?;
+            let frame = Self::copy(&self.device, &mut self.staging, tex, w, h, crop);
             let _ = self.duplication.ReleaseFrame();
-            self.width = w;
-            self.height = h;
-            Ok(frame)
+            let result = frame?;
+            if crop.is_none() { self.width = w; self.height = h; }
+            Ok(result)
         }
     }
 
-    unsafe fn copy(device: &GraphicsDevice, staging: &mut Option<(u32, u32, ID3D11Texture2D)>, tex: ID3D11Texture2D, width: u32, height: u32) -> Result<Frame> {
+    unsafe fn copy(device: &GraphicsDevice, staging: &mut Option<(u32, u32, ID3D11Texture2D)>, tex: ID3D11Texture2D, width: u32, height: u32, crop: Option<(i32, i32, u32, u32)>) -> Result<Frame> {
         let need_new = match staging { Some((sw, sh, _)) => *sw != width || *sh != height, None => true };
         if need_new {
             let desc = D3D11_TEXTURE2D_DESC {
@@ -349,11 +344,31 @@ impl DuplicationCapture {
         device.context.CopyResource(st, &tex);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         device.context.Map(st, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-        let stride = mapped.RowPitch as usize;
-        let mut data = vec![0u8; stride * height as usize];
-        std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), data.len());
+        let pitch = mapped.RowPitch as usize;
+        let result = if let Some((cx, cy, cw, ch)) = crop {
+            match crop_bounds(width, height, cx, cy, cw, ch) {
+                None => Err(anyhow!("Crop rectangle is outside the duplicated frame")),
+                Some((x, y, cw, ch)) => {
+                    let row = cw as usize * 4;
+                    let ch = ch as usize;
+                    let mut data = vec![0u8; row * ch];
+                    let base = mapped.pData as *const u8;
+                    for yy in 0..ch {
+                        let src = base.add((y + yy) * pitch + x * 4);
+                        let dst = data.as_mut_ptr().add(yy * row);
+                        std::ptr::copy_nonoverlapping(src, dst, row);
+                    }
+                    Ok(Frame { width: cw, height: ch as u32, bgra: data, stride: row })
+                }
+            }
+        } else {
+            let stride = pitch;
+            let mut data = vec![0u8; stride * height as usize];
+            std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), data.len());
+            Ok(Frame { width, height, bgra: data, stride })
+        };
         device.context.Unmap(st, 0);
-        Ok(Frame { width, height, bgra: data, stride })
+        result
     }
 
     pub fn capture_png(&mut self, path: &Path) -> Result<(u32, u32)> {
@@ -495,31 +510,43 @@ impl ReplayCapture {
             if let Ok(f) = c.grab() { return Ok(f); }
         }
         if let Some(d) = self.dup.as_mut() {
-            if let Ok(f) = d.grab() {
-                let frame = crop_frame(&f, self.rect.left - self.dup_origin.0, self.rect.top - self.dup_origin.1, self.w as i32, self.h as i32);
-                if let Some(frame) = frame { return Ok(frame); }
-            }
+            // Crop straight out of the mapped staging texture: only the window-sized region is
+            // copied to the CPU (no full-desktop BGRA allocation per frame).
+            let crop = (self.rect.left - self.dup_origin.0, self.rect.top - self.dup_origin.1, self.w, self.h);
+            if let Ok(frame) = d.grab_cropped(Some(crop)) { return Ok(frame); }
         }
         gdi_capture(self.w as i32, self.h as i32, self.rect.left, self.rect.top)
     }
 }
 
-/// Crop a full-desktop BGRA frame to (x, y, w, h) in frame coordinates, producing an even-sized
-/// tightly packed frame. Returns None if the crop is outside the source or too small.
-fn crop_frame(src: &Frame, x: i32, y: i32, w: i32, h: i32) -> Option<Frame> {
-    let x = x.clamp(0, src.width as i32);
-    let y = y.clamp(0, src.height as i32);
-    let w = w.min(src.width as i32 - x).max(0) as u32;
-    let h = h.min(src.height as i32 - y).max(0) as u32;
+/// Clamp a crop rectangle `(x, y, w, h)` to a source frame of `(src_w, src_h)` and round the
+/// size down to even dimensions (required by the JPEG/H.264 paths). Returns `None` if the
+/// clamped crop is smaller than 2x2. Pure so it can be unit-tested without a GPU.
+fn crop_bounds(src_w: u32, src_h: u32, cx: i32, cy: i32, cw: u32, ch: u32) -> Option<(usize, usize, u32, u32)> {
+    let x = cx.clamp(0, src_w as i32) as usize;
+    let y = cy.clamp(0, src_h as i32) as usize;
+    let w = (cw as usize).min(src_w as usize - x) & !1;
+    let h = (ch as usize).min(src_h as usize - y) & !1;
     if w < 2 || h < 2 { return None; }
-    let row = w as usize * 4;
-    let mut out = vec![0u8; row * h as usize];
-    for yy in 0..h as usize {
-        let sx = x as usize * 4 + (y as usize + yy) * src.stride;
-        let dx = yy * row;
-        if sx + row <= src.bgra.len() { out[dx..dx + row].copy_from_slice(&src.bgra[sx..sx + row]); }
+    Some((x, y, w as u32, h as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crop_bounds;
+
+    #[test]
+    fn crop_bounds_rounds_to_even_and_clamps() {
+        assert_eq!(crop_bounds(1920, 1080, 10, 20, 800, 600), Some((10, 20, 800, 600)));
+        assert_eq!(crop_bounds(1920, 1080, 10, 20, 801, 601), Some((10, 20, 800, 600)));
+        // Crop extending past the right/bottom edge is clamped to the source.
+        assert_eq!(crop_bounds(1920, 1080, 1900, 1070, 100, 100), Some((1900, 1070, 20, 10)));
+        // Negative origin clamps to zero and keeps the requested size.
+        assert_eq!(crop_bounds(1920, 1080, -5, -5, 100, 100), Some((0, 0, 100, 100)));
+        // Outside the source or degenerate: no frame.
+        assert_eq!(crop_bounds(1920, 1080, 1920, 0, 100, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, 0, 0, 1, 100), None);
     }
-    Some(Frame { width: w & !1, height: h & !1, bgra: out, stride: row })
 }
 
 pub struct RecorderConfig {
@@ -570,7 +597,10 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>, progress: mpsc::Sen
     match DuplicationCapture::new(cfg.rect.left, cfg.rect.top, &cfg.gpu) {
         Ok(mut dup) => {
             let _ = progress.send(RecorderEvent::Mode(Mode::Duplication));
-            match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || dup.grab()) {
+            // Copy only the target rectangle (in the duplicated output's frame coordinates)
+            // out of the mapped staging texture instead of the whole desktop.
+            let crop = (cfg.rect.left - dup.desktop_origin.0, cfg.rect.top - dup.desktop_origin.1, w.max(2) as u32, h.max(2) as u32);
+            match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || dup.grab_cropped(Some(crop))) {
                 Ok(()) => return Ok(()),
                 Err(e) => last_error = Some(format!("Desktop Duplication failed: {e}")),
             }
