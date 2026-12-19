@@ -2,8 +2,9 @@ use crate::catalog::{default_rules, rule_map};
 use crate::models::{GameRule, LibraryPayload, MediaItem, RootConfig, Settings, root_config_path};
 use anyhow::{anyhow, Context, Result};
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -67,12 +68,43 @@ fn parse_timestamp_ms(value: &str) -> Option<i64> {
     Some(ms_from_date(year, month, day, h, m, s))
 }
 
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    if path.exists() { let _ = fs::remove_file(path); }
-    fs::rename(&tmp, path)?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let suffix = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), suffix));
+    let backup = parent.join(format!(".{name}.{}.{}.bak", std::process::id(), suffix));
+
+    // Create a unique sibling temp file so concurrent writes cannot truncate one another.
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)
+        .with_context(|| format!("create temporary file {}", tmp.display()))?;
+    if let Err(err) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("write temporary file {}", tmp.display()));
+    }
+    drop(file);
+
+    // Windows rename does not replace an existing destination. Move the old file aside first;
+    // if installing the new file fails, restore the previous copy instead of deleting user data.
+    let had_original = path.exists();
+    if had_original {
+        fs::rename(path, &backup)
+            .with_context(|| format!("preserve existing file {}", path.display()))?;
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        if had_original {
+            if let Err(restore) = fs::rename(&backup, path) {
+                return Err(anyhow!("could not install {} ({err}) or restore its backup {} ({restore})", path.display(), backup.display()));
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("replace {}", path.display()));
+    }
+    if had_original { fs::remove_file(&backup).with_context(|| format!("remove backup {}", backup.display()))?; }
     Ok(())
 }
 
