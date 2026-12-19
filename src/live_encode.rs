@@ -231,6 +231,13 @@ pub fn h264_is_keyframe(data: &[u8]) -> bool {
     false
 }
 
+/// Convert elapsed capture-clock microseconds into Media Foundation's 100-nanosecond units.
+pub fn elapsed_us_to_100ns(elapsed_us: u64) -> i64 {
+    elapsed_us
+        .saturating_mul(10)
+        .min(i64::MAX as u64) as i64
+}
+
 /// Long-lived H.264 encoder MFT.
 // The encoders are owned by a single replay worker thread; the COM interface is never shared
 // concurrently, so moving the value across threads is sound.
@@ -616,6 +623,18 @@ impl VideoEncoder {
     /// Encode one BGRA frame. Returns the finished access units (usually one), or an empty
     /// vector when the frame is too small for the encoder surface (it is skipped, never encoded
     /// from partially valid memory).
+    /// Encode a frame at its capture-clock presentation timestamp.
+    /// This preserves real elapsed time if capture/encoding misses a nominal frame deadline.
+    pub fn encode_at(
+        &mut self,
+        bgra: &[u8],
+        stride: usize,
+        pts_100ns: i64,
+    ) -> Result<Vec<EncodedSample>> {
+        self.next_pts = self.next_pts.max(pts_100ns);
+        self.encode(bgra, stride)
+    }
+
     pub fn encode(&mut self, bgra: &[u8], stride: usize) -> Result<Vec<EncodedSample>> {
         if stride < self.width as usize * 4 || bgra.len() < stride * self.height as usize {
             return Ok(Vec::new());
@@ -911,6 +930,12 @@ impl AudioEncoder {
     }
 
     /// Encode one interleaved i16 stereo chunk.
+    /// Encode audio at the same capture-clock timeline as its paired video frame.
+    pub fn encode_at(&mut self, pcm: &[i16], pts_100ns: i64) -> Result<Vec<EncodedAudio>> {
+        self.next_pts = self.next_pts.max(pts_100ns);
+        self.encode(pcm)
+    }
+
     pub fn encode(&mut self, pcm: &[i16]) -> Result<Vec<EncodedAudio>> {
         if pcm.is_empty() {
             return Ok(Vec::new());
@@ -1216,6 +1241,12 @@ mod tests {
         .expect("software candidate");
         assert_eq!(software, 7);
         assert!(!software_probed);
+    }
+
+    #[test]
+    fn elapsed_capture_time_converts_to_100ns_without_losing_a_decimal_place() {
+        assert_eq!(elapsed_us_to_100ns(30_000), 300_000);
+        assert_eq!(elapsed_us_to_100ns(1_000_000), 10_000_000);
     }
 
     #[test]
