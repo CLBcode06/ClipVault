@@ -514,6 +514,23 @@ mod tests {
     }
 
     #[test]
+    fn thirty_second_clip_duration_matches_the_configured_fps() {
+        for fps in [15u32, 30u32] {
+            let mut b = EncodedReplayBuffer::new(30.0, fps, 640, 480, "H.264", mem());
+            let frame_count = fps as usize * 30;
+            let frame_step = 10_000_000i64 / fps as i64;
+            for i in 0..frame_count {
+                b.push_video(sample(i as i64 * frame_step, i == 0, 10));
+            }
+            assert_eq!(b.video_count(), frame_count);
+            assert!((b.current_seconds() - 30.0).abs() < 0.001);
+            let drain = b.drain();
+            assert!((drain.seconds - 30.0).abs() < 0.001);
+            assert_eq!(drain.fps, fps);
+        }
+    }
+
+    #[test]
     fn drain_preserves_frame_timestamp_spacing_when_rebasing() {
         let mut b = EncodedReplayBuffer::new(5.0, 30, 640, 480, "H.264", mem());
         b.push_video(sample(5_000_000, true, 10));
