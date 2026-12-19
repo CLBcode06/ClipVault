@@ -4,8 +4,8 @@
 use anyhow::{anyhow, Context, Result};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 use windows::core::{IInspectable, Interface};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::{IDirect3DDevice, IDirect3DSurface};
@@ -44,8 +44,6 @@ pub struct GraphicsDevice {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     pub winrt: IDirect3DDevice,
-    pub adapter_name: String,
-    pub adapter_id: String,
 }
 
 /// Lightweight adapter listing (no device is created).
@@ -137,7 +135,10 @@ pub fn create_graphics_device(gpu: &str) -> Result<GraphicsDevice> {
         let dxgi_device: IDXGIDevice = device.cast().context("IDXGIDevice cast")?;
         let inspectable: IInspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device).context("CreateDirect3D11DeviceFromDXGIDevice")?;
         let winrt: IDirect3DDevice = inspectable.cast().context("IDirect3DDevice cast")?;
-        Ok(GraphicsDevice { device, context, winrt, adapter_name, adapter_id })
+        if !adapter_name.is_empty() || !adapter_id.is_empty() {
+            crate::log::info(format!("D3D11 device on adapter '{}' (id {adapter_id})", adapter_name));
+        }
+        Ok(GraphicsDevice { device, context, winrt })
     }
 }
 
@@ -155,7 +156,6 @@ pub struct WgcCapture {
     pool_size: (u32, u32),
     pub width: u32,
     pub height: u32,
-    pub target_hwnd: isize,
 }
 
 impl WgcCapture {
@@ -173,7 +173,7 @@ impl WgcCapture {
             let _ = session.SetIsCursorCaptureEnabled(cursor);
             let _ = session.SetIsBorderRequired(false);
             session.StartCapture()?;
-            Ok(Self { device, pool, session, staging: None, pool_size: (w, h), width: w, height: h, target_hwnd: hwnd })
+            Ok(Self { device, pool, session, staging: None, pool_size: (w, h), width: w, height: h })
         }
     }
 
@@ -486,38 +486,11 @@ pub fn gdi_capture(screen_w: i32, screen_h: i32, origin_x: i32, origin_y: i32) -
     }
 }
 
-/// Capture a still image of a window. Tries WGC for exact window pixels, then DXGI, then GDI.
-pub fn capture_window_still(window: Option<&HWND>, rect: RECT, gpu: &str, cursor: bool, wgc: bool) -> Result<(u32, u32)> {
-    let w = (rect.right - rect.left).max(1) as u32;
-    let h = (rect.bottom - rect.top).max(1) as u32;
-    let tmp = std::env::temp_dir().join(format!("clipvault-still-{}.png", std::process::id()));
-    if wgc {
-        if let Some(hwnd) = window {
-            if let Ok(mut cap) = WgcCapture::new(hwnd.0 as isize, w, h, gpu, cursor) {
-                if let Ok(size) = cap.capture_png(&tmp) { let _ = std::fs::remove_file(&tmp); return Ok(size); }
-            }
-        }
-    }
-    if let Ok(mut dup) = DuplicationCapture::new(rect.left, rect.top, gpu) {
-        if let Ok(size) = dup.capture_png(&tmp) { let _ = std::fs::remove_file(&tmp); return Ok(size); }
-    }
-    let frame = gdi_capture(w as i32, h as i32, rect.left, rect.top)?;
-    crate::png::encode_png_from_bgra_opaque(frame.width, frame.height, &frame.bgra, frame.stride, &tmp)?;
-    let size = (frame.width, frame.height);
-    let _ = std::fs::remove_file(&tmp);
-    Ok(size)
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Mode { Wgc, Duplication, Gdi }
-
 struct StopToken(Arc<AtomicBool>);
 impl StopToken { fn stop(&self) { self.0.store(true, Ordering::Relaxed); } }
 
 pub struct RecorderControl {
     stop: StopToken,
-    pub started: Instant,
-    pub mode: Mode,
     pub thread: Option<std::thread::JoinHandle<Result<()>>>,
 }
 
@@ -538,7 +511,6 @@ impl RecorderControl {
 /// Handle used by the rolling replay worker to grab frames from the same capture chain as clips
 /// (WGC -> Desktop Duplication -> GDI), without running the encoder.
 pub struct ReplayCapture {
-    hwnd: Option<HWND>,
     rect: RECT,
     w: u32,
     h: u32,
@@ -550,18 +522,6 @@ pub struct ReplayCapture {
 }
 
 impl ReplayCapture {
-    pub fn new(hwnd: Option<&HWND>, w: u32, h: u32, gpu: &str, cursor: bool, prefer_wgc: bool) -> Self {
-        let rect = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-        let dup = DuplicationCapture::new(rect.left, rect.top, gpu).ok();
-        let dup_origin = dup.as_ref().map(|d| d.desktop_origin).unwrap_or((rect.left, rect.top));
-        Self {
-            hwnd: hwnd.cloned(), rect, w, h,
-            wgc: if prefer_wgc { hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok()) } else { None },
-            dup,
-            dup_origin,
-            use_gdi: false,
-        }
-    }
     /// Construct for a screen-space rectangle (window rect) with cropping for duplication frames.
     pub fn new_rect(hwnd: Option<HWND>, rect: RECT, gpu: &str, cursor: bool, prefer_wgc: bool) -> Self {
         let w = (rect.right - rect.left).max(2) as u32;
@@ -569,7 +529,6 @@ impl ReplayCapture {
         let dup = DuplicationCapture::new(rect.left, rect.top, gpu).ok();
         let dup_origin = dup.as_ref().map(|d| d.desktop_origin).unwrap_or((rect.left, rect.top));
         Self {
-            hwnd,
             rect, w, h,
             wgc: if prefer_wgc { hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok()) } else { None },
             dup,
@@ -707,24 +666,18 @@ pub struct RecorderConfig {
 
 /// Start a time-bounded recording to MP4 (H.264/HEVC via Media Foundation Sink Writer).
 /// Returns an error (instead of panicking) if the capture worker thread cannot be created.
-pub fn start_recording(cfg: RecorderConfig, progress: mpsc::Sender<RecorderEvent>) -> Result<RecorderControl> {
+pub fn start_recording(cfg: RecorderConfig) -> Result<RecorderControl> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
-    let start = Instant::now();
     let handle = std::thread::Builder::new()
         .name("clipvault-capture".into())
         .stack_size(24 * 1024 * 1024)
-        .spawn(move || record_thread(cfg, stop2, progress))
+        .spawn(move || record_thread(cfg, stop2))
         .context("Could not start the capture worker thread")?;
-    Ok(RecorderControl { stop: StopToken(stop), started: start, mode: Mode::Wgc, thread: Some(handle) })
+    Ok(RecorderControl { stop: StopToken(stop), thread: Some(handle) })
 }
 
-pub enum RecorderEvent {
-    Mode(Mode),
-    Error(String),
-}
-
-fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>, progress: mpsc::Sender<RecorderEvent>) -> Result<()> {
+fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
     let mut last_error: Option<String> = None;
     let w = (cfg.rect.right - cfg.rect.left).max(2);
     let h = (cfg.rect.bottom - cfg.rect.top).max(2);
@@ -732,7 +685,6 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>, progress: mpsc::Sen
         match WgcCapture::new(cfg.hwnd, w as u32, h as u32, &cfg.gpu, cfg.cursor) {
             Ok(mut cap) => {
                 crate::log::info(format!("Recording started with Windows Graphics Capture ({}x{}, {} fps, {} bps)", w, h, cfg.fps, cfg.bitrate_bps));
-                let _ = progress.send(RecorderEvent::Mode(Mode::Wgc));
                 match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || cap.grab()) {
                     Ok(()) => return Ok(()),
                     Err(e) => { crate::log::warn(format!("WGC capture/encode failed, trying fallbacks: {e}")); last_error = Some(format!("WGC encode failed: {e}")); }
@@ -745,7 +697,6 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>, progress: mpsc::Sen
     match DuplicationCapture::new(cfg.rect.left, cfg.rect.top, &cfg.gpu) {
         Ok(mut dup) => {
             crate::log::info("Recording started with DXGI Desktop Duplication");
-            let _ = progress.send(RecorderEvent::Mode(Mode::Duplication));
             // Copy only the target rectangle (in the duplicated output's frame coordinates)
             // out of the mapped staging texture instead of the whole desktop.
             let crop = (cfg.rect.left - dup.desktop_origin.0, cfg.rect.top - dup.desktop_origin.1, w.max(2) as u32, h.max(2) as u32);
@@ -758,14 +709,12 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>, progress: mpsc::Sen
     }
     if stop.load(Ordering::Relaxed) { return Err(anyhow!(last_error.unwrap_or_else(|| "Recording cancelled".into()))); }
     crate::log::warn("Recording started with the GDI fallback capture");
-    let _ = progress.send(RecorderEvent::Mode(Mode::Gdi));
     let gdi_result = run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || gdi_capture(w, h, cfg.rect.left, cfg.rect.top));
     match gdi_result {
         Ok(()) => Ok(()),
         Err(e) => {
             let msg = format!("{}{}", last_error.map(|x| x + "; ").unwrap_or_default(), e);
             crate::log::error(format!("Recording failed: {msg}"));
-            let _ = progress.send(RecorderEvent::Error(msg.clone()));
             Err(anyhow!(msg))
         }
     }

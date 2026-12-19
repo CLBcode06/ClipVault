@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetTextExtentPoint32W, InvalidateRect, PAINTSTRUCT, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ, SRCCOPY,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ, SRCCOPY,
     TRANSPARENT, ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FW_BOLD,
     FW_NORMAL, FW_SEMIBOLD, OUT_DEFAULT_PRECIS, PS_SOLID,
 };
@@ -58,8 +58,6 @@ const TRAY_ID: u32 = 1;
 const CLASS_NAME: PCWSTR = w!("ClipVaultWindow");
 const SIDEBAR_W: i32 = 224;
 const TOPBAR_H: i32 = 56;
-const SCREEN_SCROLL: i32 = 1;
-const SCREEN_SETTINGS: i32 = 0;
 
 const BG: u32 = 0x111318;
 const TOP_BG: u32 = 0x0e0f14;
@@ -77,7 +75,6 @@ const ACCENT_DARK: u32 = 0x8a5015;
 const GREEN: u32 = 0x53d28a;
 const RED: u32 = 0xed6070;
 const PURPLE: u32 = 0xa08cff;
-const BLUE: u32 = 0x5aaeff;
 const TEAL: u32 = 0x3ec8b7;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,11 +88,11 @@ struct PlayerState { player: crate::player::ClipPlayer, last_render: std::time::
 #[derive(Clone)]
 enum Action {
     Tab(Tab), Clip, Record, Screenshot, OpenFolder, OpenFile(String), Reveal(String), CopyPath(String), Delete(String),
-    PlayerTogglePlay, PlayerSeek(f64), PlayerMute, PlayerClose, PlayerBack, PlayerForward, PlayerReplay,
-    Favorite(String, bool), CardMenu(String), SaveSettings, ResetSettings, PickRoot, ResetGames, SetEncoder(String),
-    SetCaptureMode(String), SetFps(u32), SetQuality(String), SetToggle(u8, bool), EditField(FieldKey),
+    PlayerTogglePlay, PlayerSeek(f64), PlayerMute, PlayerBack, PlayerForward, PlayerReplay,
+    Favorite(String, bool), CardMenu(String), SaveSettings, PickRoot, ResetGames, SetEncoder(String),
+    SetFps(u32), SetQuality(String), SetToggle(u8, bool), EditField(FieldKey),
     OpenPreview(String), ClosePreview, OpenGpuMenu(RECT), OpenAudioMenu(RECT), SelectGpu(String), SelectAudio(String),
-    ExportSettings, ImportSettings, FilterGame(String), GameFolder(String), RevealFolder(PathBuf), ClearFilter, DiscardSettings, Noop,
+    ExportSettings, ImportSettings, GameFolder(String), RevealFolder(PathBuf), ClearFilter, DiscardSettings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -105,7 +102,7 @@ enum FieldKey { Limit, MaxSeconds, Bitrate, ClipKey, RecordKey, ShotKey, ShowKey
 struct Field { rect: RECT, buffer: String }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BtnStyle { Primary, Ghost, Danger, Subtle, Success }
+enum BtnStyle { Primary, Ghost, Danger, Subtle }
 
 #[derive(Clone)]
 struct Thumb { width: u32, height: u32, pixels: Vec<u8> }
@@ -139,11 +136,8 @@ pub struct AppState {
     /// Per-shortcut registration failure reason (None = registered).
     hotkey_errors: [Option<String>; 4],
     capture_access: winrt::CaptureAccess,
-    pending_save: bool,
     exit_requested: bool,
     player: Option<(String, PlayerState)>,
-    player_seek_drag: bool,
-    keys_down: Vec<u32>,
     hit_clip: Option<i32>,
     clip_top: i32,
     clip_bottom: i32,
@@ -165,7 +159,6 @@ fn parse_hex(s: &str, fallback: u32) -> u32 {
     if t.len() == 6 { u32::from_str_radix(t, 16).unwrap_or(fallback) } else { fallback }
 }
 fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT { RECT { left: x, top: y, right: x + w, bottom: y + h } }
-fn overlaps(a: &RECT, b: &RECT) -> bool { a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top }
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
 
 fn format_bytes(n: u64) -> String {
@@ -231,7 +224,7 @@ fn ui_text(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
 // ---------- painting primitives ----------
 
 #[derive(Clone, Copy)]
-struct Paint { hdc: HDC, width: i32, height: i32 }
+struct Paint { hdc: HDC, height: i32 }
 
 impl Paint {
     fn fill(&self, x: i32, y: i32, w: i32, h: i32, color: u32) {
@@ -271,11 +264,6 @@ impl Paint {
             SelectObject(self.hdc, old);
             let _ = DeleteObject(pen.into());
         }
-    }
-    fn ring(&self, cx: i32, cy: i32, radius: i32, color: u32, thickness: i32, bg: u32) {
-        if radius <= 0 { return; }
-        self.round(cx - radius, cy - radius, radius * 2, radius * 2, color, radius);
-        if radius > thickness { self.round(cx - radius + thickness, cy - radius + thickness, (radius - thickness) * 2, (radius - thickness) * 2, bg, radius - thickness); }
     }
 }
 
@@ -328,15 +316,9 @@ impl<'a> Draw<'a> {
     fn text(&self, s: &str, x: i32, y: i32, w: i32, h: i32, font: &HFONT, color: u32) {
         self.text_flags(s, x, y, w, h, font, color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
-    fn text_wrapped(&self, s: &str, x: i32, y: i32, w: i32, h: i32, font: &HFONT, color: u32) {
-        self.text_flags(s, x, y, w, h, font, color, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
-    }
     fn text_right_side(&self, s: &str, right: i32, y: i32, font: &HFONT, color: u32) {
         let w = self.width_of(s, font);
         self.text(s, right - w, y, w + self.sc(2), self.sc(20), font, color);
-    }
-    fn text_wrap(&self, s: &str, x: i32, y: i32, w: i32, h: i32, font: &HFONT, color: u32) {
-        self.text_flags(s, x, y, w, h, font, color, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
     }
     fn text_center(&self, s: &str, x: i32, y: i32, w: i32, h: i32, font: &HFONT, color: u32) {
         self.text_flags(s, x, y, w, h, font, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -362,8 +344,8 @@ impl AppState {
             content_height: 0, viewport_height: 0, selected: None, settings_draft: None, settings_dirty: false,
             fields: HashMap::new(), editing_key: None, original_edit: String::new(), capture_keys: false, key_preview: String::new(),
             filter_game: None, toast: None, thumbs: HashMap::new(), render: None, last_size: (0, 0), hotkeys: [false; 4], hotkey_errors: [None, None, None, None],
-            capture_access: winrt::probe_capture_access(), pending_save: false, exit_requested: false,
-            player: None, player_seek_drag: false, keys_down: Vec::new(), hit_clip: None, clip_top: 0, clip_bottom: 0, content_y_end: 0,
+            capture_access: winrt::probe_capture_access(), exit_requested: false,
+            player: None, hit_clip: None, clip_top: 0, clip_bottom: 0, content_y_end: 0,
         };
         st.engine.ui_hwnd.store(hwnd.0 as usize as u64, std::sync::atomic::Ordering::Relaxed);
         st.snapshot = st.engine.snapshot();
@@ -434,8 +416,6 @@ impl AppState {
     }
     fn search(&self) -> String { self.fields.get(&FieldKey::Search).map(|f| f.buffer.clone()).unwrap_or_default() }
     fn ui_scale(&self) -> f32 { (self.last_size.0 as f32 / 1320.0).min(self.last_size.1 as f32 / 860.0).clamp(0.70, 1.30) }
-    fn save_pointer_later(root: PathBuf) { let _ = crate::library::save_root_pointer(&root); }
-    fn request_repaint(&self) { unsafe { let _ = PostMessageW(Some(self.hwnd), WM_REPAINT_LATER, WPARAM(0), LPARAM(0)); } }
 }
 
 impl Default for Snapshot {
@@ -734,11 +714,6 @@ fn save_settings(st: &mut AppState) {
         Err(e) => st.error(format!("Could not save settings: {e}")),
     }
 }
-fn reset_draft(st: &mut AppState) {
-    st.settings_draft = Some(Settings::default());
-    st.settings_dirty = true; st.editing_key = None; st.capture_keys = false; st.key_preview.clear();
-    st.reset_editable_fields(); st.toast("Defaults loaded - press Save changes to apply");
-}
 fn set_toggle(st: &mut AppState, key: u8, val: bool) {
     let d = st.draft_mut();
     match key { 0 => d.capture_cursor = val, 1 => d.direct_capture = val, 2 => d.microphone = val, 3 => d.system_audio = val, 4 => d.auto_delete = val, 5 => d.start_with_windows = val, _ => {} }
@@ -836,12 +811,10 @@ fn run_action(st: &mut AppState, action: Action) {
             }
         }
         Action::PlayerMute => { if let Some((_, ps)) = st.player.as_mut() { ps.player.toggle_mute(); } }
-        Action::PlayerClose => { close_preview(st); }
         Action::PlayerBack => { if let Some((_, ps)) = st.player.as_mut() { let t = (ps.player.current_time - 5.0).max(0.0); ps.player.seek_to(t); } }
         Action::PlayerForward => { if let Some((_, ps)) = st.player.as_mut() { let t = (ps.player.current_time + 5.0).min(ps.player.duration.max(0.0)); ps.player.seek_to(t); } }
         Action::PlayerReplay => { if let Some((_, ps)) = st.player.as_mut() { ps.player.seek_to(0.0); ps.player.set_playing(true); ps.last_render = std::time::Instant::now(); } }
         Action::SaveSettings => save_settings(st),
-        Action::ResetSettings => reset_draft(st),
         Action::PickRoot => {
             if st.editing_key.is_some() { commit_field(st, false); }
             if let Some(path) = pick_folder(st.hwnd) {
@@ -852,7 +825,6 @@ fn run_action(st: &mut AppState, action: Action) {
         }
         Action::ResetGames => { match st.engine.reset_catalog() { Ok(()) => { st.refresh(); st.toast(format!("Game catalog restored ? {} titles", st.snapshot.library.games.len())); } Err(e) => st.error(format!("Could not reset catalog: {e}")) } }
         Action::SetEncoder(v) => { if st.draft().encoder != v { st.draft_mut().encoder = v; st.settings_dirty = true; } }
-        Action::SetCaptureMode(v) => { let want = v == "true"; if st.draft().direct_capture != want { st.draft_mut().direct_capture = want; st.settings_dirty = true; } }
         Action::SetFps(v) => { if st.draft().fps != v { st.draft_mut().fps = v; st.settings_dirty = true; } }
         Action::SetQuality(v) => { if st.draft().quality != v { st.draft_mut().quality = v; st.settings_dirty = true; } }
         Action::SetToggle(k, v) => set_toggle(st, k, v),
@@ -874,7 +846,6 @@ fn run_action(st: &mut AppState, action: Action) {
                 Err(_) => st.error(format!("No settings-export.json found in {}", st.snapshot.root)),
             }
         }
-        Action::FilterGame(name) => { st.tab = Tab::Clips; st.filter_game = Some(name); st.scroll = 0; }
         Action::GameFolder(name) => { st.tab = Tab::Clips; st.filter_game = Some(name); st.scroll = 0; }
         Action::RevealFolder(path) => { let _ = std::fs::create_dir_all(&path); open_path(&path); }
         Action::ClearFilter => { st.filter_game = None; st.scroll = 0; },
@@ -889,7 +860,6 @@ fn run_action(st: &mut AppState, action: Action) {
         }
         Action::OpenGpuMenu(anchor) => { gpu_menu(st, anchor); }
         Action::OpenAudioMenu(anchor) => { audio_menu(st, anchor); }
-        Action::Noop => {}
     }
     st.invalidate();
 }
@@ -1037,7 +1007,6 @@ fn drain_thumbs(st: &mut AppState) -> bool {
 
 // ---------- window ----------
 
-struct WindowSlot;
 thread_local! {
     static THREAD_STATE: std::cell::RefCell<Option<Box<AppState>>> = const { std::cell::RefCell::new(None) };
 }
@@ -1133,15 +1102,6 @@ fn show_main_window(st: &mut AppState, hwnd: HWND) {
         let _ = SetForegroundWindow(hwnd);
     }
     st.refresh(); st.invalidate();
-}
-
-fn hide_main_window(hwnd: HWND) { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } }
-
-fn toggle_window(hwnd: HWND, st: &mut AppState) {
-    unsafe {
-        if IsWindowVisibleBool(hwnd) && !IsZoomed(hwnd).as_bool() { hide_main_window(hwnd); }
-        else { show_main_window(st, hwnd); }
-    }
 }
 
 pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
@@ -1508,7 +1468,7 @@ fn paint_window(st: &mut AppState, hwnd: HWND) {
 }
 
 fn render_all(st: &mut AppState, hdc: HDC, w: i32, h: i32, scale: f32, fonts: &Fonts) {
-    let d = Draw { p: Paint { hdc, width: w, height: h }, s: scale, fonts };
+    let d = Draw { p: Paint { hdc, height: h }, s: scale, fonts };
     d.fill(0, 0, w, h, BG);
     let sidebar_w = d.sc(SIDEBAR_W);
     let top_h = d.sc(TOPBAR_H);
@@ -1541,7 +1501,6 @@ fn button(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, h: i32, label: &s
     let (fill, border, fgcolor) = match style {
         BtnStyle::Primary => (if hovered { 0xffb657 } else if enabled { ACCENT } else { 0x6b5335 }, if enabled { if hovered { 0xffc57a } else { 0xffbd68 } } else { 0x6b5335 }, if enabled { 0x211508 } else { 0x9c968c }),
         BtnStyle::Danger => (if hovered { 0x42222a } else { 0x351d24 }, if hovered { RED } else { 0x66313c }, if enabled { 0xffb9c1 } else { 0x8d7b7f }),
-        BtnStyle::Success => (if hovered { 0x61dea0 } else { 0x2c4c3d }, if hovered { GREEN } else { 0x3c6a55 }, if hovered { 0x0f2a1c } else { 0xa9e8c4 }),
         BtnStyle::Ghost => (if hovered { CARD_2 } else { CARD }, if hovered { BORDER_LIGHT } else { BORDER }, if enabled { TEXT } else { MUTED_2 }),
         BtnStyle::Subtle => (if hovered { CARD_2 } else { 0x13161d }, if hovered { BORDER } else { 0 }, if enabled { if hovered { TEXT } else { MUTED } } else { MUTED_2 }),
     };

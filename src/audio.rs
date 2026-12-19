@@ -4,7 +4,7 @@
 //! interleaved 48 kHz stereo PCM, mixed, and written as an AAC track by the Media Foundation encoder.
 use crate::models::AudioDeviceInfo;
 use anyhow::{anyhow, Context, Result};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::PWSTR;
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceCollection,
@@ -361,14 +361,10 @@ pub struct AudioPipe {
     system: Option<Stream>,
     mic_resampler: Resampler,
     sys_resampler: Resampler,
-    /// Number of silence frames the system-audio loopback needs when no audio is playing.
-    sys_quiet_frames: u64,
     pub microphone_ok: AtomicBool,
     pub system_ok: AtomicBool,
-    pub sample_rate: AtomicU32,
     pub error: std::sync::Mutex<Option<String>>,
     last_emit: Option<std::time::Instant>,
-    frames_emitted: u64,
 }
 
 impl AudioPipe {
@@ -376,9 +372,9 @@ impl AudioPipe {
         Self {
             mic_name: mic_name.to_string(), mic_wanted, system_wanted,
             mic: None, system: None, mic_resampler: Resampler::new(), sys_resampler: Resampler::new(),
-            sys_quiet_frames: 0, microphone_ok: AtomicBool::new(false), system_ok: AtomicBool::new(false),
-            sample_rate: AtomicU32::new(SAMPLE_RATE), error: std::sync::Mutex::new(None),
-            last_emit: None, frames_emitted: 0,
+            microphone_ok: AtomicBool::new(false), system_ok: AtomicBool::new(false),
+            error: std::sync::Mutex::new(None),
+            last_emit: None,
         }
     }
 
@@ -434,7 +430,6 @@ impl AudioPipe {
         let sys = self.sys_resampler.take(frames);
         let mut out = Vec::with_capacity(want_pcm);
         for i in 0..want_pcm { out.push((mic[i] + sys[i]).clamp(-1.0, 1.0)); }
-        self.frames_emitted += frames as u64;
         let now = std::time::Instant::now();
         if let Some(last) = self.last_emit {
             let dt = now.duration_since(last).as_millis() as i64;
@@ -460,14 +455,12 @@ impl AudioPipe {
         let sys = self.sys_resampler.take(frames);
         let mut out = Vec::with_capacity(want_pcm);
         for i in 0..want_pcm { out.push((mic[i] + sys[i]).clamp(-1.0, 1.0)); }
-        self.frames_emitted += frames as u64;
         self.last_emit = Some(std::time::Instant::now());
         out
     }
 
     pub fn available(&self) -> bool { self.mic.is_some() || self.system.is_some() }
     pub fn error_text(&self) -> Option<String> { self.error.lock().ok().and_then(|x| x.clone()) }
-    pub fn samples_frames_emitted(&self) -> u64 { self.frames_emitted }
 }
 
 use std::time::Duration;

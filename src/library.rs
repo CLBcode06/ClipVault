@@ -1,6 +1,6 @@
 use crate::catalog::default_rules;
 use crate::models::{GameRule, LibraryPayload, MediaItem, RootConfig, Settings, root_config_path};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -187,7 +187,6 @@ pub struct Library {
     pub index: BTreeMap<String, MediaItem>,
     pub games: Vec<GameRule>,
     pub working_dir: PathBuf,
-    pub scratch_dir: PathBuf,
     /// Non-fatal problems found while loading (e.g. a corrupt settings.json) to show the user.
     pub load_warnings: Vec<String>,
 }
@@ -195,10 +194,8 @@ pub struct Library {
 impl Library {
     pub fn open(root: PathBuf) -> Result<Self> {
         let working_dir = root.join("CaptureLibrary");
-        let scratch_dir = root.join("Cache");
         let recording_dir = root.join("Temp");
         fs::create_dir_all(&working_dir)?;
-        fs::create_dir_all(&scratch_dir)?;
         fs::create_dir_all(&recording_dir)?;
         let mut lib = Self {
             root,
@@ -206,7 +203,6 @@ impl Library {
             index: BTreeMap::new(),
             games: default_rules(),
             working_dir,
-            scratch_dir,
             load_warnings: Vec::new(),
         };
         match read_json_checked::<Settings>(&lib.settings_path()) {
@@ -235,7 +231,6 @@ impl Library {
     pub fn index_path(&self) -> PathBuf { self.working_dir.join("library.json") }
     pub fn temp_dir(&self) -> PathBuf { self.root.join("Temp") }
     pub fn captures_parent(&self) -> PathBuf { self.working_dir.join("Captures") }
-    pub fn alive_path(&self) -> PathBuf { self.scratch_dir.join("session.marker") }
 
     fn load_rules(&mut self) {
         match read_json_checked::<Vec<GameRule>>(&self.rules_path()) {
@@ -259,8 +254,6 @@ impl Library {
     }
 
     pub fn save_rules(&self) -> Result<()> { write_json(&self.rules_path(), &self.games) }
-
-    pub fn rules(&self) -> &[GameRule] { &self.games }
 
     fn clean_stale_parts(&mut self) {
         for name in ["partial", "partial.json"] {
@@ -404,17 +397,6 @@ impl Library {
         Ok(())
     }
 
-    pub fn refresh_media(&mut self, item: &mut MediaItem) {
-        let path = self.working_dir.join(&item.file);
-        if let Ok(meta) = fs::metadata(&path) {
-            item.exists = meta.is_file();
-            item.size_bytes = meta.len();
-            if let Some(old) = self.index.get(&item.id) {
-                if item.duration_seconds <= 0.0 { item.duration_seconds = old.duration_seconds; }
-            }
-        } else { item.exists = false; }
-    }
-
     pub fn persist_index(&self) -> Result<()> {
         write_json(&self.index_path(), &self.index)
     }
@@ -445,10 +427,8 @@ impl Library {
         self.games.iter().find(|r| r.exe == exe_l && !r.name.is_empty()).cloned()
     }
 
-    pub fn game_rule_by_slug(&self, slug: &str) -> Option<GameRule> {
-        self.games.iter().find(|r| r.slug == slug).cloned()
-    }
-
+    // Only exercised by unit tests: the UI looks items up through the engine snapshot.
+    #[cfg(test)]
     pub fn find_item(&mut self, id: &str) -> Option<&mut MediaItem> {
         // A cache miss reloads the persisted index once instead of scanning every capture
         // folder on disk (`rebuild_index` reads file metadata and MP4 headers for the whole
@@ -480,6 +460,8 @@ impl Library {
         format!("{}-{}.{}", stem, now_millis(), ext)
     }
 
+    // Only exercised by unit tests.
+    #[cfg(test)]
     pub fn rename_game_dir(&mut self, from: &Path, to: &Path) -> Result<()> {
         if from == to { return Ok(()); }
         if !from.exists() { fs::create_dir_all(to)?; return Ok(()); }
@@ -518,12 +500,6 @@ impl Library {
         if let Ok(rel) = path.strip_prefix(&self.captures_parent()) { return format!("Captures/{}", rel.to_string_lossy().replace('\\', "/")); }
         path.strip_prefix(&self.working_dir).unwrap_or(path).to_string_lossy().to_string()
     }
-    pub fn working_path(&self, rel: &str) -> PathBuf { self.working_dir.join(rel) }
-    pub fn folder_for(&self, slug: &str, category: &str) -> PathBuf {
-        let dir = self.captures_parent().join(category).join(slug);
-        if dir.exists() { dir } else { self.captures_parent().join(category) }
-    }
-
     pub fn enforce_storage(&mut self, protected: &str) -> Vec<String> {
         let limit = self.settings.storage_limit_gb.saturating_mul(1024 * 1024 * 1024);
         let removed = Vec::new();
@@ -911,11 +887,6 @@ pub fn move_or_copy(src: &Path, dst: &Path) -> Result<()> {
     }
 }
 
-#[allow(dead_code)]
-pub fn require_file(path: &Path) -> Result<()> {
-    if path.is_file() { Ok(()) } else { Err(anyhow!("File not found: {}", path.display())) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1195,7 +1166,7 @@ mod tests {
         fs::write(&own, &broken_bytes).unwrap();
         drop(lib);
 
-        let mut lib = Library::open(root.clone()).unwrap();
+        let lib = Library::open(root.clone()).unwrap();
         // The readable partial became a library clip.
         let recovered: Vec<&MediaItem> = lib.index.values().filter(|i| i.game == "Recovered recording").collect();
         assert_eq!(recovered.len(), 1, "expected one recovered clip, got {}", recovered.len());

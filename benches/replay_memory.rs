@@ -3,6 +3,9 @@
 //! Run: cargo bench --bench replay_memory
 //! Optional: cargo bench --bench replay_memory -- 600 3200 6400
 //! Arguments are chunk_count, source_samples_per_chunk, target_samples_per_chunk.
+// The benchmark shares the application's allocation helpers; the rest of that module
+// (memory accounting, tests) is unused here.
+#[allow(dead_code)]
 #[path = "../src/replay_memory.rs"]
 mod replay_memory;
 

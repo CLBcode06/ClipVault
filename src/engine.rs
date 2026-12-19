@@ -1,5 +1,5 @@
 //! Shared application state used by the UI and capture worker threads.
-use crate::capture::{self, RecorderConfig, RecorderEvent, RecorderControl};
+use crate::capture::{self, RecorderConfig, RecorderControl};
 use crate::catalog::default_rules;
 use crate::game;
 use crate::library::{now_millis, parse_png_size, sanitize_filename, stamp_now, slugify, Library};
@@ -9,7 +9,7 @@ use crate::replay_memory::ReplayMemory;
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::HWND;
@@ -425,8 +425,7 @@ impl Engine {
             gpu: s.gpu.clone(), cursor: s.capture_cursor, prefer_wgc: s.direct_capture, prefer_h264, audio: audio.clone(),
             stop_note: stop_note.clone(),
         };
-        let (tx, rx) = mpsc::channel::<RecorderEvent>();
-        let control = match capture::start_recording(cfg, tx.clone()) {
+        let control = match capture::start_recording(cfg) {
             Ok(control) => control,
             Err(e) => {
                 crate::log::error(format!("Could not start recording: {e:#}")); self.set_status(format!("Could not start recording: {e}"));
@@ -442,9 +441,6 @@ impl Engine {
         self.recording_elapsed_ms.store(0, Ordering::Relaxed);
         self.capture_ready.store(false, Ordering::Relaxed);
         self.set_status(format!("Recording {} · up to {}s", target.title, s.max_clip_seconds));
-        // Capture-worker diagnostics are intentionally not logged here; the capture layer reports
-        // failures through the join result in stop_recording so the UI can show them in the status bar.
-        let _ = rx;
         true
     }
 
@@ -533,26 +529,6 @@ impl Engine {
         Ok(())
     }
 
-    pub fn save_running_settings(&self) { /* settings are persisted by save_settings */ }
-
-    pub fn enforce_storage_now(&self) {
-        let mut lib = crate::sync::lock(&self.lib);
-        if !lib.settings.auto_delete {
-            self.set_status("Automatic cleanup is turned off - storage limit is not enforced");
-            return;
-        }
-        let removed = lib.enforce_storage("");
-        if !removed.is_empty() { self.set_status(format!("{} older capture(s) cleared to stay inside the storage limit", removed.len())); }
-    }
-
-    pub fn set_favorite_item(&self, id: &str, fav: bool) -> bool { self.set_favorite(id, fav) }
-
-    pub fn reset_settings(&self) -> Result<Snapshot> {
-        let mut s = Settings::default();
-        s.library_root = String::new();
-        self.save_settings(s)
-    }
-
     pub fn tick(self: &Arc<Self>) {
         if crate::sync::lock(&self.recording).is_some() {
             let start = self.recording_started_ms.load(Ordering::Relaxed);
@@ -599,16 +575,6 @@ impl Engine {
         Ok(())
     }
 
-    pub fn pick_root(&self, new_root: &str) -> Result<()> {
-        let path = PathBuf::from(new_root.trim());
-        if new_root.trim().is_empty() { return Err(anyhow!("Choose a library folder first")); }
-        std::fs::create_dir_all(&path)?;
-        // Validate writability before switching.
-        let probe = path.join(".clipvault-write-test");
-        std::fs::write(&probe, b"ok")?; let _ = std::fs::remove_file(&probe);
-        Ok(())
-    }
-
 }
 
 fn browser_fallback(title: &str) -> String {
@@ -631,6 +597,8 @@ impl SaveGate {
     /// Returns true if this caller acquired the gate; false if a save is already running.
     pub fn try_acquire(&self) -> bool { self.0.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() }
     pub fn release(&self) { self.0.store(false, Ordering::Release); }
+    // Used by unit tests only.
+    #[cfg(test)]
     pub fn is_held(&self) -> bool { self.0.load(Ordering::Acquire) }
 }
 
