@@ -402,9 +402,7 @@ pub fn encode_replay_to_mp4(
             // identical; only the temporary allocation pattern changes.
             let mut pcm = Vec::new();
             for (i, chunk) in drain.audio.iter().take(written_frames.max(0) as usize).enumerate() {
-                pcm.clear();
-                pcm.extend_from_slice(chunk);
-                if pcm.len() < chunk_frames * 2 { pcm.resize(chunk_frames * 2, 0); }
+                crate::replay_memory::reuse_audio_chunk(&mut pcm, chunk, chunk_frames * 2);
                 write_audio_i16(&writer, astream, &pcm, i as i64 * audio_dur, audio_dur)?;
             }
         }
