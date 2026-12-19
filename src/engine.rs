@@ -629,15 +629,17 @@ impl Engine {
             let now_us = clock_start.elapsed().as_micros() as u64;
             // Audio for this frame: one nominal chunk at a fixed rate, or the real elapsed
             // samples at Unlimited (bounded to one second so a stall cannot balloon a chunk).
-            let want_frames = if unlimited {
-                (((now_us.saturating_sub(last_pts_us)) as usize
-                    * crate::audio::SAMPLE_RATE as usize
-                    / 1_000_000)
-                    .max(1))
-                .min(crate::audio::SAMPLE_RATE as usize)
+            // Size each audio chunk from elapsed capture time so audio and video remain
+            // aligned even when a capture frame takes longer than its nominal interval.
+            let elapsed_us = if last_pts_us == 0 {
+                1_000_000 / nominal_fps as u64
             } else {
-                chunk_frames
+                now_us.saturating_sub(last_pts_us)
             };
+            let want_frames = ((elapsed_us as usize * crate::audio::SAMPLE_RATE as usize
+                / 1_000_000)
+                .max(1))
+            .min(crate::audio::SAMPLE_RATE as usize);
             pcm_f32.clear();
             // A poisoned audio lock is recovered and logged instead of silently dropping the
             // audio track to silence.
@@ -799,12 +801,7 @@ impl Engine {
                 Err(_) => last_frame.as_ref(),
             };
             if let Some(f) = frame {
-                let pts_100ns = if unlimited {
-                    now_us as i64 * 10
-                } else {
-                    // nominal: use frame index * frame dur; approximate with now
-                    (now_us as i64 / 100) * 100
-                };
+                let pts_100ns = crate::live_encode::elapsed_us_to_100ns(now_us);
                 // The capture can be a different size than the requested output (a window
                 // resized, DPI, or a clamped rect). Recreate the encoder on size change and
                 // clear the ring so a stream never mixes dimensions.
@@ -827,7 +824,7 @@ impl Engine {
                 }
                 // Encode video. The encoder's own timestamps are kept (they are monotonic and
                 // already account for reordering); the ring rebases them when drained.
-                let encoded = video_enc.encode(&f.bgra, f.stride);
+                let encoded = video_enc.encode_at(&f.bgra, f.stride, pts_100ns);
                 // Hardware encoders deliver the SPS/PPS only after the first stream-change
                 // negotiation, so keep the ring's codec config in sync with the encoder.
                 if video_enc.sequence_header() != sequence_header.as_slice() {
@@ -843,17 +840,14 @@ impl Engine {
                     drop(b);
                 }
                 // Encode audio with its own timeline so A/V stay paired.
-                if let Ok(aud_samples) = audio_enc.encode(&pcm16) {
+                if let Ok(aud_samples) = audio_enc.encode_at(&pcm16, pts_100ns) {
                     let mut b = crate::sync::lock(&buffer);
                     for sample in aud_samples {
                         b.push_audio(sample);
                     }
                     drop(b);
                 }
-                let _ = pts_100ns;
-                if unlimited {
-                    last_pts_us = now_us;
-                }
+                last_pts_us = now_us;
             }
             if !unlimited {
                 // Pace to an absolute frame deadline. Sleeping a full frame *after* capture and
