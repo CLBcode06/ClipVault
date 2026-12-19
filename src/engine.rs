@@ -52,7 +52,12 @@ impl Engine {
         let lib = Library::open(root.clone())?;
         let adapters = game::adapter_choices();
         let audio = crate::audio::list_microphones();
-        let status = "Ready. Your foreground game is detected automatically.".to_string();
+        // Surface corrupt settings/rules immediately instead of silently using defaults.
+        let status = if lib.load_warnings.is_empty() {
+            "Ready. Your foreground game is detected automatically.".to_string()
+        } else {
+            lib.load_warnings.join(" ")
+        };
         Ok(Arc::new(Self {
             lib: Mutex::new(lib),
             target: Mutex::new(CaptureTarget::default()),

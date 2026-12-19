@@ -84,7 +84,6 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("clipvault-data");
     let suffix = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), suffix));
-    let backup = parent.join(format!(".{name}.{}.{}.bak", std::process::id(), suffix));
 
     // Create a unique sibling temp file so concurrent writes cannot truncate one another.
     let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)
@@ -96,29 +95,51 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     drop(file);
 
-    // Windows rename does not replace an existing destination. Move the old file aside first;
-    // if installing the new file fails, restore the previous copy instead of deleting user data.
-    let had_original = path.exists();
-    if had_original {
-        fs::rename(path, &backup)
-            .with_context(|| format!("preserve existing file {}", path.display()))?;
-    }
+    // Rust's `fs::rename` maps to MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows, which
+    // atomically replaces an existing destination. Moving the old file aside first would
+    // leave a window where no file exists (and the backup unused); the temp file plus the
+    // replacing rename is the standard atomic-replace pattern.
     if let Err(err) = fs::rename(&tmp, path) {
-        if had_original {
-            if let Err(restore) = fs::rename(&backup, path) {
-                return Err(anyhow!("could not install {} ({err}) or restore its backup {} ({restore})", path.display(), backup.display()));
-            }
-        }
         let _ = fs::remove_file(&tmp);
         return Err(err).with_context(|| format!("replace {}", path.display()));
     }
-    if had_original { let _ = fs::remove_file(&backup); }
     Ok(())
 }
 
+/// Outcome of reading a JSON file: distinguishes "not there" from "there but unreadable".
+pub enum JsonRead<T> {
+    Found(T),
+    Missing,
+    Corrupt(String),
+}
+
+pub fn read_json_checked<T: serde::de::DeserializeOwned>(path: &Path) -> JsonRead<T> {
+    let data = match fs::read(path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return JsonRead::Missing,
+        Err(e) => return JsonRead::Corrupt(format!("could not read {}: {e}", path.display())),
+    };
+    match serde_json::from_slice::<T>(&data) {
+        Ok(v) => JsonRead::Found(v),
+        Err(e) => JsonRead::Corrupt(format!("{} is not valid JSON: {e}", path.display())),
+    }
+}
+
+/// Lenient variant used by callers that only need a value when it is readable.
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    let data = fs::read(path).ok()?;
-    serde_json::from_slice(&data).ok()
+    match read_json_checked::<T>(path) {
+        JsonRead::Found(v) => Some(v),
+        _ => None,
+    }
+}
+
+/// Keep a copy of an unreadable file next to it (e.g. `settings.json.corrupt`) so the user's
+/// data is never silently thrown away when defaults are restored.
+fn preserve_corrupt(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let backup = path.with_file_name(format!("{name}.corrupt"));
+    let _ = fs::copy(path, &backup);
+    Some(backup)
 }
 
 pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -155,6 +176,8 @@ pub struct Library {
     pub games: Vec<GameRule>,
     pub working_dir: PathBuf,
     pub scratch_dir: PathBuf,
+    /// Non-fatal problems found while loading (e.g. a corrupt settings.json) to show the user.
+    pub load_warnings: Vec<String>,
 }
 
 impl Library {
@@ -172,8 +195,19 @@ impl Library {
             games: default_rules(),
             working_dir,
             scratch_dir,
+            load_warnings: Vec::new(),
         };
-        lib.settings = read_json::<Settings>(&lib.settings_path()).unwrap_or_default().sanitized();
+        match read_json_checked::<Settings>(&lib.settings_path()) {
+            JsonRead::Found(s) => lib.settings = s.sanitized(),
+            JsonRead::Missing => {}
+            JsonRead::Corrupt(err) => {
+                let backup = preserve_corrupt(&lib.settings_path());
+                lib.load_warnings.push(format!(
+                    "Settings could not be read ({err}); defaults were restored.{}",
+                    backup.map(|p| format!(" The unreadable file was kept as {}.", p.display())).unwrap_or_default()
+                ));
+            }
+        }
         if let Some(v) = std::env::var_os("CLIPVAULT_SETTINGS") {
             let p = PathBuf::from(v);
             if let Some(s) = read_json::<Settings>(&p) { lib.settings = s.sanitized(); }
@@ -192,26 +226,18 @@ impl Library {
     pub fn alive_path(&self) -> PathBuf { self.scratch_dir.join("session.marker") }
 
     fn load_rules(&mut self) {
-        if let Some(rules) = read_json::<Vec<GameRule>>(&self.rules_path()) {
-            if !rules.is_empty() {
-                self.games = rules;
-                return;
+        match read_json_checked::<Vec<GameRule>>(&self.rules_path()) {
+            JsonRead::Found(rules) if !rules.is_empty() => { self.games = rules; return; }
+            JsonRead::Found(_) | JsonRead::Missing => {}
+            JsonRead::Corrupt(err) => {
+                let backup = preserve_corrupt(&self.rules_path());
+                self.load_warnings.push(format!(
+                    "Game rules could not be read ({err}); the default catalog was restored.{}",
+                    backup.map(|p| format!(" The unreadable file was kept as {}.", p.display())).unwrap_or_default()
+                ));
             }
         }
-        // Keep the shipped catalog current while preserving custom rules.
-        let _ = self.save_rules();
-        let mut custom: Vec<GameRule> = Vec::new();
-        if let Some(existing) = read_json::<Vec<GameRule>>(&self.rules_path()) {
-            let known: HashSet<String> = default_rules().into_iter().map(|r| r.exe).collect();
-            for r in existing {
-                if !r.exe.is_empty() && !known.contains(&r.exe) { custom.push(r); }
-            }
-        }
-        let mut merged = default_rules();
-        for c in custom {
-            if !merged.iter().any(|r| r.exe == c.exe) { merged.push(c); }
-        }
-        self.games = merged;
+        self.games = default_rules();
         let _ = write_json(&self.rules_path(), &self.games);
     }
 
@@ -976,6 +1002,52 @@ mod tests {
         fs::write(dir.join("unindexed.mp4"), b"x").unwrap();
         assert!(lib.find_item("clip-9999").is_none());
         assert_eq!(lib.index.len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file_without_leftover_files() {
+        let root = temp_root("atomic");
+        let target = root.join("settings.json");
+        write_json(&target, &Settings::default()).unwrap();
+        let mut s = Settings::default();
+        s.max_clip_seconds = 17;
+        write_json(&target, &s).unwrap();
+        let back: Settings = match read_json_checked(&target) { JsonRead::Found(v) => v, _ => panic!("settings unreadable") };
+        assert_eq!(back.max_clip_seconds, 17);
+        let leftovers: Vec<String> = fs::read_dir(&root).unwrap().flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".tmp") || n.ends_with(".bak")).collect();
+        assert!(leftovers.is_empty(), "atomic_write left temp/backup files: {leftovers:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_json_checked_distinguishes_missing_from_corrupt() {
+        let root = temp_root("jsonread");
+        let missing = root.join("missing.json");
+        assert!(matches!(read_json_checked::<Settings>(&missing), JsonRead::Missing));
+        let bad = root.join("bad.json");
+        fs::write(&bad, b"{ not json").unwrap();
+        assert!(matches!(read_json_checked::<Settings>(&bad), JsonRead::Corrupt(_)));
+        let good = root.join("good.json");
+        write_json(&good, &Settings::default()).unwrap();
+        assert!(matches!(read_json_checked::<Settings>(&good), JsonRead::Found(_)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_settings_keep_a_corrupt_copy_and_report_a_warning() {
+        let root = temp_root("corrupt");
+        let lib = Library::open(root.clone()).unwrap();
+        let settings_path = lib.settings_path();
+        drop(lib);
+        fs::write(&settings_path, b"{ this is not valid json").unwrap();
+        let lib = Library::open(root.clone()).unwrap();
+        assert_eq!(lib.settings.max_clip_seconds, Settings::default().max_clip_seconds);
+        assert!(root.join("settings.json.corrupt").exists(), "corrupt settings were not preserved");
+        assert_eq!(fs::read(root.join("settings.json.corrupt")).unwrap(), b"{ this is not valid json");
+        assert!(lib.load_warnings.iter().any(|w| w.contains("Settings could not be read")), "no warning recorded: {:?}", lib.load_warnings);
         let _ = fs::remove_dir_all(&root);
     }
 
