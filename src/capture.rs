@@ -460,11 +460,13 @@ pub struct ReplayCapture {
 impl ReplayCapture {
     pub fn new(hwnd: Option<&HWND>, w: u32, h: u32, gpu: &str, cursor: bool, prefer_wgc: bool) -> Self {
         let rect = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+        let dup = DuplicationCapture::new(rect.left, rect.top, gpu).ok();
+        let dup_origin = dup.as_ref().map(|d| d.desktop_origin).unwrap_or((rect.left, rect.top));
         Self {
             hwnd: hwnd.cloned(), rect, w, h,
             wgc: if prefer_wgc { hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok()) } else { None },
-            dup: { let d = DuplicationCapture::new(rect.left, rect.top, gpu).ok(); d },
-            dup_origin: (rect.left, rect.top),
+            dup,
+            dup_origin,
             use_gdi: false,
         }
     }
