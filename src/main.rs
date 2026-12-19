@@ -12,6 +12,7 @@ mod models;
 mod player;
 mod png;
 mod replay;
+mod replay_memory;
 mod ui;
 mod winrt;
 
