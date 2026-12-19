@@ -150,7 +150,11 @@ impl EncodedReplayBuffer {
     /// Seconds of footage currently held (newest minus oldest timestamp).
     pub fn current_seconds(&self) -> f64 {
         match (self.video.front(), self.video.back()) {
-            (Some(f), Some(b)) => (b.pts_100ns.saturating_sub(f.pts_100ns)) as f64 / 10_000_000.0,
+            (Some(f), Some(b)) => {
+                let span = b.pts_100ns.saturating_sub(f.pts_100ns);
+                let frame_duration = 10_000_000i64 / self.fps.max(1) as i64;
+                span.saturating_add(frame_duration) as f64 / 10_000_000.0
+            },
             _ => 0.0,
         }
     }
@@ -285,9 +289,11 @@ impl EncodedReplayBuffer {
                 pts_100ns: a.pts_100ns.saturating_sub(base),
             })
             .collect();
+        // Include the final frame interval so metadata matches the MP4's actual duration.
+        let frame_duration = 10_000_000i64 / self.fps.max(1) as i64;
         let seconds = video
             .last()
-            .map(|s| s.pts_100ns as f64 / 10_000_000.0)
+            .map(|s| s.pts_100ns.saturating_add(frame_duration) as f64 / 10_000_000.0)
             .unwrap_or(0.0);
         let charged = video.iter().map(|s| s.bytes()).sum::<usize>()
             + audio.iter().map(|a| a.bytes()).sum::<usize>();
@@ -480,4 +486,32 @@ mod tests {
         assert_eq!(b.video_count(), 0);
         assert_eq!(b.audio_count(), 0);
     }
+    #[test]
+    fn drain_duration_includes_the_last_frame_interval_at_configured_fps() {
+        for (fps, step, expected_seconds) in [
+            (30, 333_333i64, 0.1f64),
+            (15, 666_666i64, 0.2f64),
+        ] {
+            let mut b = EncodedReplayBuffer::new(5.0, fps, 640, 480, "H.264", mem());
+            b.push_video(sample(0, true, 10));
+            b.push_video(sample(step, false, 10));
+            b.push_video(sample(step * 2, false, 10));
+            let current = b.current_seconds();
+            let drain = b.drain();
+            assert!((current - expected_seconds).abs() < 0.000_001, "{fps} fps current duration was {current}");
+            assert!((drain.seconds - expected_seconds).abs() < 0.000_001, "{fps} fps drained duration was {}", drain.seconds);
+            assert_eq!(drain.fps, fps);
+        }
+    }
+
+    #[test]
+    fn drain_preserves_frame_timestamp_spacing_when_rebasing() {
+        let mut b = EncodedReplayBuffer::new(5.0, 30, 640, 480, "H.264", mem());
+        b.push_video(sample(5_000_000, true, 10));
+        b.push_video(sample(5_333_333, false, 10));
+        b.push_video(sample(5_999_999, false, 10));
+        let drain = b.drain();
+        assert_eq!(drain.video.iter().map(|s| s.pts_100ns).collect::<Vec<_>>(), vec![0, 333_333, 999_999]);
+    }
+
 }
