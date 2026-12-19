@@ -185,7 +185,8 @@ impl Engine {
         }
         let target = crate::sync::lock(&self.target).clone();
         let allowed = self.replay_allowed_for(&target);
-        let running = crate::sync::lock(&self.replay_buffer).is_some();
+        let running = crate::sync::lock(&self.replay_buffer).is_some()
+            || crate::sync::lock(&self.replay_encoded_buffer).is_some();
         if !allowed && running {
             self.stop_replay_buffer();
         } else if allowed && !running {
@@ -466,44 +467,59 @@ impl Engine {
             let ae = AudioEncoder::new(audio_bitrate)?;
             Ok((ve, ae))
         })();
-        if let Ok((video_enc, audio_enc)) = encoded {
-            // Encoded path.
-            let buffer = Arc::new(Mutex::new(EncodedReplayBuffer::new(
-                s.max_clip_seconds as f64,
-                nominal_fps,
-                out_w,
-                out_h,
-                "H.264",
-                self.replay_memory.clone(),
-            )));
-            {
-                let mut b = crate::sync::lock(&buffer);
-                b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
+        match encoded {
+            Ok((video_enc, audio_enc)) if video_enc.is_hardware() => {
+                crate::log::info(format!(
+                    "Replay buffer: continuous H.264 using hardware encoder '{}'",
+                    video_enc.name()
+                ));
+                // Encoded path.
+                let buffer = Arc::new(Mutex::new(EncodedReplayBuffer::new(
+                    s.max_clip_seconds as f64,
+                    nominal_fps,
+                    out_w,
+                    out_h,
+                    "H.264",
+                    self.replay_memory.clone(),
+                )));
+                {
+                    let mut b = crate::sync::lock(&buffer);
+                    b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
+                }
+                *crate::sync::lock(&self.replay_encoded_buffer) = Some(buffer.clone());
+                *crate::sync::lock(&self.replay_buffer) = None;
+                *crate::sync::lock(&self.replay_audio) = Some(audio.clone());
+                *crate::sync::lock(&self.replay_target) = Some(target.clone());
+                self.replay_started_ms
+                    .store(now_millis().max(0) as u64, Ordering::Relaxed);
+                self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
+                let engine = Arc::clone(self);
+                let spawned = std::thread::Builder::new()
+                    .name("clipvault-replay".into())
+                    .stack_size(32 * 1024 * 1024)
+                    .spawn(move || {
+                        engine.replay_loop_encoded(
+                            buffer, audio, target, rect, fps, mode, video_enc, audio_enc, out_w,
+                            out_h, bitrate,
+                        );
+                    });
+                if let Err(e) = spawned {
+                    crate::log::error(format!("Replay buffer could not start: {e}"));
+                    self.set_status(format!("Replay buffer could not start: {e}"));
+                }
+                return;
             }
-            *crate::sync::lock(&self.replay_encoded_buffer) = Some(buffer.clone());
-            *crate::sync::lock(&self.replay_buffer) = None;
-            *crate::sync::lock(&self.replay_audio) = Some(audio.clone());
-            *crate::sync::lock(&self.replay_target) = Some(target.clone());
-            self.replay_started_ms
-                .store(now_millis().max(0) as u64, Ordering::Relaxed);
-            self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
-            let engine = Arc::clone(self);
-            let spawned = std::thread::Builder::new()
-                .name("clipvault-replay".into())
-                .stack_size(32 * 1024 * 1024)
-                .spawn(move || {
-                    engine.replay_loop_encoded(
-                        buffer, audio, target, rect, fps, mode, video_enc, audio_enc, out_w, out_h,
-                        bitrate,
-                    );
-                });
-            if let Err(e) = spawned {
-                crate::log::error(format!("Replay buffer could not start: {e}"));
-                self.set_status(format!("Replay buffer could not start: {e}"));
+            Ok((video_enc, _)) => {
+                crate::log::warn(format!(
+                    "Replay buffer: Media Foundation selected software H.264 encoder '{}'; a hardware encoder is required for the continuous replay ring, using JPEG replay buffer",
+                    video_enc.name()
+                ));
             }
-            return;
-        } else {
-            crate::log::warn("Continuous H.264 encoder unavailable; using JPEG replay buffer");
+            Err(e) => {
+                crate::log::warn(format!(
+                    "Continuous hardware H.264 encoder unavailable ({e:#}); using JPEG replay buffer"
+                ));
+            }
         }
 
         // Falling back to JPEG: make sure a stale encoded ring cannot be used by F8.
@@ -727,11 +743,21 @@ impl Engine {
                             VideoEncoder::new(nw, nh, nominal_fps, bitrate, true),
                             AudioEncoder::new(24_000 * 8),
                         ) {
-                            video_enc = ve;
-                            audio_enc = ae;
-                            let mut b = crate::sync::lock(&buffer);
-                            b.clear();
-                            b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
+                            if ve.is_hardware() {
+                                video_enc = ve;
+                                audio_enc = ae;
+                                let mut b = crate::sync::lock(&buffer);
+                                b.clear();
+                                b.set_codec_config(
+                                    video_enc.sequence_header(),
+                                    &audio_enc.user_data(),
+                                );
+                            } else {
+                                crate::log::warn(format!(
+                                    "Replay buffer: ignoring software H.264 encoder '{}' on target change; a hardware encoder is required",
+                                    ve.name()
+                                ));
+                            }
                         }
                     }
                     capture = Self::open_replay_capture(&current_target, &s, &mode);
@@ -781,10 +807,17 @@ impl Engine {
                 let (ew, eh) = crate::encoder::enc_size(f.width, f.height, 0, 0);
                 if ew != video_enc.width() || eh != video_enc.height() {
                     if let Ok(ve) = VideoEncoder::new(ew, eh, nominal_fps, bitrate, true) {
-                        video_enc = ve;
-                        let mut b = crate::sync::lock(&buffer);
-                        b.clear();
-                        b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
+                        if ve.is_hardware() {
+                            video_enc = ve;
+                            let mut b = crate::sync::lock(&buffer);
+                            b.clear();
+                            b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
+                        } else {
+                            crate::log::warn(format!(
+                                "Replay buffer: ignoring software H.264 encoder '{}' on size change; a hardware encoder is required",
+                                ve.name()
+                            ));
+                        }
                     }
                 }
                 // Encode video. The encoder's own timestamps are kept (they are monotonic and

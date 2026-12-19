@@ -11,13 +11,28 @@ by encoding continuously and only copying finished data when a clip is saved.
 - **Encoded-sample replay ring** (`src/replay_encoded.rs`): H.264 video access units and AAC
   audio are stored instead of JPEG frames. Eviction is keyframe-aligned, so every saved clip
   starts on a decodable IDR frame, and the shared replay memory budget is still enforced.
-- **Long-lived H.264/AAC encoders** (`src/live_encode.rs`): one hardware-preferred Media
-  Foundation encoder per replay session, with a software fallback. Recreated (and the ring
-  cleared) when the capture target or its size changes.
+- **Long-lived H.264/AAC encoders** (`src/live_encode.rs`): one hardware H.264 Media
+  Foundation encoder per replay session. Recreated (and the ring cleared) when the capture
+  target or its size changes. When no hardware H.264 encoder is available the JPEG replay path
+  is used instead of running a software encoder continuously.
 - **Pass-through F8 save**: a clip is remuxed from the encoded ring into an MP4 without any
   decode or re-encode, which is what makes the save nearly instant.
 - Hardware H.264 encoder detection; when no encoder is available the proven JPEG replay path
   is used unchanged.
+
+### Fixed
+- **Hardware H.264 detection** (`src/live_encode.rs`): the hardware-first MFT enumeration now
+  requests `MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER` instead of `SYNCMFT`, which
+  could select Microsoft's software H.264 encoder while labelling it as hardware. The reported
+  hardware flag now follows the flags that selected the MFT, and the chosen encoder's friendly
+  name and hardware/software status are written to the log. If no hardware encoder is found,
+  the continuous encoded replay ring is not started and the JPEG replay path is used.
+- **Asynchronous hardware encoder support** (`src/live_encode.rs`): hardware H.264 encoder MFTs
+  are unlocked and driven through their `METransformNeedInput` / `METransformHaveOutput` events,
+  including output type renegotiation after a stream-change response.
+- **Encoded replay ring lifecycle** (`src/engine.rs`): the encoded replay buffer now counts as
+  running when syncing the replay buffer with the foreground target, so the UI tick does not
+  restart it continuously.
 
 ### Notes
 - The saved clip uses the F8 replay mode's bitrate and resolution and AAC audio.

@@ -1,10 +1,11 @@
 //! Continuous H.264/AAC encoding for the replay buffer (v0.3.0).
 //!
 //! Instead of storing JPEG frames and re-encoding them on F8, the replay loop encodes each
-//! frame once (hardware H.264 needed when available, software MFT otherwise) and stores the
-//! finished access units in [`crate::replay_encoded::EncodedReplayBuffer`]. Saving a clip is
-//! then a pure remux (copy the encoded samples into an MP4), which is why F8 becomes almost
-//! instant.
+//! frame once with a hardware H.264 MFT and stores the finished access units in
+//! [`crate::replay_encoded::EncodedReplayBuffer`]. Saving a clip is then a pure remux (copy the
+//! encoded samples into an MP4), which is why F8 becomes almost instant. When no hardware H.264
+//! encoder is available the caller uses the JPEG replay path instead, so ClipVault never keeps a
+//! software encoder running continuously in the background.
 //!
 //! The encoder is deliberately long-lived: creating an MFT per frame would be far slower than
 //! the JPEG path. It is recreated (and the ring cleared) when the capture target or its size
@@ -15,21 +16,25 @@ use crate::encoder::bgra_to_nv12;
 use crate::replay_encoded::{EncodedAudio, EncodedSample};
 use anyhow::{anyhow, Result};
 use std::mem::ManuallyDrop;
+use windows::core::Interface;
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFMediaType, IMFSample, IMFTransform, MFAudioFormat_AAC, MFAudioFormat_PCM,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Audio, MFMediaType_Video,
-    MFSampleExtension_CleanPoint, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive, MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG_ALL, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    IMFActivate, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
+    METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MFAudioFormat_AAC,
+    MFAudioFormat_PCM, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Audio,
+    MFMediaType_Video, MFSampleExtension_CleanPoint, MFTEnumEx, MFT_FRIENDLY_NAME_Attribute,
+    MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+    MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER,
+    MFT_ENUM_FLAG_ALL, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-    MF_LOW_LATENCY, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
-    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-    MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
-    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA,
+    MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NO_WAIT, MF_E_NO_EVENTS_AVAILABLE,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
+    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
+    MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA, MF_TRANSFORM_ASYNC,
     MF_TRANSFORM_ASYNC_UNLOCK,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -38,39 +43,89 @@ fn pack_u32_pair(a: u32, b: u32) -> u64 {
     ((a as u64) << 32) | b as u64
 }
 
-/// Owns the COM activate array returned by `MFTEnumEx`: releases every object and frees the
-/// array, handing back the first activate (if any).
-unsafe fn take_first_activate(
-    activates: *mut Option<IMFActivate>,
-    count: u32,
-) -> Option<IMFActivate> {
+/// Owns the COM activate array returned by `MFTEnumEx`: takes every activate object and frees
+/// the array. The returned objects are released when the vector is dropped.
+unsafe fn take_activates(activates: *mut Option<IMFActivate>, count: u32) -> Vec<IMFActivate> {
+    let mut out = Vec::with_capacity(count as usize);
     if activates.is_null() {
-        return None;
+        return out;
     }
-    let mut first = None;
     for i in 0..count as usize {
         let slot = activates.add(i);
-        let value = std::ptr::read(slot);
-        if i == 0 {
-            first = value;
-        } else {
-            drop(value);
+        if let Some(value) = std::ptr::read(slot) {
+            out.push(value);
         }
     }
     CoTaskMemFree(Some(activates as *const _));
-    first
+    out
 }
 
-/// Activate an MFT for `category` matching the given input/output subtypes. The bool result is
-/// true when it came from the hardware encoder set.
-unsafe fn activate_mft(
+/// Enumeration attempts for [`try_mfts`], in priority order. Each entry carries the flags
+/// passed to `MFTEnumEx` and whether transforms returned by those flags are hardware encoders.
+/// The hardware attempt uses `MFT_ENUM_FLAG_HARDWARE` (plus sort/filter for preferred order),
+/// not `MFT_ENUM_FLAG_SYNCMFT`, because Microsoft's software H.264 encoder is a sync MFT and
+/// would otherwise win every "hardware first" lookup. The fallback explicitly excludes the
+/// hardware flag so the reported hardware bit always matches the flags that selected the MFT.
+fn enumeration_attempts(
+    hardware_first: bool,
+) -> [(windows::Win32::Media::MediaFoundation::MFT_ENUM_FLAG, bool); 2] {
+    let software_all = MFT_ENUM_FLAG_ALL & !MFT_ENUM_FLAG_HARDWARE;
+    if hardware_first {
+        [
+            (MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, true),
+            (MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, false),
+        ]
+    } else {
+        [
+            (MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, false),
+            (software_all, false),
+        ]
+    }
+}
+
+/// Read the friendly name attribute exposed by a Media Foundation activate object.
+unsafe fn mft_friendly_name(activate: &IMFActivate) -> String {
+    let Ok(len) = activate.GetStringLength(&MFT_FRIENDLY_NAME_Attribute) else {
+        return "unknown".to_string();
+    };
+    if len == 0 {
+        return "unknown".to_string();
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    let mut written = 0u32;
+    match activate.GetString(&MFT_FRIENDLY_NAME_Attribute, &mut buf, Some(&mut written)) {
+        Ok(()) => {
+            let n = (written as usize).min(buf.len());
+            let name = String::from_utf16_lossy(&buf[..n]);
+            let name = name.trim_matches('\0').trim();
+            if name.is_empty() {
+                "unknown".to_string()
+            } else {
+                name.to_string()
+            }
+        }
+        Err(_) => "unknown".to_string(),
+    }
+}
+
+/// Enumerate MFTs for `category` matching the given input/output subtypes and try to configure
+/// each candidate in priority order until `configure` succeeds. Hardware attempts are tried
+/// before software attempts (when `hardware_first` is set), and the `hardware` bool passed to
+/// `configure` reflects the flags that produced that candidate. A broken hardware MFT (for
+/// example one whose driver cannot activate in the current session) does not prevent trying the
+/// next hardware MFT or the software fallback.
+unsafe fn try_mfts<T, F>(
     category: windows::core::GUID,
     major_in: windows::core::GUID,
     sub_in: windows::core::GUID,
     major_out: windows::core::GUID,
     sub_out: windows::core::GUID,
     hardware_first: bool,
-) -> Result<(IMFActivate, bool)> {
+    mut configure: F,
+) -> Result<T>
+where
+    F: FnMut(&IMFActivate, bool) -> Result<T>,
+{
     let input = MFT_REGISTER_TYPE_INFO {
         guidMajorType: major_in,
         guidSubtype: sub_in,
@@ -79,16 +134,8 @@ unsafe fn activate_mft(
         guidMajorType: major_out,
         guidSubtype: sub_out,
     };
-    let attempts: [windows::Win32::Media::MediaFoundation::MFT_ENUM_FLAG; 2] = if hardware_first {
-        [
-            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-            MFT_ENUM_FLAG_ALL,
-        ]
-    } else {
-        [MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_FLAG_ALL]
-    };
-    let mut hardware_attempt = hardware_first;
-    for flags in attempts {
+    let mut last_error: Option<anyhow::Error> = None;
+    for (flags, hardware) in enumeration_attempts(hardware_first) {
         let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut count = 0u32;
         let hr = MFTEnumEx(
@@ -99,18 +146,28 @@ unsafe fn activate_mft(
             &mut activates,
             &mut count,
         );
-        if hr.is_ok() {
-            if let Some(first) = take_first_activate(activates, count) {
-                return Ok((first, hardware_attempt));
+        if hr.is_err() {
+            if !activates.is_null() {
+                CoTaskMemFree(Some(activates as *const _));
             }
-        } else if !activates.is_null() {
-            CoTaskMemFree(Some(activates as *const _));
+            continue;
         }
-        hardware_attempt = false;
+        for activate in take_activates(activates, count) {
+            let name = mft_friendly_name(&activate);
+            match configure(&activate, hardware) {
+                Ok(value) => return Ok(value),
+                Err(e) => {
+                    crate::log::warn(format!(
+                        "Media Foundation candidate '{name}' ({}) failed: {e:#}",
+                        if hardware { "hardware" } else { "software" }
+                    ));
+                    last_error = Some(e);
+                }
+            }
+        }
     }
-    Err(anyhow!(
-        "No Media Foundation transform found for this format"
-    ))
+    Err(last_error
+        .unwrap_or_else(|| anyhow!("No Media Foundation transform found for this format")))
 }
 
 fn get_sequence_header(transform: &IMFTransform) -> Vec<u8> {
@@ -185,6 +242,7 @@ pub struct VideoEncoder {
     height: u32,
     fps: u32,
     hardware: bool,
+    name: String,
     provides_samples: bool,
     output_size: u32,
     sequence_header: Vec<u8>,
@@ -192,6 +250,11 @@ pub struct VideoEncoder {
     next_pts: i64,
     frame_dur: i64,
     output_type: IMFMediaType,
+    /// Event generator for asynchronous (hardware) MFTs.
+    events: Option<IMFMediaEventGenerator>,
+    is_async: bool,
+    input_credits: u32,
+    drain_complete: bool,
 }
 
 impl VideoEncoder {
@@ -203,76 +266,125 @@ impl VideoEncoder {
         let fps = fps.max(1);
         let _ = prefer_h264; // the replay ring stores H.264; software falls back to H.264 too
         unsafe {
-            let (activate, hardware) = activate_mft(
+            try_mfts(
                 MFT_CATEGORY_VIDEO_ENCODER,
                 MFMediaType_Video,
                 MFVideoFormat_NV12,
                 MFMediaType_Video,
                 MFVideoFormat_H264,
                 true,
-            )?;
-            let _ = activate.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1);
-            let transform: IMFTransform = activate.ActivateObject()?;
-            if let Ok(attrs) = transform.GetAttributes() {
-                let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
-            }
+                |activate, hardware| {
+                    let friendly_name = mft_friendly_name(activate);
+                    let transform: IMFTransform = activate
+                        .ActivateObject()
+                        .map_err(|e| anyhow!("activate transform '{friendly_name}': {e}"))?;
+                    let attrs = transform
+                        .GetAttributes()
+                        .map_err(|e| anyhow!("get attributes on '{friendly_name}': {e}"))?;
+                    let is_async = attrs
+                        .GetUINT32(&MF_TRANSFORM_ASYNC)
+                        .map(|v| v != 0)
+                        .unwrap_or(false);
+                    if is_async {
+                        // Hardware encoder MFTs are asynchronous. Unlocking allows this module
+                        // to drive them, but their input/output still arrives through events.
+                        attrs
+                            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
+                            .map_err(|e| {
+                                anyhow!("unlock async transform '{friendly_name}': {e}")
+                            })?;
+                    }
+                    let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
 
-            let out = MFCreateMediaType()?;
-            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate.max(1))?;
-            out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            out.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
-            out.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
-            out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
-            let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, 77);
-            let _ = out.SetUINT32(&MF_MT_MPEG2_LEVEL, 42);
+                    let out = MFCreateMediaType()?;
+                    out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                    out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+                    out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate.max(1))?;
+                    out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                    out.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
+                    out.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
+                    out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
+                    let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, 77);
+                    let _ = out.SetUINT32(&MF_MT_MPEG2_LEVEL, 42);
 
-            let inp = MFCreateMediaType()?;
-            inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-            inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            inp.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
-            inp.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
-            inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
-            inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
+                    let inp = MFCreateMediaType()?;
+                    inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                    inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+                    inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                    inp.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
+                    inp.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
+                    inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
+                    inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
 
-            // Encoders generally expect the output type first, but a few require input first.
-            if transform.SetOutputType(0, &out, 0).is_err()
-                || transform.SetInputType(0, &inp, 0).is_err()
-            {
-                transform.SetInputType(0, &inp, 0)?;
-                transform.SetOutputType(0, &out, 0)?;
-            }
-            let output_type = transform.GetOutputCurrentType(0)?;
-            let info = transform.GetOutputStreamInfo(0)?;
-            let provides_samples = info.dwFlags
-                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
-                    as u32
-                != 0;
-            let output_size = if info.cbSize > 0 {
-                info.cbSize
-            } else {
-                (width * height).max(1024 * 1024)
-            };
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            let sequence_header = get_sequence_header(&transform);
-            let nv12 = vec![0u8; (width as usize * height as usize * 3 / 2).max(1)];
-            Ok(Self {
-                transform,
-                width,
-                height,
-                fps,
-                hardware,
-                provides_samples,
-                output_size,
-                sequence_header,
-                nv12,
-                next_pts: 0,
-                frame_dur: 10_000_000 / fps as i64,
-                output_type,
-            })
+                    // Encoders generally expect the output type first, but a few require input first.
+                    if transform.SetOutputType(0, &out, 0).is_err()
+                        || transform.SetInputType(0, &inp, 0).is_err()
+                    {
+                        transform
+                            .SetInputType(0, &inp, 0)
+                            .map_err(|e| anyhow!("set input type on '{friendly_name}': {e}"))?;
+                        transform
+                            .SetOutputType(0, &out, 0)
+                            .map_err(|e| anyhow!("set output type on '{friendly_name}': {e}"))?;
+                    }
+                    let output_type = transform
+                        .GetOutputCurrentType(0)
+                        .map_err(|e| anyhow!("get output type on '{friendly_name}': {e}"))?;
+                    let info = transform
+                        .GetOutputStreamInfo(0)
+                        .map_err(|e| anyhow!("get output stream info on '{friendly_name}': {e}"))?;
+                    let provides_samples = info.dwFlags
+                        & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0
+                            | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
+                            as u32
+                        != 0;
+                    let output_size = if info.cbSize > 0 {
+                        info.cbSize
+                    } else {
+                        (width * height).max(1024 * 1024)
+                    };
+                    let events = if is_async {
+                        Some(transform.cast::<IMFMediaEventGenerator>().map_err(|e| {
+                            anyhow!("get event generator on '{friendly_name}': {e}")
+                        })?)
+                    } else {
+                        None
+                    };
+                    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+                    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+                    let sequence_header = get_sequence_header(&transform);
+                    let nv12 = vec![0u8; (width as usize * height as usize * 3 / 2).max(1)];
+                    let encoder = Self {
+                        transform,
+                        width,
+                        height,
+                        fps,
+                        hardware,
+                        name: friendly_name,
+                        provides_samples,
+                        output_size,
+                        sequence_header,
+                        nv12,
+                        next_pts: 0,
+                        frame_dur: 10_000_000 / fps as i64,
+                        output_type,
+                        events,
+                        is_async,
+                        input_credits: 0,
+                        drain_complete: false,
+                    };
+                    crate::log::info(format!(
+                        "H.264 encoder selected: '{}' ({})",
+                        encoder.name,
+                        if encoder.hardware {
+                            "hardware"
+                        } else {
+                            "software"
+                        }
+                    ));
+                    Ok(encoder)
+                },
+            )
         }
     }
 
@@ -285,9 +397,13 @@ impl VideoEncoder {
     pub fn fps(&self) -> u32 {
         self.fps
     }
-    /// True when the MFT came from the hardware encoder set.
+    /// True when the MFT came from an enumeration that requested hardware encoders.
     pub fn is_hardware(&self) -> bool {
         self.hardware
+    }
+    /// Friendly name reported by the selected Media Foundation transform.
+    pub fn name(&self) -> &str {
+        &self.name
     }
     pub fn sequence_header(&self) -> &[u8] {
         &self.sequence_header
@@ -296,8 +412,8 @@ impl VideoEncoder {
         &self.output_type
     }
 
-    fn drain(&mut self) -> Result<Vec<EncodedSample>> {
-        let mut samples = Vec::new();
+    /// Run one `ProcessOutput` call. Handles dynamic output-type changes by retrying.
+    unsafe fn process_output_once(&mut self) -> Result<OutputPoll> {
         loop {
             let mut output = MFT_OUTPUT_DATA_BUFFER {
                 dwStreamID: 0,
@@ -306,43 +422,103 @@ impl VideoEncoder {
                 pEvents: ManuallyDrop::new(None),
             };
             if !self.provides_samples {
-                unsafe {
-                    let buffer = MFCreateMemoryBuffer(self.output_size)?;
-                    let sample = MFCreateSample()?;
-                    sample.AddBuffer(&buffer)?;
-                    output.pSample = ManuallyDrop::new(Some(sample));
-                }
+                let buffer = MFCreateMemoryBuffer(self.output_size)?;
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&buffer)?;
+                output.pSample = ManuallyDrop::new(Some(sample));
             }
             let mut status = 0u32;
             let mut outputs = [output];
-            let result = unsafe { self.transform.ProcessOutput(0, &mut outputs, &mut status) };
+            let result = self.transform.ProcessOutput(0, &mut outputs, &mut status);
             // Always release what the MFT returned, even on error.
-            let sample = unsafe { ManuallyDrop::take(&mut outputs[0].pSample) };
-            let events = unsafe { ManuallyDrop::take(&mut outputs[0].pEvents) };
+            let sample = ManuallyDrop::take(&mut outputs[0].pSample);
+            let events = ManuallyDrop::take(&mut outputs[0].pEvents);
             drop(events);
             match result {
                 Ok(()) => {
-                    if let Some(sample) = sample {
-                        if let Some(encoded) = unsafe { read_video_sample(&sample)? } {
-                            samples.push(encoded);
-                        }
-                    }
+                    let encoded = match sample {
+                        Some(sample) => read_video_sample(&sample)?,
+                        None => None,
+                    };
+                    return Ok(OutputPoll::Data(encoded));
                 }
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                    return Ok(OutputPoll::NeedMoreInput);
+                }
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    unsafe {
-                        // Accept the encoder's new output type, then keep draining.
-                        if let Ok(new_type) = self.transform.GetOutputAvailableType(0, 0) {
-                            let _ = self.transform.SetOutputType(0, &new_type, 0);
-                            self.output_type = new_type;
-                            self.sequence_header = get_sequence_header(&self.transform);
-                        }
+                    // Accept the encoder's new output type. An asynchronous MFT queues another
+                    // METransformHaveOutput event for the stream-changed output; retrying here
+                    // immediately would be rejected as E_UNEXPECTED.
+                    let new_type = self
+                        .transform
+                        .GetOutputAvailableType(0, 0)
+                        .map_err(|e| anyhow!("GetOutputAvailableType after stream change: {e}"))?;
+                    self.transform
+                        .SetOutputType(0, &new_type, 0)
+                        .map_err(|e| anyhow!("SetOutputType after stream change: {e}"))?;
+                    self.output_type = new_type;
+                    self.sequence_header = get_sequence_header(&self.transform);
+                    if self.is_async {
+                        return Ok(OutputPoll::AwaitEvent);
                     }
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(anyhow!("ProcessOutput failed: {e:?}")),
+            }
+        }
+    }
+
+    /// Synchronous MFT drain: keep calling `ProcessOutput` until NEED_MORE_INPUT.
+    fn drain(&mut self) -> Result<Vec<EncodedSample>> {
+        let mut samples = Vec::new();
+        loop {
+            match unsafe { self.process_output_once()? } {
+                OutputPoll::Data(Some(sample)) => samples.push(sample),
+                OutputPoll::Data(None) => {}
+                OutputPoll::NeedMoreInput => break,
+                OutputPoll::AwaitEvent => continue,
             }
         }
         Ok(samples)
+    }
+
+    /// Read and handle one event from an asynchronous (hardware) MFT. Returns false when
+    /// `block` is false and no event is queued.
+    fn pump_async_event(&mut self, block: bool, samples: &mut Vec<EncodedSample>) -> Result<bool> {
+        let Some(events) = self.events.clone() else {
+            return Err(anyhow!("Asynchronous encoder has no event generator"));
+        };
+        let flags = if block {
+            MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
+        } else {
+            MF_EVENT_FLAG_NO_WAIT
+        };
+        let event: IMFMediaEvent = match unsafe { events.GetEvent(flags) } {
+            Ok(event) => event,
+            Err(e) if !block && e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(false),
+            Err(e) => return Err(anyhow!("GetEvent failed: {e:?}")),
+        };
+        let status = unsafe { event.GetStatus()? };
+        if status.is_err() {
+            return Err(anyhow!("MFT event reported failure: {status:?}"));
+        }
+        let event_type = unsafe { event.GetType()? };
+        drop(event);
+        if event_type == METransformNeedInput.0 as u32 {
+            self.input_credits = self.input_credits.saturating_add(1);
+        } else if event_type == METransformHaveOutput.0 as u32 {
+            match unsafe { self.process_output_once()? } {
+                OutputPoll::Data(Some(sample)) => samples.push(sample),
+                OutputPoll::Data(None) | OutputPoll::NeedMoreInput | OutputPoll::AwaitEvent => {}
+            }
+        } else if event_type == METransformDrainComplete.0 as u32 {
+            self.drain_complete = true;
+        }
+        Ok(true)
+    }
+
+    fn pump_async_available(&mut self, samples: &mut Vec<EncodedSample>) -> Result<()> {
+        while self.pump_async_event(false, samples)? {}
+        Ok(())
     }
 
     /// Encode one BGRA frame. Returns the finished access units (usually one), or an empty
@@ -353,7 +529,7 @@ impl VideoEncoder {
             return Ok(Vec::new());
         }
         bgra_to_nv12(bgra, stride, self.width, self.height, &mut self.nv12);
-        unsafe {
+        let sample = unsafe {
             let buffer = MFCreateMemoryBuffer(self.nv12.len() as u32)?;
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut max_len = 0u32;
@@ -365,26 +541,91 @@ impl VideoEncoder {
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(self.next_pts)?;
             sample.SetSampleDuration(self.frame_dur)?;
+            sample
+        };
+        if self.is_async {
+            let mut samples = Vec::new();
+            let mut idle_events = 0u32;
+            while self.input_credits == 0 {
+                self.pump_async_event(true, &mut samples)?;
+                idle_events += 1;
+                if idle_events > 10_000 {
+                    return Err(anyhow!(
+                        "Hardware encoder stopped requesting input (event wait timed out)"
+                    ));
+                }
+            }
+            let mut attempts = 0u32;
             loop {
-                match self.transform.ProcessInput(0, &sample, 0) {
+                self.input_credits = self.input_credits.saturating_sub(1);
+                match unsafe { self.transform.ProcessInput(0, &sample, 0) } {
                     Ok(()) => break,
                     Err(e)
                         if e.code()
                             == windows::Win32::Media::MediaFoundation::MF_E_NOTACCEPTING =>
                     {
-                        // The encoder is full: collect pending output and retry.
-                        let _ = self.drain()?;
+                        // No credit after all; wait for the next input/output event.
+                        while self.input_credits == 0 {
+                            self.pump_async_event(true, &mut samples)?;
+                        }
+                        attempts += 1;
+                        if attempts > 1_000 {
+                            return Err(anyhow!(
+                                "Hardware encoder repeatedly rejected input (MF_E_NOTACCEPTING)"
+                            ));
+                        }
                     }
-                    Err(e) => return Err(e.into()),
+                    Err(e) => return Err(anyhow!("ProcessInput failed: {e:?}")),
                 }
             }
             self.next_pts += self.frame_dur;
+            self.pump_async_available(&mut samples)?;
+            return Ok(samples);
         }
-        self.drain()
+        let mut samples = Vec::new();
+        let mut attempts = 0u32;
+        loop {
+            match unsafe { self.transform.ProcessInput(0, &sample, 0) } {
+                Ok(()) => break,
+                Err(e) if e.code() == windows::Win32::Media::MediaFoundation::MF_E_NOTACCEPTING => {
+                    // The encoder is full: collect pending output and retry.
+                    samples.extend(self.drain()?);
+                    attempts += 1;
+                    if attempts > 1_000 {
+                        return Err(anyhow!(
+                            "Encoder repeatedly rejected input (MF_E_NOTACCEPTING)"
+                        ));
+                    }
+                }
+                Err(e) => return Err(anyhow!("ProcessInput failed: {e:?}")),
+            }
+        }
+        self.next_pts += self.frame_dur;
+        samples.extend(self.drain()?);
+        Ok(samples)
     }
 
     /// End the stream and return the remaining access units.
     pub fn finish(&mut self) -> Result<Vec<EncodedSample>> {
+        if self.is_async {
+            unsafe {
+                self.transform
+                    .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
+            }
+            let mut samples = Vec::new();
+            let mut events = 0u32;
+            while !self.drain_complete {
+                self.pump_async_event(true, &mut samples)?;
+                events += 1;
+                if events > 1_000_000 {
+                    return Err(anyhow!("Hardware encoder drain did not complete"));
+                }
+            }
+            self.pump_async_available(&mut samples)?;
+            self.drain_complete = false;
+            self.input_credits = 0;
+            return Ok(samples);
+        }
         unsafe {
             let _ = self
                 .transform
@@ -398,6 +639,13 @@ impl VideoEncoder {
         }
         Ok(samples)
     }
+}
+
+enum OutputPoll {
+    Data(Option<EncodedSample>),
+    NeedMoreInput,
+    /// Stream change negotiated; an asynchronous MFT will signal the next output with a new event.
+    AwaitEvent,
 }
 
 unsafe fn read_video_sample(sample: &IMFSample) -> Result<Option<EncodedSample>> {
@@ -436,61 +684,74 @@ impl AudioEncoder {
     pub fn new(bitrate: u32) -> Result<Self> {
         crate::encoder::init_media()?;
         unsafe {
-            let (activate, _) = activate_mft(
+            try_mfts(
                 MFT_CATEGORY_AUDIO_ENCODER,
                 MFMediaType_Audio,
                 MFAudioFormat_PCM,
                 MFMediaType_Audio,
                 MFAudioFormat_AAC,
                 false,
-            )?;
-            let _ = activate.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1);
-            let transform: IMFTransform = activate.ActivateObject()?;
-            let out = MFCreateMediaType()?;
-            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-            out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-            out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-            out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::audio::SAMPLE_RATE)?;
-            out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-            let bps = bitrate.max(96_000) / 8;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, bps * 8)?;
-            out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bps)?;
-            let _ = out.SetUINT32(
-                &windows::Win32::Media::MediaFoundation::MF_MT_AAC_PAYLOAD_TYPE,
-                0,
-            );
-            let _ = out.SetUINT32(
-                &windows::Win32::Media::MediaFoundation::MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION,
-                0x29,
-            );
-            transform.SetOutputType(0, &out, 0)?;
-            let inp = MFCreateMediaType()?;
-            inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-            inp.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
-            inp.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-            inp.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::audio::SAMPLE_RATE)?;
-            inp.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-            inp.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-            inp.SetUINT32(
-                &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-                crate::audio::SAMPLE_RATE * 4,
-            )?;
-            transform.SetInputType(0, &inp, 0)?;
-            let output_type = transform.GetOutputCurrentType(0)?;
-            let info = transform.GetOutputStreamInfo(0)?;
-            let provides_samples = info.dwFlags
-                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
-                    as u32
-                != 0;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            Ok(Self {
-                transform,
-                provides_samples,
-                output_size: info.cbSize.max(16 * 1024),
-                output_type,
-                next_pts: 0,
-            })
+                |activate, _hardware| {
+                    let friendly_name = mft_friendly_name(activate);
+                    let transform: IMFTransform = activate
+                        .ActivateObject()
+                        .map_err(|e| anyhow!("activate transform '{friendly_name}': {e}"))?;
+                    if let Ok(attrs) = transform.GetAttributes() {
+                        let _ = attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1);
+                    }
+                    let out = MFCreateMediaType()?;
+                    out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                    out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+                    out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                    out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::audio::SAMPLE_RATE)?;
+                    out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                    let bps = bitrate.max(96_000) / 8;
+                    out.SetUINT32(&MF_MT_AVG_BITRATE, bps * 8)?;
+                    out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bps)?;
+                    let _ = out.SetUINT32(
+                        &windows::Win32::Media::MediaFoundation::MF_MT_AAC_PAYLOAD_TYPE,
+                        0,
+                    );
+                    let _ = out.SetUINT32(
+                        &windows::Win32::Media::MediaFoundation::MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION,
+                        0x29,
+                    );
+                    transform
+                        .SetOutputType(0, &out, 0)
+                        .map_err(|e| anyhow!("set AAC output type on '{friendly_name}': {e}"))?;
+                    let inp = MFCreateMediaType()?;
+                    inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                    inp.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+                    inp.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                    inp.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::audio::SAMPLE_RATE)?;
+                    inp.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                    inp.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+                    inp.SetUINT32(
+                        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                        crate::audio::SAMPLE_RATE * 4,
+                    )?;
+                    transform
+                        .SetInputType(0, &inp, 0)
+                        .map_err(|e| anyhow!("set PCM input type on '{friendly_name}': {e}"))?;
+                    let output_type = transform.GetOutputCurrentType(0)?;
+                    let info = transform.GetOutputStreamInfo(0)?;
+                    let provides_samples = info.dwFlags
+                        & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0
+                            | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
+                            as u32
+                        != 0;
+                    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+                    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+                    crate::log::info(format!("AAC encoder selected: '{friendly_name}'"));
+                    Ok(Self {
+                        transform,
+                        provides_samples,
+                        output_size: info.cbSize.max(16 * 1024),
+                        output_type,
+                        next_pts: 0,
+                    })
+                },
+            )
         }
     }
 
@@ -805,8 +1066,31 @@ mod tests {
     }
 
     #[test]
+    fn hardware_first_enumeration_requests_hardware_then_excludes_it_from_fallback() {
+        let attempts = enumeration_attempts(true);
+        assert!(attempts[0].0.contains(MFT_ENUM_FLAG_HARDWARE));
+        assert!(attempts[0].0.contains(MFT_ENUM_FLAG_SORTANDFILTER));
+        assert!(!attempts[0].0.contains(MFT_ENUM_FLAG_SYNCMFT));
+        assert!(attempts[0].1, "hardware attempt must report hardware=true");
+        assert!(!attempts[1].0.contains(MFT_ENUM_FLAG_HARDWARE));
+        assert!(
+            !attempts[1].1,
+            "software fallback must report hardware=false"
+        );
+    }
+
+    #[test]
+    fn non_hardware_enumeration_never_reports_hardware() {
+        for (flags, hardware) in enumeration_attempts(false) {
+            assert!(!flags.contains(MFT_ENUM_FLAG_HARDWARE));
+            assert!(!hardware);
+        }
+    }
+
+    #[test]
     fn h264_encoder_produces_keyframe_and_sequence_header() {
         let mut enc = VideoEncoder::new(320, 240, 30, 4_000_000, true).expect("h264 encoder");
+        assert!(!enc.name().is_empty());
         let frame = solid_bgra(320, 240, [30, 120, 200]);
         let mut samples = Vec::new();
         for i in 0..12 {
