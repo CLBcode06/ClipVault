@@ -274,6 +274,8 @@ pub struct DuplicationCapture {
     staging: Option<(u32, u32, ID3D11Texture2D)>,
     pub width: u32,
     pub height: u32,
+    /// Desktop-space origin of this DXGI output (may be negative on left/upper monitors).
+    pub desktop_origin: (i32, i32),
 }
 
 impl DuplicationCapture {
@@ -299,7 +301,7 @@ impl DuplicationCapture {
             let width = (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left).max(2) as u32;
             let height = (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top).max(2) as u32;
             let _ = &output;
-            Ok(Self { device, duplication, staging: None, width, height })
+            Ok(Self { device, duplication, staging: None, width, height, desktop_origin: (desc.DesktopCoordinates.left, desc.DesktopCoordinates.top) })
         }
     }
 
@@ -370,8 +372,10 @@ pub fn gdi_capture(screen_w: i32, screen_h: i32, origin_x: i32, origin_y: i32) -
     unsafe {
         let sw = if screen_w > 0 { screen_w } else { GetSystemMetrics(SM_CXSCREEN).max(640) };
         let sh = if screen_h > 0 { screen_h } else { GetSystemMetrics(SM_CYSCREEN).max(360) };
-        let src_x = origin_x.max(0);
-        let src_y = origin_y.max(0);
+        // GetDC(NULL) uses virtual-desktop screen coordinates; negative origins are valid
+        // for monitors positioned left of or above the primary display.
+        let src_x = origin_x;
+        let src_y = origin_y;
         let src_dc = GetDC(None);
         let mem_dc = CreateCompatibleDC(Some(src_dc));
         let bmp = CreateCompatibleBitmap(src_dc, sw, sh);
@@ -459,7 +463,7 @@ impl ReplayCapture {
         Self {
             hwnd: hwnd.cloned(), rect, w, h,
             wgc: if prefer_wgc { hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok()) } else { None },
-            dup: DuplicationCapture::new(rect.left, rect.top, gpu).ok(),
+            dup: { let d = DuplicationCapture::new(rect.left, rect.top, gpu).ok(); d },
             dup_origin: (rect.left, rect.top),
             use_gdi: false,
         }
@@ -468,12 +472,14 @@ impl ReplayCapture {
     pub fn new_rect(hwnd: Option<HWND>, rect: RECT, gpu: &str, cursor: bool, prefer_wgc: bool) -> Self {
         let w = (rect.right - rect.left).max(2) as u32;
         let h = (rect.bottom - rect.top).max(2) as u32;
+        let dup = DuplicationCapture::new(rect.left, rect.top, gpu).ok();
+        let dup_origin = dup.as_ref().map(|d| d.desktop_origin).unwrap_or((rect.left, rect.top));
         Self {
             hwnd,
             rect, w, h,
             wgc: if prefer_wgc { hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok()) } else { None },
-            dup: DuplicationCapture::new(rect.left, rect.top, gpu).ok(),
-            dup_origin: (rect.left, rect.top),
+            dup,
+            dup_origin,
             use_gdi: false,
         }
     }
