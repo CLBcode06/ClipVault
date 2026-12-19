@@ -506,6 +506,8 @@ impl Engine {
             crate::log::warn("Continuous H.264 encoder unavailable; using JPEG replay buffer");
         }
 
+        // Falling back to JPEG: make sure a stale encoded ring cannot be used by F8.
+        *crate::sync::lock(&self.replay_encoded_buffer) = None;
         let buffer = Arc::new(Mutex::new(ReplayBuffer::with_memory(
             s.max_clip_seconds as f64,
             nominal_fps,
