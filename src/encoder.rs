@@ -128,6 +128,44 @@ fn configure_output(
     }
 }
 
+/// Convert one BGRA frame into an NV12 plane (`dst` must be width*height*3/2 bytes).
+/// Shared by the recording sink writer and the continuous replay encoder so the colour
+/// conversion (and therefore the recorded picture) is identical on both paths.
+#[allow(dead_code)]
+pub(crate) fn bgra_to_nv12(bgra: &[u8], stride: usize, width: u32, height: u32, dst: &mut [u8]) {
+    let w = width as usize;
+    let h = height as usize;
+    let y_size = w * h;
+    for y in 0..h {
+        let src_row = &bgra[y * stride..y * stride + w * 4];
+        let dst_offset = y * w;
+        for x in 0..w {
+            let p = &src_row[x * 4..x * 4 + 4];
+            let b = p[0] as i32;
+            let g = p[1] as i32;
+            let r = p[2] as i32;
+            let yy = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+            dst[dst_offset + x] = yy.clamp(16, 235) as u8;
+        }
+    }
+    let uv_row = (w / 2) * 2;
+    for yy in 0..(h / 2) {
+        let src_y = yy * 2;
+        let src_row = &bgra[src_y * stride..src_y * stride + w * 4];
+        let base = y_size + yy * uv_row;
+        for x in 0..(w / 2) {
+            let p = &src_row[x * 2 * 4..x * 2 * 4 + 4];
+            let b = p[0] as i32;
+            let g = p[1] as i32;
+            let r = p[2] as i32;
+            let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+            let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+            dst[base + x * 2] = u.clamp(16, 240) as u8;
+            dst[base + x * 2 + 1] = v.clamp(16, 240) as u8;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 // Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn write_nv12_sample(
@@ -147,37 +185,8 @@ fn write_nv12_sample(
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut max_len = 0u32;
         buffer.Lock(&mut ptr, Some(&mut max_len), None)?;
-        // Y plane: full resolution.
-        for y in 0..height as usize {
-            let src_row = &bgra[y * stride..y * stride + width as usize * 4];
-            let dst_offset = y * width as usize;
-            for x in 0..width as usize {
-                let p = &src_row[x * 4..x * 4 + 4];
-                let b = p[0] as i32;
-                let g = p[1] as i32;
-                let r = p[2] as i32;
-                let yy = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                *ptr.add(dst_offset + x) = yy.clamp(16, 235) as u8;
-            }
-        }
-        // NV12 UV plane: interleaved U/V at half resolution.
-        let uv_base = y_size as usize;
-        let uv_row = (width / 2) as usize * 2;
-        for yy in 0..(height as usize / 2) {
-            let src_y = yy * 2;
-            let src_row = &bgra[src_y * stride..src_y * stride + width as usize * 4];
-            let dst = ptr.add(uv_base + yy * uv_row);
-            for x in 0..(width as usize / 2) {
-                let p = &src_row[x * 2 * 4..x * 2 * 4 + 4];
-                let b = p[0] as i32;
-                let g = p[1] as i32;
-                let r = p[2] as i32;
-                let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                *dst.add(x * 2) = u.clamp(16, 240) as u8;
-                *dst.add(x * 2 + 1) = v.clamp(16, 240) as u8;
-            }
-        }
+        let dst = std::slice::from_raw_parts_mut(ptr, (y_size + uv_size) as usize);
+        bgra_to_nv12(bgra, stride, width, height, dst);
         buffer.Unlock()?;
         buffer.SetCurrentLength(y_size + uv_size)?;
         let sample: IMFSample = MFCreateSample()?;
