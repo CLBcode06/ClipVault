@@ -490,6 +490,7 @@ mod tests {
         assert_eq!(b.video_count(), 0);
         assert_eq!(b.audio_count(), 0);
     }
+
     #[test]
     fn drain_duration_includes_the_last_frame_interval_at_configured_fps() {
         for (fps, step, expected_seconds) in [(30, 333_333i64, 0.1f64), (15, 666_666i64, 0.2f64)] {
@@ -499,8 +500,15 @@ mod tests {
             b.push_video(sample(step * 2, false, 10));
             let current = b.current_seconds();
             let drain = b.drain();
-            assert!((current - expected_seconds).abs() < 0.000_001, "{fps} fps current duration was {current}");
-            assert!((drain.seconds - expected_seconds).abs() < 0.000_001, "{fps} fps drained duration was {}", drain.seconds);
+            assert!(
+                (current - expected_seconds).abs() < 0.000_001,
+                "{fps} fps current duration was {current}"
+            );
+            assert!(
+                (drain.seconds - expected_seconds).abs() < 0.000_001,
+                "{fps} fps drained duration was {}",
+                drain.seconds
+            );
             assert_eq!(drain.fps, fps);
         }
     }
