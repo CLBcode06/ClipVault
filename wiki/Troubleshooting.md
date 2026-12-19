@@ -14,9 +14,11 @@ while a live recording (F9) is running.
 
 ## A clip is shorter than expected
 
-The replay buffer runs at 15 fps and holds at most **Clip length** seconds (default 30 s) or up
-to the 96 MiB replay payload budget (frames + audio, shared with in-flight F8 saves; it is not a
-total process RAM limit). If you change the target window (alt-tab), the buffer
+The replay buffer holds at most **Clip length** seconds (default 30 s) at the configured F8
+frame rate (15 fps by default), or up to the 96 MiB replay payload budget (frames + audio,
+shared with in-flight F8 saves; it is not a total process RAM limit). A high F8 frame rate or
+resolution can make the budget the limiting factor; Settings shows an amber warning when the
+budget cannot hold the configured clip length. If you change the target window (alt-tab), the buffer
 starts over from empty so clips never mix different targets. Live recordings are limited by
 **Clip length** as well.
 
@@ -86,7 +88,8 @@ cleanup.
 
 ## Known limitations
 
-- The replay buffer is fixed at 15 fps (live recording uses the configured FPS).
+- An Unlimited replay frame rate is bounded by the capture pipeline and the 96 MiB budget, so
+  the buffer may hold far less than the clip length at very high frame rates.
 - Buffered replay frames are JPEG-compressed in memory (lossless PNG is used for screenshots).
 - GPU adapter selection is saved and attempted, but not validated on multi-GPU machines.
 - Tested on Windows 11 x64 only; exclusive fullscreen / anti-cheat protected games were not

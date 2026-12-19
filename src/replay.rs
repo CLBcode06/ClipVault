@@ -10,8 +10,14 @@
 //! account can never exceed the budget, even while a save job holds drained data (it stays
 //! charged until the save job drops its `ReplayDrain`). A new frame+audio pair that does not
 //! fit triggers eviction of the oldest pairs (1 frame + 1 audio chunk together) and is dropped
-//! if it still does not fit; the replay cadence (15 fps), JPEG quality and configured duration
-//! are unchanged.
+//! if it still does not fit.
+//!
+//! Time window (v0.2.0): the buffer targets the configured clip length at the configured F8
+//! frame rate (`capacity = clip_seconds * fps` frames). That is the *preferred* window: it is
+//! met whenever the payload budget allows (the configured duration is not shortened by the
+//! cap). When the JPEG payload of that many frames would exceed the 96 MiB budget, the oldest
+//! pairs are evicted so the buffer never exceeds the budget, and Settings shows an amber
+//! warning with the duration that actually fits. JPEG quality is unchanged.
 use crate::capture::Frame;
 use crate::replay_memory::{audio_bytes, frame_bytes, take_replay_queues, ReplayMemory};
 use std::collections::VecDeque;
@@ -21,11 +27,16 @@ use std::time::{Duration, Instant};
 /// Default memory budget for the buffered (compressed) frames and audio.
 pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = crate::replay_memory::DEFAULT_MEMORY_BUDGET_BYTES;
 
-/// One buffered frame: JPEG bytes (compressed) plus its dimensions.
+/// One buffered frame: JPEG bytes (compressed) plus its dimensions and timeline position.
 pub struct BufferedFrame {
     pub jpeg: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// Presentation time in microseconds, relative to the oldest frame of the buffer (or to
+    /// the buffer's first captured frame). For a fixed frame rate this is `index * 1e6/fps`;
+    /// for Unlimited it is the measured capture-clock time, so the saved clip keeps real
+    /// time and audio stays in sync.
+    pub pts_us: u64,
 }
 
 /// Owned set of paired pre-roll frames (compressed) and audio chunks drained from the buffer.
@@ -35,6 +46,9 @@ pub struct ReplayDrain {
     pub audio: VecDeque<Vec<i16>>,
     pub seconds: f64,
     pub fps: u32,
+    /// True when the frames carry measured (variable) timestamps from an Unlimited capture;
+    /// the encoder then uses each frame's `pts_us` instead of fixed `1/fps` spacing.
+    pub variable: bool,
     // Read by unit tests only (drain diagnostics).
     #[cfg_attr(not(test), allow(dead_code))]
     pub bytes: usize,
@@ -75,6 +89,11 @@ pub struct ReplayBuffer {
     audio: VecDeque<Vec<i16>>,
     frame_duration: Duration,
     last_push: Option<Instant>,
+    /// True once a frame was pushed with a measured timestamp (Unlimited capture). The window
+    /// is then clipped by time rather than by frame count.
+    variable: bool,
+    /// PTS of the newest frame (monotonic capture-clock microseconds).
+    last_pts_us: u64,
     /// Bytes currently charged to `memory` by this buffer (frames + audio).
     buffered_bytes: usize,
     /// Bytes of frame payload held (subset of `buffered_bytes`, diagnostics/compat).
@@ -116,6 +135,8 @@ impl ReplayBuffer {
             audio: VecDeque::new(),
             frame_duration: Duration::from_secs_f64(1.0 / fps.max(1) as f64),
             last_push: None,
+            variable: false,
+            last_pts_us: 0,
             buffered_bytes: 0,
             frame_bytes: 0,
             audio_bytes: 0,
@@ -164,7 +185,17 @@ impl ReplayBuffer {
     /// the shared account can never exceed the budget. If it does not fit, oldest pairs are
     /// evicted (never dropping the newest frame being pushed) until it fits; if it still does
     /// not fit (e.g. a save job holds most of the budget), the new pair is dropped instead.
+    // Used by unit tests and the encoder test; the replay worker uses `push_with_timing`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn push(&mut self, frame: &Frame, audio_chunk: Vec<i16>) {
+        self.push_with_timing(frame, audio_chunk, None);
+    }
+
+    /// Push a frame with an optional measured PTS (capture-clock microseconds since the first
+    /// buffered frame). `None` uses the fixed `1/fps` slot spacing. A `Some` value marks the
+    /// buffer as variable-rate (Unlimited capture): its window is then clipped by
+    /// `max_seconds` of real time instead of by frame count.
+    pub fn push_with_timing(&mut self, frame: &Frame, audio_chunk: Vec<i16>, pts_us: Option<u64>) {
         let w = frame.width & !1;
         let h = frame.height & !1;
         let jpeg = match crate::jpeg::encode_jpeg(w, h, &frame.bgra, frame.stride) {
@@ -186,25 +217,60 @@ impl ReplayBuffer {
             self.dropped_for_budget += 1;
             self.memory.note_evicted(freed);
         }
+        let pts_us = match pts_us {
+            Some(t) => {
+                self.variable = true;
+                self.last_pts_us = t;
+                t
+            }
+            None => {
+                if self.frames.is_empty() {
+                    self.last_pts_us = 0;
+                }
+                let step = 1_000_000 / self.fps.max(1) as u64;
+                self.last_pts_us += step;
+                self.last_pts_us
+            }
+        };
         self.frames.push_back(BufferedFrame {
             jpeg,
             width: w,
             height: h,
+            pts_us,
         });
         self.audio.push_back(audio_chunk);
         self.frame_bytes += fb;
         self.audio_bytes += ab;
         self.buffered_bytes += fb + ab;
-        let cap = self.capacity();
-        while self.frames.len() > cap {
-            self.pop_front();
+        if self.variable {
+            // Window by time: drop pairs older than max_seconds behind the newest frame.
+            let max_us = (self.max_seconds * 1_000_000.0) as u64;
+            while let Some(oldest) = self.frames.front() {
+                if self.last_pts_us.saturating_sub(oldest.pts_us) <= max_us {
+                    break;
+                }
+                self.pop_front();
+            }
+        } else {
+            let cap = self.capacity();
+            while self.frames.len() > cap {
+                self.pop_front();
+            }
         }
         let _ = (self.width, self.height);
         self.last_push = Some(Instant::now());
     }
 
     pub fn current_seconds(&self) -> f64 {
-        self.frames.len() as f64 / self.fps as f64
+        if self.variable {
+            // Real elapsed time between the oldest buffered frame and the newest one.
+            match (self.frames.front(), self.frames.back()) {
+                (Some(f), Some(b)) => (b.pts_us.saturating_sub(f.pts_us)) as f64 / 1_000_000.0,
+                _ => 0.0,
+            }
+        } else {
+            self.frames.len() as f64 / self.fps as f64
+        }
     }
     pub fn frame_count(&self) -> usize {
         self.frames.len()
@@ -234,7 +300,20 @@ impl ReplayBuffer {
         // VecDeque capacities resident in the live buffer while the save thread encoded.
         // `take` transfers ownership of those allocations to the drain with no element copies.
         let (frames, audio) = take_replay_queues(&mut self.frames, &mut self.audio);
-        let dur = frames.len() as f64 / self.fps.max(1) as f64;
+        // Normalize PTS so the saved clip starts at zero.
+        let base = frames.front().map(|f| f.pts_us).unwrap_or(0);
+        let mut frames = frames;
+        for f in frames.iter_mut() {
+            f.pts_us = f.pts_us.saturating_sub(base);
+        }
+        let dur = if self.variable {
+            frames
+                .back()
+                .map(|f| f.pts_us as f64 / 1_000_000.0)
+                .unwrap_or(0.0)
+        } else {
+            frames.len() as f64 / self.fps.max(1) as f64
+        };
         let bytes = self.frame_bytes;
         let audio_bytes = self.audio_bytes;
         let charged = self.buffered_bytes;
@@ -247,6 +326,7 @@ impl ReplayBuffer {
             audio,
             seconds: dur,
             fps: self.fps,
+            variable: self.variable,
             bytes,
             audio_bytes,
             memory: Some(self.memory.clone()),
@@ -308,6 +388,7 @@ mod tests {
             jpeg: vec![1, 2, 3, 4],
             width: 1920,
             height: 1080,
+            pts_us: 0,
         });
         buffer.audio.push_back(vec![10, 20, 30, 40]);
         buffer.frame_bytes = 4;
@@ -346,6 +427,7 @@ mod tests {
                 jpeg: vec![value],
                 width: 640,
                 height: 480,
+                pts_us: value as u64 * 66_666,
             });
             buffer.audio.push_back(vec![value as i16, -(value as i16)]);
         }
@@ -584,6 +666,73 @@ mod tests {
             bgra,
             stride: (w * 4) as usize,
         }
+    }
+
+    #[test]
+    fn window_is_clip_seconds_at_any_frame_rate() {
+        // capacity = clip_seconds * fps, so 3 s at 30 fps keeps 90 frames (not 45 as a fixed
+        // 15 fps window would) - the clip length is honoured whatever the chosen F8 rate.
+        let mem = ReplayMemory::new(64 * 1024 * 1024);
+        let mut buffer = buf_with(3.0, 30, mem);
+        let frame = raw_frame(64, 64);
+        for _ in 0..100 {
+            buffer.push(&frame, vec![0i16; 100]);
+        }
+        assert_eq!(buffer.frame_count(), 90);
+        assert!((buffer.current_seconds() - 3.0).abs() < 0.001);
+        assert_eq!(buffer.fps(), 30);
+    }
+
+    #[test]
+    fn variable_timing_uses_measured_pts_and_clips_by_time() {
+        // Unlimited capture: measured PTS with irregular gaps. The window is max_seconds of
+        // real time, the drain keeps the measured spacing (normalized to zero) and reports the
+        // real duration instead of count/fps.
+        let mem = ReplayMemory::new(64 * 1024 * 1024);
+        let mut buffer = buf_with(1.0, 60, mem);
+        let frame = raw_frame(64, 64);
+        // Irregular gaps: 0, 100ms, 350ms, 900ms, 1.4s (the first two of 1.0s window evicted).
+        for (pts_us, chunk) in [
+            (0u64, 100i16),
+            (100_000, 200),
+            (350_000, 300),
+            (900_000, 400),
+            (1_400_000, 500),
+        ] {
+            buffer.push_with_timing(&frame, vec![chunk; 320], Some(pts_us));
+        }
+        assert_eq!(
+            buffer.frame_count(),
+            2,
+            "frames more than 1s older than the newest are evicted"
+        );
+        let seconds = buffer.current_seconds();
+        assert!(
+            (seconds - 0.5).abs() < 0.01,
+            "0.9s..1.4s = 0.5s, got {seconds}"
+        );
+        let drained = buffer.drain();
+        assert!(drained.variable);
+        assert_eq!(drained.frames.len(), drained.audio.len());
+        let pts: Vec<u64> = drained.frames.iter().map(|f| f.pts_us).collect();
+        assert_eq!(pts, vec![0, 500_000], "normalized, spacing preserved");
+        assert!((drained.seconds - 0.5).abs() < 0.01);
+        assert_eq!(drained.audio.front().unwrap()[0], 400, "audio stays paired");
+    }
+
+    #[test]
+    fn fixed_rate_pts_are_evenly_spaced_and_drain_normalizes() {
+        let mem = ReplayMemory::new(64 * 1024 * 1024);
+        let mut buffer = buf_with(10.0, 30, mem);
+        let frame = raw_frame(64, 64);
+        for _ in 0..3 {
+            buffer.push(&frame, vec![0i16; 100]);
+        }
+        let drained = buffer.drain();
+        assert!(!drained.variable);
+        let pts: Vec<u64> = drained.frames.iter().map(|f| f.pts_us).collect();
+        assert_eq!(pts, vec![0, 33_333, 66_666]);
+        assert_eq!(drained.seconds, 3.0 / 30.0);
     }
 
     #[test]

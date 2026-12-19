@@ -50,10 +50,13 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
 - Real MP4 recording through Windows Graphics Capture, Desktop Duplication, or GDI fallback,
   encoded with the Windows Media Foundation sink writer. Recording finalization runs in the
   background so the dashboard stays responsive.
-- Settings: max storage and automatic cleanup, clip length, FPS, bitrate, quality preset
-  (Low 0.5x / Medium 0.75x / High 1x / Ultra 1.5x encoder bitrate), encoder preference, GPU
-  adapter, capture mode/cursor, microphone/system-audio toggles, microphone device preference,
-  and rebindable global shortcuts.
+- Settings: max storage and automatic cleanup, clip length, independent capture settings for
+  replay clips (F8) and live recording (F9) - frame rate (24/30/60/120/144, a custom 1-512
+  value or Unlimited), resolution (720p/1080p/1440p/4K, kept native by default), bitrate
+  (recommended or custom with an amber warning when it is far from the recommendation) -
+  quality preset (Low 0.5x / Medium 0.75x / High 1x / Ultra 1.5x encoder bitrate), encoder
+  preference, GPU adapter, capture mode/cursor, microphone/system-audio toggles, microphone
+  device preference, and rebindable global shortcuts.
 - Storage cleanup removes the oldest unstarred captures when the limit is enforced and starred
   items are protected. Settings can be exported to/imported from `settings-export.json` in the
   library folder.
@@ -71,10 +74,12 @@ These are two different numbers and the docs quote both, so they are kept apart 
   in flight (drained data stays charged until the save job drops it). It is enforced with an
   atomic reservation (`try_reserve`), so the accounted payload never exceeds 96 MiB. Audio PCM
   for 30 s at 15 fps is 450 x 3200 samples x 2 bytes = **2.88 MB** and is part of that budget.
-  The budget only evicts oldest frame+audio pairs when it would be exceeded; the configured
-  replay duration, 15 fps cadence, JPEG quality, resolution, bitrate and audio format are
-  unchanged. The old 192 MiB figure applied to a previous build (frames only); the current
-  build uses **96 MiB** including audio.
+  The buffer window is `clip length x F8 frame rate` frames, so the chosen clip length is
+  honoured at any frame rate; the budget only evicts oldest frame+audio pairs when the payload
+  would exceed 96 MiB (a high F8 frame rate and resolution can therefore hold less than the
+  full clip length, and the Settings page shows an amber warning when that is the case). The
+  old 192 MiB figure applied to a previous build (frames only); the current build uses
+  **96 MiB** including audio.
 - **Process RAM is higher and is not capped by the budget.** Working set / private bytes
   include the desktop window, GDI/D3D resources, capture buffers, one decoded BGRA frame and
   Media Foundation encoder buffers during a save, container/vector spare capacity of the
@@ -117,6 +122,23 @@ Replay saving also avoids temporary queue copies and reuses an audio PCM scratch
 (it reports the median and min..max over repeated runs plus environment details; it measures
 allocation churn and accounting, not process RSS).
 
+## What's new in 0.2.0
+
+Branch `feat/independent-capture-settings`. See [CHANGELOG.md](CHANGELOG.md) for the full list.
+
+- **Independent capture settings for replay and recording.** F8 (replay clip) and F9 (live
+  recording) each have their own frame rate and resolution instead of sharing one FPS value.
+- **Validated frame-rate model**: 24/30/60/120/144 presets, a custom value from 1 to 512, or
+  Unlimited (genuine variable-frame-rate capture; frames are written with measured timestamps).
+- **Resolution presets** 720p/1080p/1440p/4K that preserve the source aspect ratio (letterboxed
+  or pillarboxed when the shapes differ). By default the native size is kept; scaling only
+  happens when you choose a preset and Fit.
+- **Bitrate**: a recommended value derived from resolution, frame rate and quality, or your own
+  value with an amber warning when it is far outside the recommended range.
+- Clips still honour the chosen clip length regardless of quality - the replay buffer window is
+  frame-count based, and the 96 MiB payload budget is only a hard cap.
+- Settings schema version 2 with automatic migration of existing `settings.json` files.
+
 ## What's new in 0.1.6
 
 Branch `chore/quality-ci-docs` - cleanup only, no behaviour changes. See [CHANGELOG.md](CHANGELOG.md)
@@ -142,8 +164,9 @@ Older changes are in [CHANGELOG.md](CHANGELOG.md).
   may fall back to HEVC (or vice versa) rather than lose the recording.
 - GPU selection is saved and displayed, and the capture layer attempts to use the requested
   adapter, but it has not been validated on a dedicated GPU.
-- The replay buffer runs at 15 fps to keep CPU and memory low even though live recording can use
-  the configured FPS.
+- The replay buffer defaults to 15 fps to keep CPU and memory low; its frame rate is now
+  configurable independently of live recording (an Unlimited F8 rate is bounded by the capture
+  pipeline and the 96 MiB budget, so it can hold far less than the clip length).
 - This build was tested on one Windows 11 x64 machine. Actual game capture (exclusive fullscreen,
   protected content, anti-cheat) was not tested.
 - `start_with_windows` is shown in Settings but not implemented yet (the toggle is stored

@@ -400,18 +400,22 @@ impl Engine {
         };
         let w = (rect.right - rect.left).max(2) as u32;
         let h = (rect.bottom - rect.top).max(2) as u32;
-        // Idle pre-roll at 15 fps: plenty for a highlight clip and keeps JPEG encoding CPU low.
-        let fps = 15u32;
+        // F8 replay mode: its own frame rate (default 15 fps, migrated from the fixed replay
+        // rate) and resolution, independent of the F9 live-recording mode.
+        let mode = s.replay_mode();
+        let fps = mode.fps;
+        let nominal_fps = fps.nominal().unwrap_or(60);
         let mut audio_pipe =
             crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
         let _ = audio_pipe.start();
         let audio = Arc::new(Mutex::new(audio_pipe));
         // One shared replay memory account across the live buffer and any in-flight save jobs.
+        let (out_w, out_h) = crate::capture_mode::output_size(w, h, &mode);
         let buffer = Arc::new(Mutex::new(ReplayBuffer::with_memory(
             s.max_clip_seconds as f64,
-            fps,
-            w,
-            h,
+            nominal_fps,
+            out_w,
+            out_h,
             self.replay_memory.clone(),
         )));
         *crate::sync::lock(&self.replay_buffer) = Some(buffer.clone());
@@ -419,13 +423,13 @@ impl Engine {
         *crate::sync::lock(&self.replay_target) = Some(target.clone());
         self.replay_started_ms
             .store(now_millis().max(0) as u64, Ordering::Relaxed);
-        self.replay_fps.store(fps as u64, Ordering::Relaxed);
+        self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
         let engine = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("clipvault-replay".into())
             .stack_size(32 * 1024 * 1024)
             .spawn(move || {
-                engine.replay_loop(buffer, audio, target, rect, fps);
+                engine.replay_loop(buffer, audio, target, rect, fps, mode);
             });
         if let Err(e) = spawned {
             crate::log::error(format!("Replay buffer could not start: {e}"));
@@ -439,12 +443,14 @@ impl Engine {
         audio: Arc<Mutex<crate::audio::AudioPipe>>,
         initial_target: CaptureTarget,
         _rect: RECT,
-        fps: u32,
+        fps: crate::capture_mode::FpsSetting,
+        mode: crate::capture_mode::ModeConfig,
     ) {
         let s = self.active_settings();
         let mut current_target = initial_target;
-        let mut capture = Self::open_replay_capture(&current_target, &s);
-        let chunk_frames = (crate::audio::SAMPLE_RATE / fps.max(1)).max(1) as usize;
+        let mut capture = Self::open_replay_capture(&current_target, &s, &mode);
+        let nominal_fps = fps.nominal().unwrap_or(60).max(1);
+        let chunk_frames = (crate::audio::SAMPLE_RATE / nominal_fps).max(1) as usize;
         let mut since_target_check = 0u32;
         // Reused per-frame scratch: the f32 samples from the audio pipe and their i16 conversion.
         let mut pcm_f32: Vec<f32> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
@@ -452,6 +458,14 @@ impl Engine {
         // Keep the last raw frame for static-screen repeats and error recovery; raw BGRA is only
         // retained for one frame, not the whole buffer.
         let mut last_frame: Option<capture::Frame> = None;
+        let unlimited = matches!(fps, crate::capture_mode::FpsSetting::Unlimited);
+        // Temporal target checks run roughly once a second at any frame rate (Unlimited would
+        // otherwise check many times per frame).
+        let target_check_frames = nominal_fps.max(1);
+        // Unlimited timestamps: capture-clock microseconds since the first buffered frame, and
+        // audio sized to the real gap between frames so audio stays paired with the video.
+        let clock_start = std::time::Instant::now();
+        let mut last_pts_us = 0u64;
         loop {
             // The engine owns this buffer only while this Arc is the current one.
             let still_current = crate::sync::lock(&self.replay_buffer)
@@ -472,13 +486,15 @@ impl Engine {
                 std::thread::sleep(Duration::from_millis(30));
                 continue;
             }
-            let due = crate::sync::lock(&buffer).is_due();
-            if !due {
-                std::thread::sleep(Duration::from_millis(4));
-                continue;
+            if !unlimited {
+                let due = crate::sync::lock(&buffer).is_due();
+                if !due {
+                    std::thread::sleep(Duration::from_millis(4));
+                    continue;
+                }
             }
             since_target_check += 1;
-            if since_target_check >= 15 {
+            if since_target_check >= target_check_frames {
                 // Follow the foreground window (alt-tab to a game, browser, etc.), but never switch
                 // to ClipVault's own window; if the new target differs, start a fresh buffer so the
                 // previous N seconds do not mix two different games.
@@ -490,18 +506,30 @@ impl Engine {
                     && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
                 {
                     current_target = fresh;
-                    capture = Self::open_replay_capture(&current_target, &s);
+                    capture = Self::open_replay_capture(&current_target, &s, &mode);
                     *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
                     last_frame = None;
                     let mut b = crate::sync::lock(&buffer);
                     b.clear();
                 }
             }
+            let now_us = clock_start.elapsed().as_micros() as u64;
+            // Audio for this frame: one nominal chunk at a fixed rate, or the real elapsed
+            // samples at Unlimited (bounded to one second so a stall cannot balloon a chunk).
+            let want_frames = if unlimited {
+                (((now_us.saturating_sub(last_pts_us)) as usize
+                    * crate::audio::SAMPLE_RATE as usize
+                    / 1_000_000)
+                    .max(1))
+                .min(crate::audio::SAMPLE_RATE as usize)
+            } else {
+                chunk_frames
+            };
             pcm_f32.clear();
             // A poisoned audio lock is recovered and logged instead of silently dropping the
             // audio track to silence.
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
-            pcm_f32.extend_from_slice(&a.next_chunk(chunk_frames));
+            pcm_f32.extend_from_slice(&a.next_chunk(want_frames));
             pcm16.clear();
             pcm16.extend(
                 pcm_f32
@@ -517,16 +545,25 @@ impl Engine {
                 Err(_) => last_frame.as_ref(),
             };
             if let Some(f) = frame {
+                let pts = if unlimited { Some(now_us) } else { None };
                 let mut b = crate::sync::lock(&buffer);
-                b.push(f, std::mem::take(&mut pcm16));
+                b.push_with_timing(f, std::mem::take(&mut pcm16), pts);
+                drop(b);
+                if unlimited {
+                    last_pts_us = now_us;
+                }
             } else {
                 // No frame yet: keep real-time cadence while the first capture succeeds.
-                std::thread::sleep(Duration::from_millis((1000 / fps.max(1)) as u64));
+                std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
             }
         }
     }
 
-    fn open_replay_capture(target: &CaptureTarget, s: &Settings) -> capture::ReplayCapture {
+    fn open_replay_capture(
+        target: &CaptureTarget,
+        s: &Settings,
+        mode: &crate::capture_mode::ModeConfig,
+    ) -> capture::ReplayCapture {
         let rect: RECT = if target.hwnd != 0 {
             game::target_rect(target)
         } else {
@@ -544,6 +581,17 @@ impl Engine {
             s.capture_cursor,
             s.direct_capture,
         );
+        let (w, h) = (
+            (rect.right - rect.left).max(2) as u32,
+            (rect.bottom - rect.top).max(2) as u32,
+        );
+        if let Some((out_w, out_h)) = crate::capture_mode::frame_output(w, h, mode) {
+            cap.set_output(Some(capture::FrameOutput {
+                width: out_w,
+                height: out_h,
+                mode: *mode,
+            }));
+        }
         let _ = cap.start();
         cap
     }
@@ -613,7 +661,7 @@ impl Engine {
             .stack_size(48 * 1024 * 1024)
             .spawn(move || {
                 let prefer_h264 = s.encoder != "H.265";
-                let bitrate = s.effective_bitrate_bps();
+                let bitrate = s.mode_bitrate_bps(&s.replay_mode());
                 let seconds = drain.seconds;
                 let result =
                     crate::encoder::encode_replay_to_mp4(&out_path, &drain, bitrate, prefer_h264);
@@ -677,9 +725,24 @@ impl Engine {
         let _ = std::fs::create_dir_all(&tmp_dir);
         let out_path = tmp_dir.join(crate::library::partial_recording_name(std::process::id()));
         let _ = std::fs::remove_file(&out_path);
-        let fps = s.fps.clamp(15, 120);
-        let bitrate = s.effective_bitrate_bps();
+        let mode = s.record_mode();
+        let fps = mode.fps;
+        let bitrate = s.mode_bitrate_bps(&mode);
         let prefer_h264 = s.encoder != "H.265";
+        let (src_w, src_h) = (
+            (rect.right - rect.left).max(2) as u32,
+            (rect.bottom - rect.top).max(2) as u32,
+        );
+        // Only scale when Fit + a resolution preset is chosen; the default (keep native size)
+        // leaves the capture frames untouched.
+        let output =
+            crate::capture_mode::frame_output(src_w, src_h, &mode).map(|(out_w, out_h)| {
+                capture::FrameOutput {
+                    width: out_w,
+                    height: out_h,
+                    mode,
+                }
+            });
         let mut audio_pipe =
             crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
         let _audio_started = audio_pipe.start();
@@ -692,6 +755,7 @@ impl Engine {
             duration: s.max_clip_seconds as f64,
             fps,
             bitrate_bps: bitrate,
+            output,
             gpu: s.gpu.clone(),
             cursor: s.capture_cursor,
             prefer_wgc: s.direct_capture,

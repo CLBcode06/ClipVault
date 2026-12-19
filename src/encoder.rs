@@ -259,7 +259,7 @@ fn configure_audio(writer: &IMFSinkWriter) -> Result<Option<u32>> {
 pub fn record_to_mp4<F>(
     out_path: &Path,
     duration: f64,
-    fps: u32,
+    fps: crate::capture_mode::FpsSetting,
     bitrate_bps: u32,
     prefer_h264: bool,
     stop: Arc<AtomicBool>,
@@ -272,13 +272,20 @@ pub fn record_to_mp4<F>(
 where
     F: FnMut() -> Result<Frame>,
 {
+    use crate::capture_mode::FpsSetting;
     init_media()?;
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let start = Instant::now();
     let deadline = Duration::from_secs_f64(duration.max(0.5));
-    let frame_time = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
+    // Unlimited: capture back to back with no fixed cadence; every sample is timestamped and
+    // sized from the capture clock (wall-clock elapsed time), so the container is genuinely
+    // variable-frame-rate and the duration stays equal to wall time. A nominal rate is only
+    // put in the track header for players that expect a frame-rate field.
+    let unlimited = matches!(fps, FpsSetting::Unlimited);
+    let nominal_fps = fps.nominal().unwrap_or(60).max(1);
+    let frame_time = Duration::from_secs_f64(1.0 / nominal_fps as f64);
     // Hold the first frame before creating the sink writer so output dimensions are known.
     let first = grab().context("grab first frame")?;
     // Media Foundation H.264/HEVC encoders need macroblock-friendly frame sizes (multiples of 16);
@@ -286,7 +293,7 @@ where
     // 16-aligned area that fits the captured frame; `write_nv12_sample` only reads `width`
     // columns from each stride-wide row, so no crop copy is needed.
     let (width, height) = enc_size(first.width, first.height, fallback_w, fallback_h);
-    let frames_per_audio_chunk = (crate::audio::SAMPLE_RATE / fps.max(1)).max(1);
+    let frames_per_audio_chunk = (crate::audio::SAMPLE_RATE / nominal_fps).max(1);
     let audio_index: i64 = 0;
 
     unsafe {
@@ -307,8 +314,14 @@ where
         let writer: IMFSinkWriter =
             MFCreateSinkWriterFromURL(windows::core::PCWSTR(wide.as_ptr()), None, &attrs)
                 .context("MFCreateSinkWriterFromURL")?;
-        let (stream, _is_h264) =
-            configure_output(&writer, width, height, fps, bitrate_bps, prefer_h264)?;
+        let (stream, _is_h264) = configure_output(
+            &writer,
+            width,
+            height,
+            nominal_fps,
+            bitrate_bps,
+            prefer_h264,
+        )?;
         // Poison-safe: a poisoned audio lock is recovered and reported to the log, never treated
         // as "no audio" (which silently produced a video-only clip).
         let audio_available = crate::sync::lock_named(&audio, "audio capture state").available();
@@ -319,19 +332,29 @@ where
         };
         writer.BeginWriting()?;
 
-        let frame_dur = 10_000_000i64 / fps.max(1) as i64;
+        let frame_dur = 10_000_000i64 / nominal_fps as i64;
         // Video and audio both start at timeline 0 so the clip duration equals the recording time.
         let lead: i64 = 0;
         let mut written_frames: i64 = 0;
         let mut audio_written: i64 = 0; // stereo samples (frames) written to the AAC track
         let mut next_due = Instant::now();
         let mut result: Result<()> = Ok(());
+        // Unlimited (VFR): each sample's duration is the gap to the next sample's timestamp.
+        let mut last_ts: Option<i64> = None;
 
         // Video samples are timestamped from the wall clock rather than a fixed frame counter:
         // the sink writer is throttled (bounded memory), so if encoding cannot keep up with the
         // target FPS, frames land further apart on the timeline instead of shortening the clip.
         let mut write_frame = |frame: &Frame, el_ns: i64| -> Result<()> {
             let ts = lead + el_ns / 100;
+            let dur = if unlimited {
+                last_ts.map(|prev| (ts - prev).max(1)).unwrap_or(frame_dur)
+            } else {
+                frame_dur
+            };
+            if unlimited {
+                last_ts = Some(ts);
+            }
             write_nv12_sample(
                 &writer,
                 stream,
@@ -340,7 +363,7 @@ where
                 &frame.bgra,
                 frame.stride,
                 ts,
-                frame_dur,
+                dur,
             )?;
             written_frames += 1;
             Ok(())
@@ -392,7 +415,7 @@ where
                 }
             }
             let now = Instant::now();
-            if now < next_due {
+            if !unlimited && now < next_due {
                 std::thread::sleep((next_due - now).min(Duration::from_millis(4)));
                 continue;
             }
@@ -414,9 +437,11 @@ where
                 }
                 Err(_) => { /* transient timeout: reuse the previous visual state */ }
             }
-            next_due += frame_time;
-            if Instant::now() > next_due + frame_time * 3 {
-                next_due = Instant::now();
+            if !unlimited {
+                next_due += frame_time;
+                if Instant::now() > next_due + frame_time * 3 {
+                    next_due = Instant::now();
+                }
             }
         }
         // Flush the audio track up to the final wall-clock position so it ends with the video.
@@ -498,13 +523,33 @@ pub fn encode_replay_to_mp4(
         };
         writer.BeginWriting()?;
         let frame_dur = 10_000_000i64 / fps as i64;
-        // Every buffered frame slot i owns timestamp i * frame_dur, and audio chunk i is
-        // paired with slot i. A slot whose JPEG fails to decode (or is smaller than the
-        // encoder surface) is filled by repeating the most recent good frame, so the video
-        // timeline keeps its original timing and audio never shifts against video.
+        // Every buffered frame slot i owns timestamp i * frame_dur (or its measured PTS for an
+        // Unlimited replay), and audio chunk i is paired with slot i. A slot whose JPEG fails
+        // to decode (or is smaller than the encoder surface) is filled by repeating the most
+        // recent good frame, so the video timeline keeps its original timing and audio never
+        // shifts against video.
+        let pts_100ns = |i: usize| -> i64 {
+            if drain.variable {
+                drain.frames[i].pts_us as i64 * 10
+            } else {
+                i as i64 * frame_dur
+            }
+        };
+        let slot_dur = |i: usize| -> i64 {
+            if drain.variable {
+                if i + 1 < drain.frames.len() {
+                    (pts_100ns(i + 1) - pts_100ns(i)).max(1)
+                } else {
+                    frame_dur
+                }
+            } else {
+                frame_dur
+            }
+        };
         let mut last_good: Option<usize> = None;
         for (i, bf) in drain.frames.iter().enumerate() {
-            let ts = i as i64 * frame_dur;
+            let ts = pts_100ns(i);
+            let dur = slot_dur(i);
             let decoded = if bf.width >= width && bf.height >= height {
                 crate::jpeg::decode_jpeg(&bf.jpeg)
                     .ok()
@@ -522,7 +567,7 @@ pub fn encode_replay_to_mp4(
                         &bgra,
                         (fw * 4) as usize,
                         ts,
-                        frame_dur,
+                        dur,
                     )?;
                     last_good = Some(i);
                 }
@@ -543,7 +588,7 @@ pub fn encode_replay_to_mp4(
                                     &bgra,
                                     (fw * 4) as usize,
                                     ts,
-                                    frame_dur,
+                                    dur,
                                 )?;
                             }
                         }
@@ -552,16 +597,25 @@ pub fn encode_replay_to_mp4(
             }
         }
         if let Some(astream) = audio_stream {
-            let audio_dur = 10_000_000i64 * chunk_frames as i64 / crate::audio::SAMPLE_RATE as i64;
             // Reuse one scratch allocation for all chunks rather than cloning a fresh Vec for
             // every audio sample. The PCM values, padding, timestamps and encoded output stay
             // identical; only the temporary allocation pattern changes. Take one chunk per
-            // frame slot so chunk i always stays on slot i's timestamp.
+            // frame slot so chunk i always stays on slot i's timestamp (its real length and
+            // the measured slot time for an Unlimited replay).
             let mut pcm = Vec::new();
             let slots = drain.frames.len();
             for (i, chunk) in drain.audio.iter().take(slots).enumerate() {
-                crate::replay_memory::reuse_audio_chunk(&mut pcm, chunk, chunk_frames * 2);
-                write_audio_i16(&writer, astream, &pcm, i as i64 * audio_dur, audio_dur)?;
+                let sample_frames = (chunk.len() / 2) as i64;
+                let audio_dur = 10_000_000i64 * sample_frames / crate::audio::SAMPLE_RATE as i64;
+                // Fixed-rate chunks are padded to the nominal per-frame size (unchanged
+                // behaviour); Unlimited chunks already carry exactly the samples for their gap.
+                let target = if drain.variable {
+                    chunk.len()
+                } else {
+                    chunk_frames * 2
+                };
+                crate::replay_memory::reuse_audio_chunk(&mut pcm, chunk, target);
+                write_audio_i16(&writer, astream, &pcm, pts_100ns(i), audio_dur)?;
             }
         }
         if let Err(e) = writer.Finalize() {
