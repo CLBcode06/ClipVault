@@ -631,15 +631,14 @@ impl Engine {
             // samples at Unlimited (bounded to one second so a stall cannot balloon a chunk).
             // Size each audio chunk from elapsed capture time so audio and video remain
             // aligned even when a capture frame takes longer than its nominal interval.
-            let elapsed_us = if last_pts_us == 0 {
-                1_000_000 / nominal_fps as u64
-            } else {
-                now_us.saturating_sub(last_pts_us)
-            };
-            let want_frames = ((elapsed_us as usize * crate::audio::SAMPLE_RATE as usize
+            let elapsed_us = last_pts_us
+                .map(|last| now_us.saturating_sub(last))
+                .unwrap_or(1_000_000 / nominal_fps as u64);
+            let want_frames = (elapsed_us
+                .saturating_mul(crate::audio::SAMPLE_RATE as u64)
                 / 1_000_000)
-                .max(1))
-            .min(crate::audio::SAMPLE_RATE as usize);
+                .max(1)
+                .min(crate::audio::SAMPLE_RATE as u64) as usize;
             pcm_f32.clear();
             // A poisoned audio lock is recovered and logged instead of silently dropping the
             // audio track to silence.
@@ -665,7 +664,7 @@ impl Engine {
                 b.push_with_timing(f, std::mem::take(&mut pcm16), pts);
                 drop(b);
                 if unlimited {
-                    last_pts_us = now_us;
+                    last_pts_us = Some(now_us);
                 }
             } else {
                 // No frame yet: keep real-time cadence while the first capture succeeds.
@@ -700,7 +699,7 @@ impl Engine {
         let unlimited = matches!(fps, crate::capture_mode::FpsSetting::Unlimited);
         let target_check_frames = nominal_fps.max(1);
         let clock_start = std::time::Instant::now();
-        let mut last_pts_us = 0u64;
+        let mut last_pts_us: Option<u64> = None;
         let frame_interval = Duration::from_secs_f64(1.0 / nominal_fps as f64);
         let mut next_frame_at = std::time::Instant::now();
         let mut since_target_check = 0u32;
