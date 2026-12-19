@@ -31,12 +31,16 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
 - Foreground target matching for popular game executables and window titles, plus browser-page
   titles, applications, and desktop; files are automatically grouped and named.
 - **Rolling pre-roll replay buffer**: the last N seconds of screen and audio are kept in the
-  background; F8 saves exactly that footage. Buffered frames are JPEG-compressed with WIC and
-  audio is stored as 16-bit PCM. The replay payload (compressed frames + audio PCM) is capped
-  at a hard **96 MiB**, shared by the live buffer and any in-flight F8 save job; when the cap
-  is reached the oldest frame+audio pairs are evicted, so high-resolution/high-entropy content
-  can hold a shorter window than the configured clip length. The buffer follows the foreground
-  game/browser/app and clears when the target changes.
+  background; F8 saves exactly that footage. On v0.3.0 the buffer continuously encodes each
+  frame once with a hardware-preferred H.264 Media Foundation encoder (48 kHz stereo AAC for
+  audio) and stores the finished access units in a keyframe-aligned ring, so F8 remuxes the
+  clip into an MP4 instead of decoding and re-encoding it. When no H.264 encoder is available
+  the previous JPEG-frame + PCM replay buffer is used unchanged. The replay payload (encoded
+  video + audio, or JPEG frames + audio PCM on the fallback path) is capped at a hard
+  **96 MiB**, shared by the live buffer and any in-flight F8 save job; when the cap is
+  reached the oldest data is evicted, so high-resolution/high-entropy content can hold a
+  shorter window than the configured clip length. The buffer follows the foreground
+  game/browser/app and clears when the target or its size changes.
 - **Real audio in clips**: microphone (default/selected capture endpoint) and **system /
   recipient audio** (default output endpoint, WASAPI loopback) are mixed to 48 kHz stereo and
   encoded as an AAC track in every recorded clip and replay clip. Both can be toggled in
@@ -70,10 +74,11 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
 These are two different numbers and the docs quote both, so they are kept apart here:
 
 - **Replay payload budget: 96 MiB (hard cap).** This covers only what the replay system owns:
-  the JPEG-compressed frames plus the 16-bit PCM audio of the live buffer *and* any F8 save job
-  in flight (drained data stays charged until the save job drops it). It is enforced with an
-  atomic reservation (`try_reserve`), so the accounted payload never exceeds 96 MiB. Audio PCM
-  for 30 s at 15 fps is 450 x 3200 samples x 2 bytes = **2.88 MB** and is part of that budget.
+  the encoded H.264/AAC access units of the live buffer *and* any F8 save job in flight
+  (drained data stays charged until the save job drops it). On the JPEG fallback path it covers
+  the JPEG-compressed frames plus the 16-bit PCM audio instead. It is enforced with an
+  atomic reservation (`try_reserve`), so the accounted payload never exceeds 96 MiB. Audio
+  data is part of that budget.
   The buffer window is `clip length x F8 frame rate` frames, so the chosen clip length is
   honoured at any frame rate; the budget only evicts oldest frame+audio pairs when the payload
   would exceed 96 MiB (a high F8 frame rate and resolution can therefore hold less than the
@@ -98,9 +103,10 @@ single runs on one test machine; treat them as indicative rather than precise):
 
 - Idle with the replay buffer filling (20 s, 15 fps): ~80-85 MB working set, ~2% of one CPU core.
 - Screenshot (F10): ~240 ms, a few hundred KB PNG at 4K.
-- Replay clip (F8, 15 s buffer): the save runs in the background; on the test machine it took
-  ~31 s with the software encoder (the encoder, not the replay buffer, is the bottleneck there).
-  Peak working set during encoding is ~180 MB.
+- Replay clip (F8): on v0.3.0 the save is a remux of already-encoded H.264/AAC samples (no
+  decode or re-encode), so it no longer waits on an encoder pass. On the JPEG fallback path
+  the save still re-encodes and takes much longer (previously ~31 s for a 15 s buffer on the
+  test machine).
 - Live recording (F9, 8 s, H.264 + AAC): peak ~197 MB working set, ~50% of one CPU core; the
   clip duration matches wall time (8.00 s). The sink writer is throttled, so memory stays
   bounded even when the encoder cannot keep up.
