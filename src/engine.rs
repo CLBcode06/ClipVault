@@ -88,7 +88,7 @@ impl Engine {
     }
 
     pub fn set_status(&self, message: impl Into<String>) {
-        if let Ok(mut s) = self.status.lock() { *s = message.into(); }
+        *crate::sync::lock(&self.status) = message.into();
         self.post_refresh();
     }
 
@@ -100,50 +100,50 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let lib = self.lib.lock().unwrap();
+        let lib = crate::sync::lock(&self.lib);
         let mut library = lib.payload();
         let settings = lib.settings.clone();
         for item in library.items.iter_mut() { item.exists = true; }
-        let target = self.target.lock().unwrap().clone();
+        let target = crate::sync::lock(&self.target).clone();
         let elapsed = self.recording_elapsed_ms.load(Ordering::Relaxed) as f64 / 1000.0;
         Snapshot {
             settings,
             library,
             target,
-            adapters: self.adapters.lock().unwrap().clone(),
-            audio_devices: self.audio.lock().unwrap().clone(),
-            recording: self.recording.lock().unwrap().is_some(),
+            adapters: crate::sync::lock(&self.adapters).clone(),
+            audio_devices: crate::sync::lock(&self.audio).clone(),
+            recording: crate::sync::lock(&self.recording).is_some(),
             recording_elapsed: elapsed,
-            replay: self.replay_buffer.lock().unwrap().is_some(),
+            replay: crate::sync::lock(&self.replay_buffer).is_some(),
             replay_elapsed: if self.replay_started_ms.load(Ordering::Relaxed) > 0 { ((now_millis().max(0) as u64).saturating_sub(self.replay_started_ms.load(Ordering::Relaxed))) as f64 / 1000.0 } else { 0.0 },
             capture_ready: self.capture_ready.load(Ordering::Relaxed),
-            capture_mode: self.capture_mode.lock().unwrap().clone(),
+            capture_mode: crate::sync::lock(&self.capture_mode).clone(),
             encoder_status: if cfg!(target_os = "windows") { "Media Foundation H.264/HEVC".into() } else { "Unavailable".into() },
-            status: self.status.lock().unwrap().clone(),
+            status: crate::sync::lock(&self.status).clone(),
             hotkeys_ok: self.hotkeys_ok.load(Ordering::Relaxed),
             version: env!("CARGO_PKG_VERSION").into(),
-            root: self.root.lock().unwrap().to_string_lossy().to_string(),
+            root: crate::sync::lock(&self.root).to_string_lossy().to_string(),
             started_at: self.started_at,
         }
     }
 
     pub fn refresh_target(&self) {
         let t = game::current_target();
-        let prev = self.target.lock().unwrap().clone();
+        let prev = crate::sync::lock(&self.target).clone();
         // Never capture ClipVault's own dashboard/tray window as the target: keep the last real
         // target while ClipVault is in front. Also don't flicker to Desktop when the user
         // alt-tabs briefly to a system shell.
         let self_fg = game::foreground_is_self();
         let keep = (self_fg && !prev.title.is_empty()) || (!t.is_game && t.category == "Other" && !prev.title.is_empty() && prev.title != "Desktop");
         if !keep {
-            if let Ok(mut slot) = self.target.lock() { *slot = t; }
+            *crate::sync::lock(&self.target) = t;
         }
     }
 
     pub fn active_target(&self) -> CaptureTarget {
-        let recorder_running = self.recording.lock().unwrap().is_some();
-        if recorder_running { return self.recording_target.lock().unwrap().clone().unwrap_or_default(); }
-        self.target.lock().unwrap().clone()
+        let recorder_running = crate::sync::lock(&self.recording).is_some();
+        if recorder_running { return crate::sync::lock(&self.recording_target).clone().unwrap_or_default(); }
+        crate::sync::lock(&self.target).clone()
     }
 
     /// Resolve a destination folder + title record for a capture event.
@@ -206,9 +206,9 @@ impl Engine {
 
     pub fn take_screenshot(&self, target_override: Option<CaptureTarget>) -> Result<MediaItem> {
         let target = target_override.unwrap_or_else(|| self.active_target());
-        let (out_path, category, display, slug) = { let mut lib = self.lib.lock().unwrap(); self.destination(&target, &mut lib, "screenshot", "png") };
+        let (out_path, category, display, slug) = { let mut lib = crate::sync::lock(&self.lib); self.destination(&target, &mut lib, "screenshot", "png") };
         let rect = if target.hwnd != 0 { game::target_rect(&target) } else { game::highlighted_rect(0) };
-        let (gpu, cursor, wgc) = { let lib = self.lib.lock().unwrap(); (lib.settings.gpu.clone(), lib.settings.capture_cursor, lib.settings.direct_capture) };
+        let (gpu, cursor, wgc) = { let lib = crate::sync::lock(&self.lib); (lib.settings.gpu.clone(), lib.settings.capture_cursor, lib.settings.direct_capture) };
         let hwnd = if target.hwnd != 0 { Some(HWND(target.hwnd as *mut _)) } else { None };
         let (w, h, used_engine) = capture::write_screenshot(&out_path, hwnd.as_ref(), rect, &gpu, cursor, wgc).or_else(|_| {
             // Last-resort desktop screenshot so the user still receives an image.
@@ -216,11 +216,11 @@ impl Engine {
             let (w, h) = capture::write_gdi_screenshot(&wp, rect.right - rect.left, rect.bottom - rect.top, rect.left, rect.top)?;
             Ok::<_, anyhow::Error>((w, h, "GDI"))
         })?;
-        if let Ok(mut m) = self.capture_mode.lock() { *m = used_engine.to_string(); }
+        *crate::sync::lock(&self.capture_mode) = used_engine.to_string();
         self.capture_ready.store(true, Ordering::Relaxed);
         let (pw, ph) = parse_png_size(&out_path);
         let (w, h) = if pw > 0 && ph > 0 { (pw, ph) } else { (w, h) };
-        let mut lib = self.lib.lock().unwrap();
+        let mut lib = crate::sync::lock(&self.lib);
         let item = self.record_new_item(&mut lib, &out_path, &category, &display, &slug, "screenshot", 0.0, w, h)?;
         let evicted = if lib.settings.auto_delete { lib.enforce_storage(&item.id) } else { Vec::new() };
         drop(lib);
@@ -243,9 +243,9 @@ impl Engine {
         let audio = Arc::new(Mutex::new(audio_pipe));
         // One shared replay memory account across the live buffer and any in-flight save jobs.
         let buffer = Arc::new(Mutex::new(ReplayBuffer::with_memory(s.max_clip_seconds as f64, fps, w, h, self.replay_memory.clone())));
-        *self.replay_buffer.lock().unwrap() = Some(buffer.clone());
-        *self.replay_audio.lock().unwrap() = Some(audio.clone());
-        *self.replay_target.lock().unwrap() = Some(target.clone());
+        *crate::sync::lock(&self.replay_buffer) = Some(buffer.clone());
+        *crate::sync::lock(&self.replay_audio) = Some(audio.clone());
+        *crate::sync::lock(&self.replay_target) = Some(target.clone());
         self.replay_started_ms.store(now_millis().max(0) as u64, Ordering::Relaxed);
         self.replay_fps.store(fps as u64, Ordering::Relaxed);
         let engine = Arc::clone(self);
@@ -269,17 +269,17 @@ impl Engine {
         let mut last_frame: Option<capture::Frame> = None;
         loop {
             // The engine owns this buffer only while this Arc is the current one.
-            let still_current = self.replay_buffer.lock().unwrap().as_ref().map(|b| Arc::ptr_eq(b, &buffer)).unwrap_or(false);
+            let still_current = crate::sync::lock(&self.replay_buffer).as_ref().map(|b| Arc::ptr_eq(b, &buffer)).unwrap_or(false);
             if !still_current { break; }
-            if self.recording.lock().unwrap().is_some() {
+            if crate::sync::lock(&self.recording).is_some() {
                 // Live recording uses its own capture worker; pause buffering to avoid two captures.
                 // Clear so an F8 right after stopping a recording does not mix old and new footage.
-                { let mut b = buffer.lock().unwrap(); b.clear(); }
+                { let mut b = crate::sync::lock(&buffer); b.clear(); }
                 last_frame = None;
                 std::thread::sleep(Duration::from_millis(30));
                 continue;
             }
-            let due = buffer.lock().unwrap().is_due();
+            let due = crate::sync::lock(&buffer).is_due();
             if !due { std::thread::sleep(Duration::from_millis(4)); continue; }
             since_target_check += 1;
             if since_target_check >= 15 {
@@ -287,7 +287,7 @@ impl Engine {
                 // to ClipVault's own window; if the new target differs, start a fresh buffer so the
                 // previous N seconds do not mix two different games.
                 since_target_check = 0;
-                let fresh = self.target.lock().unwrap().clone();
+                let fresh = crate::sync::lock(&self.target).clone();
                 // Either a new window handle OR a changed title identifies a new capture
                 // target. Using AND here missed transitions where only one field changed.
                 if !fresh.title.is_empty()
@@ -295,14 +295,17 @@ impl Engine {
                 {
                     current_target = fresh;
                     capture = Self::open_replay_capture(&current_target, &s);
-                    *self.replay_target.lock().unwrap() = Some(current_target.clone());
+                    *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
                     last_frame = None;
-                    let mut b = buffer.lock().unwrap();
+                    let mut b = crate::sync::lock(&buffer);
                     b.clear();
                 }
             }
             pcm_f32.clear();
-            if let Ok(mut a) = audio.lock() { pcm_f32.extend_from_slice(&a.next_chunk(chunk_frames)); } else { pcm_f32.resize(chunk_frames * crate::audio::CHANNELS, 0.0); }
+            // A poisoned audio lock is recovered and logged instead of silently dropping the
+            // audio track to silence.
+            let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
+            pcm_f32.extend_from_slice(&a.next_chunk(chunk_frames));
             pcm16.clear();
             pcm16.extend(pcm_f32.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16));
             let captured = capture.grab();
@@ -311,7 +314,7 @@ impl Engine {
                 Err(_) => last_frame.as_ref(),
             };
             if let Some(f) = frame {
-                let mut b = buffer.lock().unwrap();
+                let mut b = crate::sync::lock(&buffer);
                 b.push(f, std::mem::take(&mut pcm16));
             } else {
                 // No frame yet: keep real-time cadence while the first capture succeeds.
@@ -330,7 +333,7 @@ impl Engine {
 
     /// F8 "Capture clip": encode the previous N seconds from the rolling replay buffer into an MP4.
     pub fn capture_replay_clip(self: &Arc<Self>) -> bool {
-        if self.recording.lock().unwrap().is_some() { self.set_status("A recording is already in progress - stop it first"); return false; }
+        if crate::sync::lock(&self.recording).is_some() { self.set_status("A recording is already in progress - stop it first"); return false; }
         // Only one F8 save may run at a time: a second save would drain the live buffer again
         // and (previously) deleted the first save's temporary file while it was still encoding.
         if !self.replay_save_gate.try_acquire() {
@@ -339,26 +342,26 @@ impl Engine {
         }
         // Check that there is enough footage before draining so a rejected F8 does not discard
         // the live buffer.
-        let frames_ready = { let b = self.replay_buffer.lock().unwrap(); b.as_ref().map(|buf| buf.lock().unwrap().frame_count()).unwrap_or(0) };
+        let frames_ready = { let b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(&buf).frame_count()).unwrap_or(0) };
         if frames_ready == 0 {
             self.replay_save_gate.release();
             self.set_status("Replay buffer is not ready yet - try again in a moment");
             return false;
         }
         if frames_ready < 2 {
-            let secs = { let b = self.replay_buffer.lock().unwrap(); b.as_ref().map(|buf| buf.lock().unwrap().current_seconds()).unwrap_or(0.0) };
+            let secs = { let b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(&buf).current_seconds()).unwrap_or(0.0) };
             self.replay_save_gate.release();
             self.set_status(format!("Replay buffer is still filling ({:.1}s of {}s) - try again", secs, self.active_settings().max_clip_seconds));
             return false;
         }
-        let drain = { let mut b = self.replay_buffer.lock().unwrap(); b.as_ref().map(|buf| buf.lock().unwrap().drain()) }
+        let drain = { let mut b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(&buf).drain()) }
             .expect("replay buffer existed above");
         let s = self.active_settings();
         // Use the target the buffered footage actually came from rather than whatever window is
         // focused when F8 is pressed (usually ClipVault itself for the in-app button).
-        let target = self.replay_target.lock().unwrap().clone().unwrap_or_else(|| self.active_target());
+        let target = crate::sync::lock(&self.replay_target).clone().unwrap_or_else(|| self.active_target());
         let _fps = drain.fps.max(1);
-        let tmp_dir = self.lib.lock().unwrap().temp_dir();
+        let tmp_dir = crate::sync::lock(&self.lib).temp_dir();
         let _ = std::fs::create_dir_all(&tmp_dir);
         // Unique temporary file per save: saves can take tens of seconds and the replay buffer
         // keeps running meanwhile, so a fixed per-PID name would collide with the next save.
@@ -391,14 +394,14 @@ impl Engine {
     }
 
     pub fn start_or_stop_recording(self: &Arc<Self>, target_override: Option<CaptureTarget>) -> bool {
-        if self.recording.lock().unwrap().is_some() {
+        if crate::sync::lock(&self.recording).is_some() {
             self.stop_recording();
             return false;
         }
         let s = self.active_settings();
         let target = target_override.unwrap_or_else(|| self.active_target());
         let rect: RECT = if target.hwnd != 0 { game::target_rect(&target) } else { game::highlighted_rect(0) };
-        let tmp_dir = self.lib.lock().unwrap().temp_dir();
+        let tmp_dir = crate::sync::lock(&self.lib).temp_dir();
         let _ = std::fs::create_dir_all(&tmp_dir);
         let out_path = tmp_dir.join(format!("partial_{}.mp4", std::process::id()));
         let _ = std::fs::remove_file(&out_path);
@@ -413,12 +416,18 @@ impl Engine {
             gpu: s.gpu.clone(), cursor: s.capture_cursor, prefer_wgc: s.direct_capture, prefer_h264, audio: audio.clone(),
         };
         let (tx, rx) = mpsc::channel::<RecorderEvent>();
-        let control = capture::start_recording(cfg, tx.clone());
-        *self.recording.lock().unwrap() = Some(control);
-        *self.recording_target.lock().unwrap() = Some(target.clone());
-        *self.recording_file.lock().unwrap() = Some(out_path.to_string_lossy().to_string());
+        let control = match capture::start_recording(cfg, tx.clone()) {
+            Ok(control) => control,
+            Err(e) => {
+                self.set_status(format!("Could not start recording: {e}"));
+                return false;
+            }
+        };
+        *crate::sync::lock(&self.recording) = Some(control);
+        *crate::sync::lock(&self.recording_target) = Some(target.clone());
+        *crate::sync::lock(&self.recording_file) = Some(out_path.to_string_lossy().to_string());
         self.recording_started_ms.store(now_millis().max(0) as u64, Ordering::Relaxed);
-        *self.recording_config_ms.lock().unwrap() = s.max_clip_seconds as u64 * 1000;
+        *crate::sync::lock(&self.recording_config_ms) = s.max_clip_seconds as u64 * 1000;
         self.recording_elapsed_ms.store(0, Ordering::Relaxed);
         self.capture_ready.store(false, Ordering::Relaxed);
         self.set_status(format!("Recording {} · up to {}s", target.title, s.max_clip_seconds));
@@ -429,10 +438,10 @@ impl Engine {
     }
 
     pub fn stop_recording(self: &Arc<Self>) -> bool {
-        let mut control = match self.recording.lock().unwrap().take() { Some(c) => c, None => return false };
+        let mut control = match crate::sync::lock(&self.recording).take() { Some(c) => c, None => return false };
         self.set_status("Finishing clip…");
-        let tmp = self.recording_file.lock().unwrap().take().map(PathBuf::from);
-        let target = self.recording_target.lock().unwrap().take().unwrap_or_default();
+        let tmp = crate::sync::lock(&self.recording_file).take().map(PathBuf::from);
+        let target = crate::sync::lock(&self.recording_target).take().unwrap_or_default();
         let elapsed_ms = self.recording_elapsed_ms.load(Ordering::Relaxed) as f64 / 1000.0;
         // The UI thread must stay responsive while the encoder flushes the MP4: join the capture
         // worker on a helper thread with a generous stack, then finalize the clip into the library.
@@ -464,21 +473,21 @@ impl Engine {
     }
 
     fn finalize_clip(&self, tmp_path: &PathBuf, target: &CaptureTarget, duration: f64) -> Result<MediaItem> {
-        let (out_path, category, display, slug) = { let mut lib = self.lib.lock().unwrap(); self.destination(target, &mut lib, "clip", "mp4") };
+        let (out_path, category, display, slug) = { let mut lib = crate::sync::lock(&self.lib); self.destination(target, &mut lib, "clip", "mp4") };
         crate::library::move_or_copy(tmp_path, &out_path)?;
         let (w, h) = probe_mp4_size(&out_path).unwrap_or((target.width as u32, target.height as u32));
-        let mut lib = self.lib.lock().unwrap();
+        let mut lib = crate::sync::lock(&self.lib);
         let item = self.record_new_item(&mut lib, &out_path, &category, &display, &slug, "clip", duration, w, h)?;
         let evicted = if lib.settings.auto_delete { lib.enforce_storage(&item.id) } else { Vec::new() };
         if !evicted.is_empty() { /* older captures cleared to stay under the limit */ }
         Ok(item)
     }
 
-    pub fn active_settings(&self) -> Settings { self.lib.lock().unwrap().settings.clone() }
+    pub fn active_settings(&self) -> Settings { crate::sync::lock(&self.lib).settings.clone() }
 
     pub fn save_settings(&self, s: Settings) -> Result<Snapshot> {
         let ordered = s.sanitized();
-        { let mut lib = self.lib.lock().unwrap(); lib.save_settings(ordered)?; }
+        { let mut lib = crate::sync::lock(&self.lib); lib.save_settings(ordered)?; }
         self.set_status("Settings saved");
         Ok(self.snapshot())
     }
@@ -490,12 +499,12 @@ impl Engine {
         let probe = new_root.join(".clipvault-write-test");
         std::fs::write(&probe, b"ok")?;
         let _ = std::fs::remove_file(&probe);
-        if self.recording.lock().unwrap().is_some() { return Err(anyhow!("Stop recording before changing the library folder")); }
-        let (mut lib, old) = { let g = self.lib.lock().unwrap(); (Library::open(new_root.to_path_buf())?, g.root.clone()) };
+        if crate::sync::lock(&self.recording).is_some() { return Err(anyhow!("Stop recording before changing the library folder")); }
+        let (mut lib, old) = { let g = crate::sync::lock(&self.lib); (Library::open(new_root.to_path_buf())?, g.root.clone()) };
         if old != new_root { let _ = lib.import_legacy(&old); }
-        *self.lib.lock().unwrap() = lib;
+        *crate::sync::lock(&self.lib) = lib;
         crate::library::save_root_pointer(new_root)?;
-        *self.root.lock().unwrap() = new_root.to_path_buf();
+        *crate::sync::lock(&self.root) = new_root.to_path_buf();
         self.set_status(format!("Library moved to {}", new_root.display()));
         Ok(())
     }
@@ -503,7 +512,7 @@ impl Engine {
     pub fn save_running_settings(&self) { /* settings are persisted by save_settings */ }
 
     pub fn enforce_storage_now(&self) {
-        let mut lib = self.lib.lock().unwrap();
+        let mut lib = crate::sync::lock(&self.lib);
         if !lib.settings.auto_delete {
             self.set_status("Automatic cleanup is turned off - storage limit is not enforced");
             return;
@@ -521,21 +530,21 @@ impl Engine {
     }
 
     pub fn tick(self: &Arc<Self>) {
-        if self.recording.lock().unwrap().is_some() {
+        if crate::sync::lock(&self.recording).is_some() {
             let start = self.recording_started_ms.load(Ordering::Relaxed);
             let now = now_millis().max(0) as u64;
             let elapsed = now.saturating_sub(start);
             self.recording_elapsed_ms.store(elapsed, Ordering::Relaxed);
-            let limit = *self.recording_config_ms.lock().unwrap();
+            let limit = *crate::sync::lock(&self.recording_config_ms);
             // Finalize when the worker thread has finished encoding to the current limit.
             // (The limit is read from the settings frozen at capture start.)
-            let worker_done = { self.recording.lock().unwrap().as_ref().map(|c| !c.is_running()).unwrap_or(false) };
+            let worker_done = { crate::sync::lock(&self.recording).as_ref().map(|c| !c.is_running()).unwrap_or(false) };
             if worker_done || elapsed >= limit + 1500 {
-                let mut control = match self.recording.lock().unwrap().take() { Some(c) => c, None => return };
+                let mut control = match crate::sync::lock(&self.recording).take() { Some(c) => c, None => return };
                 control.request_stop();
                 self.set_status("Finishing clip…");
-                let tmp = self.recording_file.lock().unwrap().take().map(PathBuf::from);
-                let target = self.recording_target.lock().unwrap().take().unwrap_or_default();
+                let tmp = crate::sync::lock(&self.recording_file).take().map(PathBuf::from);
+                let target = crate::sync::lock(&self.recording_target).take().unwrap_or_default();
                 let elapsed_ms = self.recording_elapsed_ms.load(Ordering::Relaxed) as f64 / 1000.0;
                 // Dispatch the join/finalize on a helper with a large stack; see stop_recording.
                 let engine = Arc::clone(self);
@@ -551,15 +560,15 @@ impl Engine {
 
     pub fn set_target_now(&self) {
         let t = game::current_target();
-        if let Ok(mut slot) = self.target.lock() { *slot = t; }
+        *crate::sync::lock(&self.target) = t;
     }
 
-    pub fn remove_item(&self, id: &str) -> bool { self.lib.lock().unwrap().delete_item(id).is_some() }
+    pub fn remove_item(&self, id: &str) -> bool { crate::sync::lock(&self.lib).delete_item(id).is_some() }
 
-    pub fn set_favorite(&self, id: &str, fav: bool) -> bool { self.lib.lock().unwrap().set_favorite(id, fav).is_some() }
+    pub fn set_favorite(&self, id: &str, fav: bool) -> bool { crate::sync::lock(&self.lib).set_favorite(id, fav).is_some() }
 
     pub fn reset_catalog(&self) -> Result<()> {
-        let mut lib = self.lib.lock().unwrap();
+        let mut lib = crate::sync::lock(&self.lib);
         lib.games = default_rules();
         lib.save_rules()?;
         Ok(())

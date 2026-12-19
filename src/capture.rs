@@ -143,11 +143,18 @@ pub fn create_graphics_device(gpu: &str) -> Result<GraphicsDevice> {
     }
 }
 
+/// Round a content size up to an even pool size (at least 2x2). Pure so it can be unit-tested.
+pub fn pool_size_for(content_w: u32, content_h: u32) -> (u32, u32) {
+    ((content_w.max(2) + 1) & !1, (content_h.max(2) + 1) & !1)
+}
+
 pub struct WgcCapture {
     pub device: GraphicsDevice,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     staging: Option<(u32, u32, ID3D11Texture2D)>,
+    /// Size the current frame pool was created with.
+    pool_size: (u32, u32),
     pub width: u32,
     pub height: u32,
     pub target_hwnd: isize,
@@ -168,8 +175,24 @@ impl WgcCapture {
             let _ = session.SetIsCursorCaptureEnabled(cursor);
             let _ = session.SetIsBorderRequired(false);
             session.StartCapture()?;
-            Ok(Self { device, pool, session, staging: None, width: w, height: h, target_hwnd: hwnd })
+            Ok(Self { device, pool, session, staging: None, pool_size: (w, h), width: w, height: h, target_hwnd: hwnd })
         }
+    }
+
+    /// Recreate the frame pool for a new window content size. Without this the pool keeps its
+    /// creation size: when the captured window is resized, WGC frames are delivered at the pool
+    /// size (scaled/stale padding for a grown window) until the pool matches the window again.
+    /// The capture session stays attached; frames already obtained from the old pool are invalid
+    /// after Recreate, so callers must finish copying before calling this.
+    fn resize_pool(&mut self, content_w: u32, content_h: u32) -> Result<()> {
+        let desired = pool_size_for(content_w, content_h);
+        if desired == self.pool_size { return Ok(()); }
+        unsafe {
+            self.pool.Recreate(&self.device.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: desired.0 as i32, Height: desired.1 as i32 })
+                .context("Windows Graphics Capture frame pool could not be recreated for the new window size")?;
+        }
+        self.pool_size = desired;
+        Ok(())
     }
 
     pub fn grab(&mut self) -> Result<Frame> {
@@ -192,15 +215,20 @@ impl WgcCapture {
             tex.GetDesc(&mut desc);
             let real_w = if desc.Width > 0 { desc.Width } else { w };
             let real_h = if desc.Height > 0 { desc.Height } else { h };
-            let frame_out = self.copy_texture(tex, real_w, real_h)?;
+            let frame_out = self.copy_texture(&tex, real_w, real_h)?;
+            drop(tex);
             drop(frame);
             self.width = real_w;
             self.height = real_h;
+            // The window may have been resized: recreate the pool so the next frames arrive at
+            // the new content size instead of the old pool size. Errors here are reported and the
+            // old pool keeps working until the next grab.
+            self.resize_pool(w, h)?;
             Ok(frame_out)
         }
     }
 
-    unsafe fn copy_texture(&mut self, tex: ID3D11Texture2D, width: u32, height: u32) -> Result<Frame> {
+    unsafe fn copy_texture(&mut self, tex: &ID3D11Texture2D, width: u32, height: u32) -> Result<Frame> {
         let need_new = match &self.staging {
             Some((sw, sh, _)) => *sw != width || *sh != height,
             None => true,
@@ -226,7 +254,7 @@ impl WgcCapture {
         let (_, _, staging) = self.staging.as_ref().unwrap();
         // The WGC frame texture is already a BGRA texture on the same device, so copy it
         // straight into the staging texture (no intermediate DEFAULT-usage copy texture).
-        self.device.context.CopyResource(staging, &tex);
+        self.device.context.CopyResource(staging, tex);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         self.device.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         let stride = mapped.RowPitch as usize;
@@ -257,11 +285,36 @@ impl Drop for WgcCapture {
 pub struct DuplicationCapture {
     pub device: GraphicsDevice,
     duplication: IDXGIOutputDuplication,
+    /// The duplicated output, kept so the duplication can be recreated after ACCESS_LOST.
+    output: IDXGIOutput1,
     staging: Option<(u32, u32, ID3D11Texture2D)>,
     pub width: u32,
     pub height: u32,
     /// Desktop-space origin of this DXGI output (may be negative on left/upper monitors).
     pub desktop_origin: (i32, i32),
+}
+
+/// Releases an acquired Desktop Duplication frame exactly once, on every exit path (success,
+/// error, early return or panic). `grab_cropped` previously released only on its happy path, so
+/// a failed resource cast leaked the acquired frame and the next AcquireNextFrame failed.
+struct FrameGuard<'a> {
+    duplication: &'a IDXGIOutputDuplication,
+    acquired: bool,
+}
+
+impl<'a> FrameGuard<'a> {
+    fn new(duplication: &'a IDXGIOutputDuplication) -> Self { Self { duplication, acquired: false } }
+    fn mark_acquired(&mut self) { self.acquired = true; }
+    fn release(&mut self) {
+        if self.acquired {
+            self.acquired = false;
+            unsafe { let _ = self.duplication.ReleaseFrame(); }
+        }
+    }
+}
+
+impl Drop for FrameGuard<'_> {
+    fn drop(&mut self) { self.release(); }
 }
 
 impl DuplicationCapture {
@@ -286,9 +339,19 @@ impl DuplicationCapture {
             let duplication = output1.DuplicateOutput(&device.device)?;
             let width = (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left).max(2) as u32;
             let height = (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top).max(2) as u32;
-            let _ = &output;
-            Ok(Self { device, duplication, staging: None, width, height, desktop_origin: (desc.DesktopCoordinates.left, desc.DesktopCoordinates.top) })
+            Ok(Self { device, duplication, output: output1, staging: None, width, height, desktop_origin: (desc.DesktopCoordinates.left, desc.DesktopCoordinates.top) })
         }
+    }
+
+    /// Recreate the output duplication after `DXGI_ERROR_ACCESS_LOST` (desktop switch, display
+    /// mode change, lock screen / UAC secure desktop). The D3D device and output stay the same.
+    fn recreate_duplication(&mut self) -> Result<()> {
+        unsafe {
+            self.staging = None;
+            self.duplication = self.output.DuplicateOutput(&self.device.device)
+                .context("Desktop Duplication could not be recreated after the desktop changed")?;
+        }
+        Ok(())
     }
 
     pub fn grab(&mut self) -> Result<Frame> {
@@ -304,24 +367,44 @@ impl DuplicationCapture {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource: Option<IDXGIResource> = None;
-            let mut last_err = None;
+            // Bounded wait budget: up to 40 x 50 ms = 2 s for a changed desktop. Only
+            // DXGI_ERROR_WAIT_TIMEOUT is retried; anything else is reported or recreated.
+            let mut last_err: Option<windows::core::Error> = None;
+            let mut acquired = false;
+            let mut recreated = false;
             for _ in 0..40 {
                 match self.duplication.AcquireNextFrame(50, &mut info, &mut resource) {
-                    Ok(_) => { last_err = None; break; }
+                    Ok(_) => { acquired = true; break; }
                     Err(e) => {
-                        // DXGI_ERROR_WAIT_TIMEOUT: desktop has not changed; retry.
-                        last_err = Some(e);
+                        match classify_acquire_error(true, e.code().0 as u32) {
+                            ProbeAction::Retry => { last_err = Some(e); }
+                            ProbeAction::Recreate if !recreated => {
+                                // Desktop switch, mode change or secure desktop: recreate the
+                                // duplication once and retry within the same budget.
+                                recreated = true;
+                                last_err = Some(e);
+                                self.recreate_duplication()?;
+                            }
+                            _ => return Err(anyhow!("Desktop Duplication failed: {e}")),
+                        }
                     }
                 }
             }
-            let resource = resource.ok_or_else(|| anyhow!("Desktop Duplication timeout {:?}", last_err))?;
+            if !acquired {
+                let detail = last_err.map(|e| e.to_string()).unwrap_or_else(|| "no frame".into());
+                return Err(anyhow!("Desktop Duplication timed out waiting for a new frame ({detail})"));
+            }
+            // Release the acquired frame on every path from here on.
+            let mut guard = FrameGuard::new(&self.duplication);
+            guard.mark_acquired();
+            let resource = resource.ok_or_else(|| anyhow!("Desktop Duplication returned no frame resource"))?;
             let tex: ID3D11Texture2D = resource.cast()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
             let w = desc.Width.max(2);
             let h = desc.Height.max(2);
             let frame = Self::copy(&self.device, &mut self.staging, tex, w, h, crop);
-            let _ = self.duplication.ReleaseFrame();
+            guard.release();
             let result = frame?;
             if crop.is_none() { self.width = w; self.height = h; }
             Ok(result)
@@ -519,21 +602,44 @@ impl ReplayCapture {
     }
 }
 
-/// Clamp a crop rectangle `(x, y, w, h)` to a source frame of `(src_w, src_h)` and round the
-/// size down to even dimensions (required by the JPEG/H.264 paths). Returns `None` if the
-/// clamped crop is smaller than 2x2. Pure so it can be unit-tested without a GPU.
+/// Intersect the crop rectangle `[cx, cx + cw) x [cy, cy + ch)` with the source frame
+/// `[0, src_w) x [0, src_h)` and round the intersection size down to even dimensions (required by
+/// the JPEG/H.264 paths). Negative origins (a window partly off the left/top of the duplicated
+/// output) shrink the intersection from the left/top instead of extending the right/bottom edge.
+/// Returns `None` if the intersection is smaller than 2x2. Pure so it can be unit-tested.
 fn crop_bounds(src_w: u32, src_h: u32, cx: i32, cy: i32, cw: u32, ch: u32) -> Option<(usize, usize, u32, u32)> {
-    let x = cx.clamp(0, src_w as i32) as usize;
-    let y = cy.clamp(0, src_h as i32) as usize;
-    let w = (cw as usize).min(src_w as usize - x) & !1;
-    let h = (ch as usize).min(src_h as usize - y) & !1;
+    let sw = src_w as i64;
+    let sh = src_h as i64;
+    let left = (cx as i64).max(0);
+    let top = (cy as i64).max(0);
+    let right = ((cx as i64) + cw as i64).min(sw);
+    let bottom = ((cy as i64) + ch as i64).min(sh);
+    let w = (right - left).max(0) & !1;
+    let h = (bottom - top).max(0) & !1;
     if w < 2 || h < 2 { return None; }
-    Some((x, y, w as u32, h as u32))
+    Some((left as usize, top as usize, w as u32, h as u32))
+}
+
+/// Outcome of one Desktop Duplication `AcquireNextFrame` attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeAction { GotFrame, Retry, Recreate, Fatal }
+
+/// Classify a Desktop Duplication `AcquireNextFrame` result. Only `DXGI_ERROR_WAIT_TIMEOUT` is
+/// retried; `DXGI_ERROR_ACCESS_LOST` asks the caller to recreate the duplication (desktop switch,
+/// mode change, lock screen / UAC secure desktop); any other error is fatal and reported as-is.
+/// `is_err` is whether the call failed at all; `hresult` its HRESULT (as u32) in that case.
+pub fn classify_acquire_error(is_err: bool, hresult: u32) -> ProbeAction {
+    if !is_err { return ProbeAction::GotFrame; }
+    match hresult {
+        0x887A0027 => ProbeAction::Retry,    // DXGI_ERROR_WAIT_TIMEOUT
+        0x887A0026 => ProbeAction::Recreate, // DXGI_ERROR_ACCESS_LOST
+        _ => ProbeAction::Fatal,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::crop_bounds;
+    use super::{crop_bounds, classify_acquire_error, ProbeAction};
 
     #[test]
     fn crop_bounds_rounds_to_even_and_clamps() {
@@ -541,11 +647,51 @@ mod tests {
         assert_eq!(crop_bounds(1920, 1080, 10, 20, 801, 601), Some((10, 20, 800, 600)));
         // Crop extending past the right/bottom edge is clamped to the source.
         assert_eq!(crop_bounds(1920, 1080, 1900, 1070, 100, 100), Some((1900, 1070, 20, 10)));
-        // Negative origin clamps to zero and keeps the requested size.
-        assert_eq!(crop_bounds(1920, 1080, -5, -5, 100, 100), Some((0, 0, 100, 100)));
+        // Negative origin: the rectangle [cx, cx + cw) intersects the source => width is
+        // cw + cx (95 -> 94 even), NOT the full requested 100 (the old clamp-to-zero bug).
+        assert_eq!(crop_bounds(1920, 1080, -5, -5, 100, 100), Some((0, 0, 94, 94)));
+        // Anchored on the right/bottom edge with a negative origin: full source retained.
+        assert_eq!(crop_bounds(1920, 1080, -100, -50, 2020, 1130), Some((0, 0, 1920, 1080)));
+        // Spanning the whole left edge to the middle of the source.
+        assert_eq!(crop_bounds(1000, 800, -200, -100, 700, 500), Some((0, 0, 500, 400)));
+        // Odd intersection width rounds down after intersection (97 -> 96).
+        assert_eq!(crop_bounds(1920, 1080, -3, 0, 100, 100), Some((0, 0, 96, 100)));
         // Outside the source or degenerate: no frame.
         assert_eq!(crop_bounds(1920, 1080, 1920, 0, 100, 100), None);
         assert_eq!(crop_bounds(1920, 1080, 0, 0, 1, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, -100, 0, 100, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, 0, -50, 100, 50), None);
+        assert_eq!(crop_bounds(1920, 1080, 0, 0, 0, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, i32::MIN, i32::MIN, 100, 100), None);
+        // Overflowing right/bottom edge is clamped with i64 arithmetic instead of wrapping.
+        assert_eq!(crop_bounds(1920, 1080, i32::MAX, 0, u32::MAX, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, 1900, 0, u32::MAX, 100), Some((1900, 0, 20, 100)));
+    }
+
+    #[test]
+    fn acquire_errors_classify_timeout_access_lost_and_fatal() {
+        // DXGI_ERROR_WAIT_TIMEOUT = 0x887A0027
+        assert_eq!(classify_acquire_error(true, 0x887A0027), ProbeAction::Retry);
+        // DXGI_ERROR_ACCESS_LOST = 0x887A0026 -> recreate the duplication
+        assert_eq!(classify_acquire_error(true, 0x887A0026), ProbeAction::Recreate);
+        // DXGI_ERROR_DEVICE_REMOVED = 0x887A0005 / RESET 0x887A0007 / INVALID_CALL 0x887A0001 -> fatal
+        assert_eq!(classify_acquire_error(true, 0x887A0005), ProbeAction::Fatal);
+        assert_eq!(classify_acquire_error(true, 0x887A0007), ProbeAction::Fatal);
+        assert_eq!(classify_acquire_error(true, 0x887A0001), ProbeAction::Fatal);
+        // Any other error is fatal rather than silently treated as a timeout.
+        assert_eq!(classify_acquire_error(true, 0x80004005), ProbeAction::Fatal);
+        // HRESULT is only inspected for failures; a success never retries.
+        assert_eq!(classify_acquire_error(false, 0x887A0027), ProbeAction::GotFrame);
+    }
+
+    #[test]
+    fn wgc_pool_size_tracks_content_size_and_stays_even() {
+        assert_eq!(super::pool_size_for(1280, 720), (1280, 720));
+        assert_eq!(super::pool_size_for(1281, 721), (1282, 722));
+        assert_eq!(super::pool_size_for(0, 0), (2, 2));
+        assert_eq!(super::pool_size_for(1, 1), (2, 2));
+        assert_eq!(super::pool_size_for(1920, 1080), (1920, 1080));
+        assert_eq!(super::pool_size_for(3840, 2160), (3840, 2160));
     }
 }
 
@@ -564,12 +710,17 @@ pub struct RecorderConfig {
 }
 
 /// Start a time-bounded recording to MP4 (H.264/HEVC via Media Foundation Sink Writer).
-pub fn start_recording(cfg: RecorderConfig, progress: mpsc::Sender<RecorderEvent>) -> RecorderControl {
+/// Returns an error (instead of panicking) if the capture worker thread cannot be created.
+pub fn start_recording(cfg: RecorderConfig, progress: mpsc::Sender<RecorderEvent>) -> Result<RecorderControl> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     let start = Instant::now();
-    let handle = std::thread::Builder::new().name("clipvault-capture".into()).stack_size(24 * 1024 * 1024).spawn(move || record_thread(cfg, stop2, progress)).expect("capture thread");
-    RecorderControl { stop: StopToken(stop), started: start, mode: Mode::Wgc, thread: Some(handle) }
+    let handle = std::thread::Builder::new()
+        .name("clipvault-capture".into())
+        .stack_size(24 * 1024 * 1024)
+        .spawn(move || record_thread(cfg, stop2, progress))
+        .context("Could not start the capture worker thread")?;
+    Ok(RecorderControl { stop: StopToken(stop), started: start, mode: Mode::Wgc, thread: Some(handle) })
 }
 
 pub enum RecorderEvent {

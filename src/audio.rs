@@ -37,6 +37,8 @@ fn friendly_name(device: &IMMDevice, index: usize, fallback_prefix: &str) -> Str
                 let pv: PROPVARIANT = value.into();
                 if let Ok(pw) = windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(&pv) {
                     name = PWSTR(pw.0).to_string().unwrap_or_default();
+                    // PropVariantToStringAlloc returns a CoTaskMemAlloc'd buffer.
+                    CoTaskMemFree(Some(pw.0 as *const _));
                 }
             }
         }
@@ -77,16 +79,87 @@ fn fallback() -> Vec<AudioDeviceInfo> {
     vec![AudioDeviceInfo { id: "Default".into(), name: "System default".into(), is_default: true }]
 }
 
+/// Endpoint sample encoding (what the bytes of one channel sample mean).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleKind { Int, Float }
+
+/// SubFormat GUIDs for WAVE_FORMAT_EXTENSIBLE (little-endian byte layout as stored in
+/// WAVEFORMATEXTENSIBLE.SubFormat: Data1/Data2/Data3 little-endian followed by Data4).
+const SUBTYPE_PCM: [u8; 16] = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
+const SUBTYPE_IEEE_FLOAT: [u8; 16] = [0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
+
+/// Decide the sample encoding from a WAVEFORMATEX tag, bit depth and (for WAVE_FORMAT_EXTENSIBLE
+/// / 0xFFFE) the 16-byte SubFormat GUID. Returns None for unsupported formats.
+pub fn classify_format(w_format_tag: u16, bits: u16, subformat: Option<[u8; 16]>) -> Option<SampleKind> {
+    match w_format_tag {
+        1 => match bits { 8 | 16 | 24 | 32 => Some(SampleKind::Int), _ => None },       // WAVE_FORMAT_PCM
+        3 => match bits { 32 | 64 => Some(SampleKind::Float), _ => None },              // WAVE_FORMAT_IEEE_FLOAT
+        0xFFFE => match subformat {
+            Some(g) if g == SUBTYPE_PCM => match bits { 8 | 16 | 24 | 32 => Some(SampleKind::Int), _ => None },
+            Some(g) if g == SUBTYPE_IEEE_FLOAT => match bits { 32 | 64 => Some(SampleKind::Float), _ => None },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Decode one sample from little-endian bytes to a float in [-1, 1]. `bits` is the container
+/// width in bits (8/16/24/32/64); `kind` is the encoding from `classify_format`.
+pub fn decode_sample(kind: SampleKind, bits: usize, bytes: &[u8]) -> f32 {
+    let v = match (kind, bits) {
+        (SampleKind::Int, 8) => (bytes.first().copied().unwrap_or(128) as f32 - 128.0) / 128.0,
+        (SampleKind::Int, 16) if bytes.len() >= 2 => i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32_768.0,
+        (SampleKind::Int, 24) if bytes.len() >= 3 => {
+            // Little-endian 24-bit two's complement: the top byte carries the sign.
+            let v = ((bytes[2] as i8 as i32) << 16) | ((bytes[1] as i32) << 8) | (bytes[0] as i32);
+            v as f32 / 8_388_608.0
+        }
+        (SampleKind::Int, 32) if bytes.len() >= 4 => i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32 / 2_147_483_648.0,
+        (SampleKind::Float, 32) if bytes.len() >= 4 => f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        (SampleKind::Float, 64) if bytes.len() >= 8 => f64::from_le_bytes(bytes[..8].try_into().unwrap()) as f32,
+        _ => return 0.0,
+    };
+    if v.is_nan() { 0.0 } else { v.clamp(-1.0, 1.0) }
+}
+
+/// Endpoint frame layout used to convert raw packets into stereo float.
+#[derive(Debug, Clone, Copy)]
+pub struct SampleLayout { pub channels: usize, pub block_align: usize, pub bits: usize, pub kind: SampleKind }
+
+/// Decode one endpoint frame at `frame_index` into (left, right). Mono is duplicated to both
+/// channels; extra channels beyond the first two are ignored.
+pub fn decode_frame(layout: &SampleLayout, bytes: &[u8], frame_index: usize) -> (f32, f32) {
+    let bps = (layout.bits / 8).max(1);
+    let channels = layout.channels.max(1);
+    let one = |ch: usize| -> f32 {
+        let ch = ch.min(channels - 1);
+        let Some(off) = frame_index.checked_mul(layout.block_align).and_then(|o| o.checked_add(ch * bps)) else { return 0.0; };
+        if off + bps > bytes.len() { return 0.0; }
+        decode_sample(layout.kind, layout.bits, &bytes[off..off + bps])
+    };
+    if channels == 1 { let m = one(0); (m, m) } else { (one(0), one(1)) }
+}
+
+/// What to do with one `IAudioCaptureClient::GetBuffer` result. Pure so it can be tested:
+/// a silent packet may legitimately have a null data pointer, and is still a packet that must
+/// be released with ReleaseBuffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketAction { Stop, Silence(u32), Convert(u32), Drop }
+
+pub fn classify_packet(get_ok: bool, frames: u32, flags: u32, data_is_null: bool) -> PacketAction {
+    if !get_ok || frames == 0 { return PacketAction::Stop; }
+    if (flags & 0x2) != 0 { return PacketAction::Silence(frames); } // AUDCLNT_BUFFERFLAGS_SILENT
+    if data_is_null { return PacketAction::Drop; }
+    PacketAction::Convert(frames)
+}
+
 /// A single WASAPI shared-mode stream with its endpoint mix format.
 struct Stream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     format: *mut WAVEFORMATEX,
-    channels: usize,
+    layout: SampleLayout,
     sample_rate: u32,
-    block_align: usize,
-    bits: usize,
-    float: bool,
     started: bool,
 }
 
@@ -137,7 +210,19 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
         let sample_rate = f.nSamplesPerSec.max(8_000);
         let block_align = (f.nBlockAlign as usize).max(1);
         let bits = f.wBitsPerSample as usize;
-        let float = f.wFormatTag == 3 || (f.wFormatTag == 0xFFFE && bits == 32); // IEEE float / extensible
+        let format_tag = f.wFormatTag;
+        let cb_size = f.cbSize as usize;
+        // WAVE_FORMAT_EXTENSIBLE (0xFFFE) carries the real encoding in SubFormat, not in the tag
+        // or the bit depth. WAVEFORMATEX is 18 bytes; WAVEFORMATEXTENSIBLE adds Samples (2),
+        // dwChannelMask (4) and SubFormat (16): SubFormat starts at byte offset 24.
+        let subformat: Option<[u8; 16]> = if format_tag == 0xFFFE && cb_size >= 22 {
+            let mut g = [0u8; 16];
+            std::ptr::copy_nonoverlapping((format as *const u8).add(24), g.as_mut_ptr(), 16);
+            Some(g)
+        } else { None };
+        let kind = classify_format(format_tag, bits as u16, subformat)
+            .ok_or_else(|| anyhow!("Unsupported audio format (tag 0x{:04X}, {} bits, {} channel(s)) - expected PCM or IEEE float", format_tag, bits, channels))?;
+        let layout = SampleLayout { channels, block_align, bits, kind };
         let flags = if loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
         // 200 ms shared buffer; enough cushion for the polling capture loop.
         client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, format, None)
@@ -145,31 +230,12 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
         let capture: IAudioCaptureClient = client.GetService().context("IAudioCaptureClient unavailable")?;
         client.Start().context("Audio capture could not start")?;
         Ok(Stream {
-            client, capture, format, channels, sample_rate, block_align, bits, float, started: true,
+            client, capture, format, layout, sample_rate, started: true,
         })
     }
 }
 
 impl Stream {
-    /// Read one endpoint frame as stereo float, clipping to [-1, 1].
-    fn frame(&self, bytes: &[u8], frame_index: usize) -> (f32, f32) {
-        let bps = (self.bits / 8).max(1);
-        let one = |ch: usize| -> f32 {
-            let ch = ch.min(self.channels - 1);
-            let off = frame_index * self.block_align + ch * bps;
-            if off + bps > bytes.len() { return 0.0; }
-            let v = match bps {
-                2 => i16::from_le_bytes([bytes[off], bytes[off + 1]]) as f32 / 32768.0,
-                3 => i32::from_le_bytes([0, bytes[off], bytes[off + 1], bytes[off + 2]]) as f32 / 8_388_608.0,
-                4 if self.float => f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]),
-                4 => i32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as f32 / 2_147_483_648.0,
-                _ => (*bytes.get(off).unwrap_or(&0) as f32 - 128.0) / 128.0,
-            };
-            v.clamp(-1.0, 1.0)
-        };
-        if self.channels == 1 { let m = one(0); (m, m) } else { (one(0), one(1)) }
-    }
-
     /// Drain available endpoint packets into `resampler` (a 48 kHz stereo FIFO).
     fn pump(&mut self, resampler: &mut Resampler, wait_if_empty: Option<std::time::Duration>) {
         let mut idle = 0;
@@ -178,31 +244,34 @@ impl Stream {
             let mut frames = 0u32;
             let mut flags = 0u32;
             let res = unsafe { self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) };
-            if res.is_err() || data.is_null() || frames == 0 {
-                if res.is_ok() && frames == 0 {
-                    // Nothing queued right now.
-                    if wait_if_empty.is_some() && idle < 6 {
+            match classify_packet(res.is_ok(), frames, flags, data.is_null()) {
+                PacketAction::Stop => {
+                    // Nothing queued right now: wait a few times for a packet to arrive.
+                    if res.is_ok() && frames == 0 && wait_if_empty.is_some() && idle < 6 {
                         idle += 1;
                         std::thread::sleep(wait_if_empty.unwrap_or(std::time::Duration::from_millis(4)));
                         continue;
                     }
+                    break;
                 }
-                break;
-            }
-            let silent = (flags & 0x2) != 0; // AUDCLNT_BUFFERFLAGS_SILENT
-            if silent {
-                resampler.push_silence(frames as usize, self.sample_rate, self.channels);
-            } else {
-                let bytes = unsafe { std::slice::from_raw_parts(data, frames as usize * self.block_align) };
-                let mut mono: Vec<(f32, f32)> = Vec::with_capacity(frames as usize);
-                for fi in 0..frames as usize { mono.push(self.frame(bytes, fi)); }
-                resampler.push_stereo(&mono, self.sample_rate, self.channels);
+                PacketAction::Silence(n) => {
+                    // Silent packets may have a null data pointer; they are still packets and
+                    // must be released, otherwise the capture queue can stall.
+                    resampler.push_silence(n as usize, self.sample_rate, self.layout.channels);
+                }
+                PacketAction::Drop => {
+                    // Non-silent packet without data: release it and skip it.
+                }
+                PacketAction::Convert(n) => {
+                    let bytes = unsafe { std::slice::from_raw_parts(data, n as usize * self.layout.block_align) };
+                    let mut mono: Vec<(f32, f32)> = Vec::with_capacity(n as usize);
+                    for fi in 0..n as usize { mono.push(decode_frame(&self.layout, bytes, fi)); }
+                    resampler.push_stereo(&mono, self.sample_rate, self.layout.channels);
+                }
             }
             unsafe { let _ = self.capture.ReleaseBuffer(frames); }
             if frames < 32 { break; }
         }
-        // If an endpoint stalls, inject silence at real-time rate so the mixer never deadlocks.
-        let _ = idle;
     }
 }
 
@@ -406,4 +475,105 @@ pub fn probe_capture(mic_name: &str) -> (bool, bool) {
     let mic = open_stream(false, mic_name).is_ok();
     let sys = open_stream(true, "").is_ok();
     (mic, sys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pcm_24bit_is_little_endian_signed_and_normalised() {
+        // 0 -> 0.0
+        assert_eq!(decode_sample(SampleKind::Int, 24, &[0x00, 0x00, 0x00]), 0.0);
+        // +max (0x7FFFFF) -> ~+1.0
+        assert!((decode_sample(SampleKind::Int, 24, &[0xFF, 0xFF, 0x7F]) - 0.9999999).abs() < 1e-6);
+        // -min (0x800000) -> -1.0
+        assert_eq!(decode_sample(SampleKind::Int, 24, &[0x00, 0x00, 0x80]), -1.0);
+        // -1 (0xFFFFFF) -> -1/8388608
+        assert!((decode_sample(SampleKind::Int, 24, &[0xFF, 0xFF, 0xFF]) + 1.0 / 8_388_608.0).abs() < 1e-9);
+        // +0x400000 -> +0.5 (0x40 in the top byte, little-endian)
+        assert!((decode_sample(SampleKind::Int, 24, &[0x00, 0x00, 0x40]) - 0.5).abs() < 1e-6);
+        // -0x400000 -> -0.5
+        assert!((decode_sample(SampleKind::Int, 24, &[0x00, 0x00, 0xC0]) + 0.5).abs() < 1e-6);
+        // The old decoder treated bytes as [0, b0, b1, b2]; verify that byte order is not used:
+        // [0xFF, 0x7F, 0x00] is +0x7FFF... no: 0x007FFF = +32767/8388608 (tiny positive).
+        let tiny = decode_sample(SampleKind::Int, 24, &[0xFF, 0x7F, 0x00]);
+        assert!(tiny > 0.0 && tiny < 0.01, "unexpected value {tiny}");
+    }
+
+    #[test]
+    fn pcm_16_and_32_bit_and_float_decode_correctly() {
+        assert_eq!(decode_sample(SampleKind::Int, 16, &[0x00, 0x00]), 0.0);
+        assert_eq!(decode_sample(SampleKind::Int, 16, &[0x00, 0x80]), -1.0);
+        assert!((decode_sample(SampleKind::Int, 16, &[0xFF, 0x7F]) - 0.9999695).abs() < 1e-4);
+        assert_eq!(decode_sample(SampleKind::Int, 32, &[0x00, 0x00, 0x00, 0x80]), -1.0);
+        assert!((decode_sample(SampleKind::Int, 32, &[0x00, 0x00, 0x00, 0x40]) - 0.5).abs() < 1e-6);
+        assert_eq!(decode_sample(SampleKind::Float, 32, &(-1.0f32).to_le_bytes()), -1.0);
+        assert!((decode_sample(SampleKind::Float, 32, &0.25f32.to_le_bytes()) - 0.25).abs() < 1e-6);
+        // Out-of-range float input is clamped, NaN becomes silence.
+        assert_eq!(decode_sample(SampleKind::Float, 32, &2.5f32.to_le_bytes()), 1.0);
+        assert_eq!(decode_sample(SampleKind::Float, 32, &f32::NAN.to_le_bytes()), 0.0);
+        assert!((decode_sample(SampleKind::Int, 8, &[0x80]) - 0.0).abs() < 1e-6);
+        assert_eq!(decode_sample(SampleKind::Int, 8, &[0x00]), -1.0);
+        assert!((decode_sample(SampleKind::Int, 8, &[0xFF]) - 127.0 / 128.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wave_format_extensible_uses_subformat_guid() {
+        // 32-bit extensible PCM must NOT be treated as float.
+        assert_eq!(classify_format(0xFFFE, 32, Some(SUBTYPE_PCM)), Some(SampleKind::Int));
+        assert_eq!(classify_format(0xFFFE, 32, Some(SUBTYPE_IEEE_FLOAT)), Some(SampleKind::Float));
+        assert_eq!(classify_format(0xFFFE, 24, Some(SUBTYPE_PCM)), Some(SampleKind::Int));
+        assert_eq!(classify_format(0xFFFE, 16, Some(SUBTYPE_PCM)), Some(SampleKind::Int));
+        // Unknown SubFormat, missing SubFormat or unsupported bit depth are rejected.
+        assert_eq!(classify_format(0xFFFE, 32, None), None);
+        assert_eq!(classify_format(0xFFFE, 32, Some([0u8; 16])), None);
+        assert_eq!(classify_format(0xFFFE, 24, Some(SUBTYPE_IEEE_FLOAT)), None);
+        // Classic tags.
+        assert_eq!(classify_format(1, 16, None), Some(SampleKind::Int));
+        assert_eq!(classify_format(1, 24, None), Some(SampleKind::Int));
+        assert_eq!(classify_format(1, 32, None), Some(SampleKind::Int));
+        assert_eq!(classify_format(3, 32, None), Some(SampleKind::Float));
+        assert_eq!(classify_format(2, 16, None), None);
+        assert_eq!(classify_format(1, 12, None), None);
+    }
+
+    #[test]
+    fn silent_packets_with_null_data_are_classified_for_release() {
+        // WASAPI loopback silent packet: flag 0x2, valid frame count, null data pointer.
+        assert_eq!(classify_packet(true, 480, 0x2, true), PacketAction::Silence(480));
+        assert_eq!(classify_packet(true, 480, 0x2, false), PacketAction::Silence(480));
+        assert_eq!(classify_packet(true, 480, 0x0, false), PacketAction::Convert(480));
+        assert_eq!(classify_packet(true, 480, 0x0, true), PacketAction::Drop);
+        assert_eq!(classify_packet(true, 0, 0x0, true), PacketAction::Stop);
+        assert_eq!(classify_packet(false, 480, 0x0, false), PacketAction::Stop);
+    }
+
+    #[test]
+    fn decode_frame_supports_mono_stereo_and_bounds() {
+        let stereo16 = SampleLayout { channels: 2, block_align: 4, bits: 16, kind: SampleKind::Int };
+        let bytes: Vec<u8> = [0x00i16, 0x4000, i16::MIN, 0x2000].iter().flat_map(|s| s.to_le_bytes()).collect();
+        let (l, r) = decode_frame(&stereo16, &bytes, 0);
+        assert!((l - 0.0).abs() < 1e-6 && (r - 0.5).abs() < 1e-4);
+        let (l, r) = decode_frame(&stereo16, &bytes, 1);
+        assert_eq!(l, -1.0);
+        assert!((r - 0.25).abs() < 1e-4);
+        // Out-of-range frame index returns silence rather than panicking.
+        assert_eq!(decode_frame(&stereo16, &bytes, 99), (0.0, 0.0));
+        assert_eq!(decode_frame(&stereo16, &bytes[..2], 0), (0.0, 0.0));
+        // Mono is duplicated to both channels.
+        let mono24 = SampleLayout { channels: 1, block_align: 3, bits: 24, kind: SampleKind::Int };
+        let (l, r) = decode_frame(&mono24, &[0x00, 0x00, 0x40], 0);
+        assert!((l - 0.5).abs() < 1e-6 && l == r);
+    }
+
+    #[test]
+    fn resampler_source_fifo_is_bounded() {
+        let mut rs = Resampler::new();
+        let frames: Vec<(f32, f32)> = (0..(SAMPLE_RATE as usize * 20)).map(|i| ((i % 100) as f32 / 100.0, 0.0)).collect();
+        rs.push_stereo(&frames, SAMPLE_RATE, 2);
+        assert!(rs.src.len() <= rs.max_src_frames * CHANNELS, "src FIFO grew past its bound: {}", rs.src.len());
+        rs.canonicalize();
+        assert!(rs.fifo.len() <= (rs.max_src_frames + 8) * CHANNELS);
+    }
 }

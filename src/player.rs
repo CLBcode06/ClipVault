@@ -150,6 +150,8 @@ pub struct ClipPlayer {
     pub muted: bool,
     pub has_audio: bool,
     pub audio_error: Option<String>,
+    /// Last playback/seek error (e.g. a decode failure after seeking); surfaced in the UI.
+    pub last_error: Option<String>,
     clock_started: Option<Instant>,
     clock_offset: f64,
     /// Short PCM16 playback queue (decoded ahead of the clock by a small margin).
@@ -239,7 +241,7 @@ impl ClipPlayer {
         }
         let mut player = Self {
             video, audio, audio_rate, audio_channels, duration, current_time: 0.0, width: 0, height: 0,
-            playing: false, ended: false, frame: None, muted: false, has_audio, audio_error,
+            playing: false, ended: false, frame: None, muted: false, has_audio, audio_error, last_error: None,
             clock_started: None, clock_offset: 0.0, pcm: Vec::new(), pcm_pos: 0, audio_thread: None, audio_eof: false,
             path: path.to_string_lossy().to_string(),
             diag: format!("video_rgb32_err={:?} display={}x{}", video_mt_err, display_size.0, display_size.1),
@@ -348,7 +350,9 @@ impl ClipPlayer {
         }
         self.clock_started = if self.playing { Some(Instant::now()) } else { None };
         self.ended = false;
-        self.decode_until(self.current_time, true);
+        // A decode failure after seeking leaves the frame at the old position: keep the error
+        // instead of silently dropping it (the UI shows `last_error`).
+        self.last_error = self.decode_until(self.current_time, true).err().map(|e| format!("Seek failed: {e}"));
         if let Some(a) = self.audio_thread.as_ref() { a.stop(); }
         self.pcm.clear(); self.pcm_pos = 0;
         if let Some(a) = self.audio.as_ref() {

@@ -8,11 +8,13 @@ mod engine;
 mod game;
 mod jpeg;
 mod library;
+mod log;
 mod models;
 mod player;
 mod png;
 mod replay;
 mod replay_memory;
+mod sync;
 mod ui;
 mod winrt;
 
@@ -28,6 +30,9 @@ fn resolve_root() -> PathBuf {
 }
 
 fn main() {
+    // The release build has no console (windows_subsystem = "windows"), so install the panic
+    // hook and diagnostic log as early as possible to leave a trace before any abort.
+    log::install_panic_hook();
     // Make the whole process per-monitor DPI aware before any window or capture call so window
     // rectangles, screen metrics and captured frame sizes are all in physical pixels (matching
     // WGC/DWM). Without this, GetWindowRect returns DPI-virtualized coordinates on scaled displays.
@@ -82,8 +87,13 @@ fn run(root_arg: Option<String>) -> Result<()> {
     let handle = std::thread::Builder::new().name("clipvault-ui".into()).stack_size(48 * 1024 * 1024).spawn(move || -> Result<()> {
         let root = root_arg.map(PathBuf::from).unwrap_or_else(resolve_root);
         std::fs::create_dir_all(&root)?;
+        log::init(&root);
         let _ = save_root_pointer(&root);
-        let engine = Engine::new(root.clone())?;
+        let engine = match Engine::new(root.clone()) {
+            Ok(engine) => engine,
+            Err(e) => { log::error(format!("ClipVault could not start: {e:#}")); return Err(e); }
+        };
+        log::info(format!("ClipVault {} started (library {})", env!("CARGO_PKG_VERSION"), root.display()));
         ui::run(engine, root)
     }).map_err(|e| anyhow::anyhow!("could not start UI thread: {e}"))?;
     handle.join().map_err(|_| anyhow::anyhow!("UI thread exited unexpectedly"))?
@@ -92,6 +102,7 @@ fn run(root_arg: Option<String>) -> Result<()> {
 fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     let root = root_arg.map(PathBuf::from).unwrap_or_else(default_library_root);
     std::fs::create_dir_all(&root)?;
+    log::init(&root);
     let engine = Engine::new(root.clone())?;
     let adapters = game::adapter_choices();
     let audio = audio::list_microphones();

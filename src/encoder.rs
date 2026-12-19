@@ -225,7 +225,10 @@ where
         let writer: IMFSinkWriter = MFCreateSinkWriterFromURL(windows::core::PCWSTR(wide.as_ptr()), None, &attrs)
             .context("MFCreateSinkWriterFromURL")?;
         let (stream, _is_h264) = configure_output(&writer, width, height, fps, bitrate_bps, prefer_h264)?;
-        let audio_stream = if audio.lock().map(|a| a.available()).unwrap_or(false) { configure_audio(&writer)? } else { None };
+        // Poison-safe: a poisoned audio lock is recovered and reported to the log, never treated
+        // as "no audio" (which silently produced a video-only clip).
+        let audio_available = crate::sync::lock_named(&audio, "audio capture state").available();
+        let audio_stream = if audio_available { configure_audio(&writer)? } else { None };
         writer.BeginWriting()?;
 
         let frame_dur = 10_000_000i64 / fps.max(1) as i64;
@@ -254,13 +257,14 @@ where
             if want <= 0 { return Ok(()); }
             want = want.min(crate::audio::SAMPLE_RATE as i64); // at most 1 s buffered per write
             let want = want as usize;
-            if let Ok(mut pipe) = audio_slot.lock() {
-                let pcm = pipe.next_chunk_now(want);
-                let ts = lead + audio_written * 10_000_000i64 / crate::audio::SAMPLE_RATE as i64;
-                let dur = want as i64 * 10_000_000i64 / crate::audio::SAMPLE_RATE as i64;
-                write_audio_sample(&writer, astream, &pcm, ts, dur)?;
-                audio_written += want as i64;
-            }
+            // Always write the audio chunk: a poisoned lock is recovered (and logged), not
+            // silently skipped, so the audio track does not drift out of sync with the video.
+            let mut pipe = crate::sync::lock_named(audio_slot, "audio capture state");
+            let pcm = pipe.next_chunk_now(want);
+            let ts = lead + audio_written * 10_000_000i64 / crate::audio::SAMPLE_RATE as i64;
+            let dur = want as i64 * 10_000_000i64 / crate::audio::SAMPLE_RATE as i64;
+            write_audio_sample(&writer, astream, &pcm, ts, dur)?;
+            audio_written += want as i64;
             Ok(())
         };
 

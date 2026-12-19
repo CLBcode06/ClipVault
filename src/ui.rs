@@ -2353,11 +2353,12 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
         let controls_h = d.sc(78);
         let stage_h = (viewer_h - controls_h).max(d.sc(80));
         // Copy out the display state we need; keep the player borrowed only briefly.
-        let (frame_opt, playing, ended, muted, has_audio, duration, current_time) = {
+        let (frame_opt, playing, ended, muted, has_audio, duration, current_time, player_error) = {
             let (_, ps) = st.player.as_mut().unwrap();
             let f = ps.player.frame.as_ref().map(|f| (f.width, f.height, f.bgra.clone()));
-            (f, ps.player.playing, ps.player.ended, ps.player.muted, ps.player.has_audio, ps.player.duration.max(0.0), ps.player.current_time)
+            (f, ps.player.playing, ps.player.ended, ps.player.muted, ps.player.has_audio, ps.player.duration.max(0.0), ps.player.current_time, ps.player.last_error.clone())
         };
+        if let Some(e) = &player_error { d.text_center(e, vx, vy + d.sc(10), vw, d.sc(24), &d.fonts.small, RED); }
         let center_hit = rect(vx + vw / 2 - d.sc(34), vy + stage_h / 2 - d.sc(34), d.sc(68), d.sc(68));
         if let Some((fw, fh, bgra)) = frame_opt {
             let (iw, ih) = fit_size(fw, fh, (vw - d.sc(8)).max(1) as u32, (stage_h - d.sc(8)).max(1) as u32);
