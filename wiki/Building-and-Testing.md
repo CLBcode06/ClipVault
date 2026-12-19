@@ -92,3 +92,19 @@ Foundation decoder as the in-app player.
   release-optimized Media Foundation and GDI code paths.
 - `--root` and the self-test accept any folder; tests never touch the default library unless run
   without `--root`.
+
+
+## Replay memory efficiency tests
+
+The replay memory-efficiency branch adds unit tests in `src/replay.rs`:
+
+- `drain_moves_queue_allocations_out_of_live_buffer` verifies draining transfers the queue allocations and preserves the buffered JPEG/audio payloads and byte count.
+- `drain_preserves_frame_audio_pairing_and_timing` verifies chronological pairing and the reported duration/FPS survive draining.
+
+Run the full suite on Windows with:
+
+```powershell
+cargo test --locked
+```
+
+A GitHub Actions workflow also runs this command on Windows for pushes and pull requests. The tests are committed but must pass in CI before the branch should be merged. The changes do not alter capture cadence, image dimensions, JPEG quality, encoder bitrate, or audio format.
