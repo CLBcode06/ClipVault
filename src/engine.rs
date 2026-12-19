@@ -629,16 +629,17 @@ impl Engine {
             let now_us = clock_start.elapsed().as_micros() as u64;
             // Audio for this frame: one nominal chunk at a fixed rate, or the real elapsed
             // samples at Unlimited (bounded to one second so a stall cannot balloon a chunk).
-            // Use elapsed capture time for audio chunk sizing at every FPS. This keeps
-            // the audio track aligned with capture-clock video timestamps when a frame stalls.
-            let elapsed_us = last_pts_us
-                .map(|last| now_us.saturating_sub(last))
-                .unwrap_or(1_000_000 / nominal_fps as u64);
-            let want_frames = (elapsed_us
-                .saturating_mul(crate::audio::SAMPLE_RATE as u64)
-                / 1_000_000)
-                .max(1)
-                .min(crate::audio::SAMPLE_RATE as u64) as usize;
+            // Audio for this frame: one nominal chunk at a fixed rate, or the real elapsed
+            // samples at Unlimited (bounded to one second so a stall cannot balloon a chunk).
+            let want_frames = if unlimited {
+                (((now_us.saturating_sub(last_pts_us)) as usize
+                    * crate::audio::SAMPLE_RATE as usize
+                    / 1_000_000)
+                    .max(1))
+                .min(crate::audio::SAMPLE_RATE as usize)
+            } else {
+                chunk_frames
+            };
             pcm_f32.clear();
             // A poisoned audio lock is recovered and logged instead of silently dropping the
             // audio track to silence.
@@ -773,15 +774,16 @@ impl Engine {
                 }
             }
             let now_us = clock_start.elapsed().as_micros() as u64;
-            let want_frames = if unlimited {
-                (((now_us.saturating_sub(last_pts_us)) as usize
-                    * crate::audio::SAMPLE_RATE as usize
-                    / 1_000_000)
-                    .max(1))
-                .min(crate::audio::SAMPLE_RATE as usize)
-            } else {
-                chunk_frames
-            };
+            // Use elapsed capture time for audio chunk sizing at every FPS. This keeps
+            // the audio track aligned with capture-clock video timestamps when a frame stalls.
+            let elapsed_us = last_pts_us
+                .map(|last| now_us.saturating_sub(last))
+                .unwrap_or(1_000_000 / nominal_fps as u64);
+            let want_frames = (elapsed_us
+                .saturating_mul(crate::audio::SAMPLE_RATE as u64)
+                / 1_000_000)
+                .max(1)
+                .min(crate::audio::SAMPLE_RATE as u64) as usize;
             pcm_f32.clear();
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
             pcm_f32.extend_from_slice(&a.next_chunk(want_frames));
