@@ -2,7 +2,7 @@
 
 All notable changes to ClipVault are documented here.
 
-## [Unreleased] - Comprehensive memory optimisation
+## [0.1.3] - Comprehensive memory optimisation
 
 Branch `perf/comprehensive-memory-optimisation`. See `docs/memory-optimisation.md` (Phase 0
 baseline) and `docs/memory-benchmarks.md` (Phase 3 results).

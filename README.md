@@ -1,4 +1,4 @@
-# ClipVault
+﻿# ClipVault
 
 ClipVault is a lightweight native Windows capture companion: it detects the game, browser page,
 or app in the foreground, records clips and screenshots, and files them into a per-game/per-space
@@ -65,7 +65,7 @@ Earlier builds used up to ~4 GB during long recordings because the sink writer r
 and WGC live capture preferred HEVC (slow software encode); both are fixed, and recordings now
 use H.264 by default when available.
 
-## Replay memory optimisation (unreleased, branch `perf/comprehensive-memory-optimisation`)
+## Replay memory optimisation (v0.1.3)
 
 Replay data (compressed frames + audio PCM) is accounted against one shared 96 MiB budget
 covering both the live buffer and any F8 save job in flight; the drain stays charged until the
@@ -86,21 +86,21 @@ Replay saving avoids temporary queue copies and reuses an audio PCM scratch buff
 See [CHANGELOG.md](CHANGELOG.md) for full details. Highlights from the
 `fix/capture-reliability` branch:
 
-- **Replay buffer follows target changes correctly** — a new window handle *or* a changed window
+- **Replay buffer follows target changes correctly** â€” a new window handle *or* a changed window
   title now starts a fresh buffer segment (previously both had to change, so switching tabs or
   pages could leave F8 pointing at stale footage).
-- **Multi-monitor capture origins fixed** — Desktop Duplication crops relative to the selected
+- **Multi-monitor capture origins fixed** â€” Desktop Duplication crops relative to the selected
   DXGI output's real desktop origin, and the GDI fallback keeps negative screen coordinates, so
   monitors left of or above the primary display capture the right region.
-- **Recoverable settings/library writes** — unique temp files, backup + restore on failure
+- **Recoverable settings/library writes** â€” unique temp files, backup + restore on failure
   instead of deleting the previous file first.
-- **Strict self-test** — a failed required check (screenshot, live clip, player, replay save)
+- **Strict self-test** â€” a failed required check (screenshot, live clip, player, replay save)
   now makes `--self-test` print a failure summary to stderr and exit non-zero.
 
 ## Important limits
 
 - Clips are H.264/HEVC + AAC MP4; "lossless" applies to screenshots (PNG) and to the in-memory
-  replay buffer only in the sense that audio is PCM — buffered frames use JPEG compression.
+  replay buffer only in the sense that audio is PCM â€” buffered frames use JPEG compression.
 - Encoder selection is a preference: if H.264 is unavailable for the active resolution the app
   may fall back to HEVC (or vice versa) rather than lose the recording.
 - GPU selection is saved and displayed, and the capture layer attempts to use the requested
