@@ -386,22 +386,44 @@ pub fn encode_replay_to_mp4(
         let audio_stream = if has_audio { configure_audio(&writer)? } else { None };
         writer.BeginWriting()?;
         let frame_dur = 10_000_000i64 / fps as i64;
-        let mut written_frames: i64 = 0;
-        for bf in drain.frames.iter() {
-            if bf.width < width || bf.height < height { continue; }
-            let Ok((fw, fh, bgra)) = crate::jpeg::decode_jpeg(&bf.jpeg) else { continue; };
-            if fw < width || fh < height { continue; }
-            let ts = written_frames * frame_dur;
-            write_nv12_sample(&writer, stream, width, height, &bgra, (fw * 4) as usize, ts, frame_dur)?;
-            written_frames += 1;
+        // Every buffered frame slot i owns timestamp i * frame_dur, and audio chunk i is
+        // paired with slot i. A slot whose JPEG fails to decode (or is smaller than the
+        // encoder surface) is filled by repeating the most recent good frame, so the video
+        // timeline keeps its original timing and audio never shifts against video.
+        let mut last_good: Option<usize> = None;
+        for (i, bf) in drain.frames.iter().enumerate() {
+            let ts = i as i64 * frame_dur;
+            let decoded = if bf.width >= width && bf.height >= height {
+                crate::jpeg::decode_jpeg(&bf.jpeg).ok().filter(|(fw, fh, _)| *fw >= width && *fh >= height)
+            } else { None };
+            match decoded {
+                Some((fw, fh, bgra)) => {
+                    write_nv12_sample(&writer, stream, width, height, &bgra, (fw * 4) as usize, ts, frame_dur)?;
+                    last_good = Some(i);
+                }
+                None => {
+                    // Repeat the previous good frame for this slot (decoded again so only one
+                    // uncompressed frame is in memory at a time). Slots before the first good
+                    // frame have no picture to repeat and are left empty.
+                    if let Some(prev) = last_good {
+                        if let Ok((fw, fh, bgra)) = crate::jpeg::decode_jpeg(&drain.frames[prev].jpeg) {
+                            if fw >= width && fh >= height {
+                                write_nv12_sample(&writer, stream, width, height, &bgra, (fw * 4) as usize, ts, frame_dur)?;
+                            }
+                        }
+                    }
+                }
+            }
         }
         if let Some(astream) = audio_stream {
             let audio_dur = 10_000_000i64 * chunk_frames as i64 / crate::audio::SAMPLE_RATE as i64;
             // Reuse one scratch allocation for all chunks rather than cloning a fresh Vec for
             // every audio sample. The PCM values, padding, timestamps and encoded output stay
-            // identical; only the temporary allocation pattern changes.
+            // identical; only the temporary allocation pattern changes. Take one chunk per
+            // frame slot so chunk i always stays on slot i's timestamp.
             let mut pcm = Vec::new();
-            for (i, chunk) in drain.audio.iter().take(written_frames.max(0) as usize).enumerate() {
+            let slots = drain.frames.len();
+            for (i, chunk) in drain.audio.iter().take(slots).enumerate() {
                 crate::replay_memory::reuse_audio_chunk(&mut pcm, chunk, chunk_frames * 2);
                 write_audio_i16(&writer, astream, &pcm, i as i64 * audio_dur, audio_dur)?;
             }
@@ -435,3 +457,43 @@ fn write_audio_i16(writer: &IMFSinkWriter, stream: u32, pcm: &[i16], timestamp: 
 /// the recording layer already knows the measured duration and the library uses that value.
 #[allow(dead_code)]
 pub fn mf_h264_guid() -> GUID { MFVideoFormat_H264 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::Frame;
+    use crate::replay::ReplayBuffer;
+
+    fn solid_frame(w: u32, h: u32, color: [u8; 3]) -> Frame {
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for px in bgra.chunks_exact_mut(4) {
+            px[0] = color[0]; px[1] = color[1]; px[2] = color[2]; px[3] = 255;
+        }
+        Frame { width: w, height: h, bgra, stride: (w * 4) as usize }
+    }
+
+    #[test]
+    fn replay_encode_keeps_timeline_and_audio_paired_when_frames_are_bad() {
+        let fps = 15u32;
+        let n = 10usize;
+        let mut buffer = ReplayBuffer::new(5.0, fps, 320, 240);
+        for i in 0..n {
+            let frame = if i == 6 { solid_frame(160, 120, [20, 200, 20]) } else { solid_frame(320, 240, [(i * 20) as u8, 40, 200]) };
+            buffer.push(&frame, vec![(i as i16) * 100; 3200]);
+        }
+        let mut drain = buffer.drain();
+        // Corrupt one frame's JPEG so it cannot be decoded.
+        drain.frames[3].jpeg = vec![0xff, 0xd8, 0x00, 0x01, 0x02, 0x03];
+        let dir = std::env::temp_dir().join(format!("clipvault-encoder-test-{}-{}", std::process::id(), crate::library::now_millis()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("replay.mp4");
+        encode_replay_to_mp4(&out, &drain, 4_000_000, true).expect("encode replay");
+        let player = crate::player::ClipPlayer::open(&out).expect("open encoded clip");
+        let expected = n as f64 / fps as f64;
+        assert!(player.has_audio, "audio track missing");
+        assert!((player.duration - expected).abs() <= 0.12, "duration {:.3}s should stay close to {:.3}s (bad frames must not shorten the timeline)", player.duration, expected);
+        assert_eq!((player.width, player.height), (320, 240));
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
