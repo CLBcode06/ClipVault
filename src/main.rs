@@ -309,6 +309,21 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
                 )
             })
         });
+        let enc_info = engine.replay_encoded_buffer.lock().ok().and_then(|b| {
+            b.as_ref().map(|b| {
+                let g = b.lock().unwrap();
+                (
+                    g.video_count(),
+                    g.audio_count(),
+                    g.current_seconds(),
+                    g.buffered_bytes(),
+                    g.has_keyframe(),
+                )
+            })
+        });
+        lines.push(format!(
+            "replay_encoded_buffer(frames,audio,seconds,bytes,key)={enc_info:?}"
+        ));
         let started = engine.capture_replay_clip();
         lines.push(format!("replay_buffer_started={started} replay_elapsed={:.1} buffer(frames,seconds,fps,bytes)={:?} shared_accounted={} budget={}", engine.snapshot().replay_elapsed, buf_info, engine.replay_memory.accounted(), engine.replay_memory.budget()));
         if !started {

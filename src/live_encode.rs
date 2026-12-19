@@ -345,8 +345,13 @@ impl VideoEncoder {
         Ok(samples)
     }
 
-    /// Encode one BGRA frame. Returns the finished access units (usually one).
+    /// Encode one BGRA frame. Returns the finished access units (usually one), or an empty
+    /// vector when the frame is too small for the encoder surface (it is skipped, never encoded
+    /// from partially valid memory).
     pub fn encode(&mut self, bgra: &[u8], stride: usize) -> Result<Vec<EncodedSample>> {
+        if stride < self.width as usize * 4 || bgra.len() < stride * self.height as usize {
+            return Ok(Vec::new());
+        }
         bgra_to_nv12(bgra, stride, self.width, self.height, &mut self.nv12);
         unsafe {
             let buffer = MFCreateMemoryBuffer(self.nv12.len() as u32)?;

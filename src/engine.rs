@@ -775,6 +775,18 @@ impl Engine {
                     // nominal: use frame index * frame dur; approximate with now
                     (now_us as i64 / 100) * 100
                 };
+                // The capture can be a different size than the requested output (a window
+                // resized, DPI, or a clamped rect). Recreate the encoder on size change and
+                // clear the ring so a stream never mixes dimensions.
+                let (ew, eh) = crate::encoder::enc_size(f.width, f.height, 0, 0);
+                if ew != video_enc.width() || eh != video_enc.height() {
+                    if let Ok(ve) = VideoEncoder::new(ew, eh, nominal_fps, bitrate, true) {
+                        video_enc = ve;
+                        let mut b = crate::sync::lock(&buffer);
+                        b.clear();
+                        b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
+                    }
+                }
                 // Encode video. The encoder's own timestamps are kept (they are monotonic and
                 // already account for reordering); the ring rebases them when drained.
                 if let Ok(vid_samples) = video_enc.encode(&f.bgra, f.stride) {
