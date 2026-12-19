@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(decoded.len(), bgra.len());
         // JPEG is lossy, so just check the average per-channel error is small.
         let mut err: u64 = 0;
-        for (a, b) in bgra.chunks_exact(4).zip(decoded.chunks_exact(4)) {
+        for (a, b) in bgra.as_chunks::<4>().0.iter().zip(decoded.as_chunks::<4>().0.iter()) {
             for c in 0..3 { err += (a[c] as i32 - b[c] as i32).unsigned_abs() as u64; }
         }
         let mean = err as f64 / (w as f64 * h as f64 * 3.0);

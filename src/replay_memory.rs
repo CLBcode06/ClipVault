@@ -46,7 +46,7 @@ pub(crate) fn reuse_audio_chunk(scratch: &mut Vec<i16>, chunk: &[i16], target_sa
 }
 
 /// Bytes charged for an audio chunk held in the replay buffer or a save job (i16 PCM).
-pub fn audio_bytes(chunk: &[i16]) -> usize { chunk.len() * std::mem::size_of::<i16>() }
+pub fn audio_bytes(chunk: &[i16]) -> usize { std::mem::size_of_val(chunk) }
 
 /// Bytes charged for a compressed frame.
 pub fn frame_bytes(frame: &[u8]) -> usize { frame.len() }

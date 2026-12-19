@@ -90,7 +90,7 @@ pub fn find_adapter(gpu: &str) -> Option<IDXGIAdapter1> {
             i += 1;
             if i > 32 { break; }
         }
-        return best.map(|(_, a)| a);
+        best.map(|(_, a)| a)
     }
 }
 
@@ -590,63 +590,6 @@ pub fn classify_acquire_error(is_err: bool, hresult: u32) -> ProbeAction {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{crop_bounds, classify_acquire_error, ProbeAction};
-
-    #[test]
-    fn crop_bounds_rounds_to_even_and_clamps() {
-        assert_eq!(crop_bounds(1920, 1080, 10, 20, 800, 600), Some((10, 20, 800, 600)));
-        assert_eq!(crop_bounds(1920, 1080, 10, 20, 801, 601), Some((10, 20, 800, 600)));
-        // Crop extending past the right/bottom edge is clamped to the source.
-        assert_eq!(crop_bounds(1920, 1080, 1900, 1070, 100, 100), Some((1900, 1070, 20, 10)));
-        // Negative origin: the rectangle [cx, cx + cw) intersects the source => width is
-        // cw + cx (95 -> 94 even), NOT the full requested 100 (the old clamp-to-zero bug).
-        assert_eq!(crop_bounds(1920, 1080, -5, -5, 100, 100), Some((0, 0, 94, 94)));
-        // Anchored on the right/bottom edge with a negative origin: full source retained.
-        assert_eq!(crop_bounds(1920, 1080, -100, -50, 2020, 1130), Some((0, 0, 1920, 1080)));
-        // Spanning the whole left edge to the middle of the source.
-        assert_eq!(crop_bounds(1000, 800, -200, -100, 700, 500), Some((0, 0, 500, 400)));
-        // Odd intersection width rounds down after intersection (97 -> 96).
-        assert_eq!(crop_bounds(1920, 1080, -3, 0, 100, 100), Some((0, 0, 96, 100)));
-        // Outside the source or degenerate: no frame.
-        assert_eq!(crop_bounds(1920, 1080, 1920, 0, 100, 100), None);
-        assert_eq!(crop_bounds(1920, 1080, 0, 0, 1, 100), None);
-        assert_eq!(crop_bounds(1920, 1080, -100, 0, 100, 100), None);
-        assert_eq!(crop_bounds(1920, 1080, 0, -50, 100, 50), None);
-        assert_eq!(crop_bounds(1920, 1080, 0, 0, 0, 100), None);
-        assert_eq!(crop_bounds(1920, 1080, i32::MIN, i32::MIN, 100, 100), None);
-        // Overflowing right/bottom edge is clamped with i64 arithmetic instead of wrapping.
-        assert_eq!(crop_bounds(1920, 1080, i32::MAX, 0, u32::MAX, 100), None);
-        assert_eq!(crop_bounds(1920, 1080, 1900, 0, u32::MAX, 100), Some((1900, 0, 20, 100)));
-    }
-
-    #[test]
-    fn acquire_errors_classify_timeout_access_lost_and_fatal() {
-        // DXGI_ERROR_WAIT_TIMEOUT = 0x887A0027
-        assert_eq!(classify_acquire_error(true, 0x887A0027), ProbeAction::Retry);
-        // DXGI_ERROR_ACCESS_LOST = 0x887A0026 -> recreate the duplication
-        assert_eq!(classify_acquire_error(true, 0x887A0026), ProbeAction::Recreate);
-        // DXGI_ERROR_DEVICE_REMOVED = 0x887A0005 / RESET 0x887A0007 / INVALID_CALL 0x887A0001 -> fatal
-        assert_eq!(classify_acquire_error(true, 0x887A0005), ProbeAction::Fatal);
-        assert_eq!(classify_acquire_error(true, 0x887A0007), ProbeAction::Fatal);
-        assert_eq!(classify_acquire_error(true, 0x887A0001), ProbeAction::Fatal);
-        // Any other error is fatal rather than silently treated as a timeout.
-        assert_eq!(classify_acquire_error(true, 0x80004005), ProbeAction::Fatal);
-        // HRESULT is only inspected for failures; a success never retries.
-        assert_eq!(classify_acquire_error(false, 0x887A0027), ProbeAction::GotFrame);
-    }
-
-    #[test]
-    fn wgc_pool_size_tracks_content_size_and_stays_even() {
-        assert_eq!(super::pool_size_for(1280, 720), (1280, 720));
-        assert_eq!(super::pool_size_for(1281, 721), (1282, 722));
-        assert_eq!(super::pool_size_for(0, 0), (2, 2));
-        assert_eq!(super::pool_size_for(1, 1), (2, 2));
-        assert_eq!(super::pool_size_for(1920, 1080), (1920, 1080));
-        assert_eq!(super::pool_size_for(3840, 2160), (3840, 2160));
-    }
-}
 
 pub struct RecorderConfig {
     pub hwnd: isize,
@@ -768,4 +711,62 @@ pub fn write_gdi_screenshot(out_path: &Path, w: i32, h: i32, x: i32, y: i32) -> 
     let frame = gdi_capture(w, h, x, y)?;
     crate::png::encode_png_from_bgra_opaque(frame.width, frame.height, &frame.bgra, frame.stride, out_path)?;
     Ok((frame.width, frame.height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{crop_bounds, classify_acquire_error, ProbeAction};
+
+    #[test]
+    fn crop_bounds_rounds_to_even_and_clamps() {
+        assert_eq!(crop_bounds(1920, 1080, 10, 20, 800, 600), Some((10, 20, 800, 600)));
+        assert_eq!(crop_bounds(1920, 1080, 10, 20, 801, 601), Some((10, 20, 800, 600)));
+        // Crop extending past the right/bottom edge is clamped to the source.
+        assert_eq!(crop_bounds(1920, 1080, 1900, 1070, 100, 100), Some((1900, 1070, 20, 10)));
+        // Negative origin: the rectangle [cx, cx + cw) intersects the source => width is
+        // cw + cx (95 -> 94 even), NOT the full requested 100 (the old clamp-to-zero bug).
+        assert_eq!(crop_bounds(1920, 1080, -5, -5, 100, 100), Some((0, 0, 94, 94)));
+        // Anchored on the right/bottom edge with a negative origin: full source retained.
+        assert_eq!(crop_bounds(1920, 1080, -100, -50, 2020, 1130), Some((0, 0, 1920, 1080)));
+        // Spanning the whole left edge to the middle of the source.
+        assert_eq!(crop_bounds(1000, 800, -200, -100, 700, 500), Some((0, 0, 500, 400)));
+        // Odd intersection width rounds down after intersection (97 -> 96).
+        assert_eq!(crop_bounds(1920, 1080, -3, 0, 100, 100), Some((0, 0, 96, 100)));
+        // Outside the source or degenerate: no frame.
+        assert_eq!(crop_bounds(1920, 1080, 1920, 0, 100, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, 0, 0, 1, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, -100, 0, 100, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, 0, -50, 100, 50), None);
+        assert_eq!(crop_bounds(1920, 1080, 0, 0, 0, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, i32::MIN, i32::MIN, 100, 100), None);
+        // Overflowing right/bottom edge is clamped with i64 arithmetic instead of wrapping.
+        assert_eq!(crop_bounds(1920, 1080, i32::MAX, 0, u32::MAX, 100), None);
+        assert_eq!(crop_bounds(1920, 1080, 1900, 0, u32::MAX, 100), Some((1900, 0, 20, 100)));
+    }
+
+    #[test]
+    fn acquire_errors_classify_timeout_access_lost_and_fatal() {
+        // DXGI_ERROR_WAIT_TIMEOUT = 0x887A0027
+        assert_eq!(classify_acquire_error(true, 0x887A0027), ProbeAction::Retry);
+        // DXGI_ERROR_ACCESS_LOST = 0x887A0026 -> recreate the duplication
+        assert_eq!(classify_acquire_error(true, 0x887A0026), ProbeAction::Recreate);
+        // DXGI_ERROR_DEVICE_REMOVED = 0x887A0005 / RESET 0x887A0007 / INVALID_CALL 0x887A0001 -> fatal
+        assert_eq!(classify_acquire_error(true, 0x887A0005), ProbeAction::Fatal);
+        assert_eq!(classify_acquire_error(true, 0x887A0007), ProbeAction::Fatal);
+        assert_eq!(classify_acquire_error(true, 0x887A0001), ProbeAction::Fatal);
+        // Any other error is fatal rather than silently treated as a timeout.
+        assert_eq!(classify_acquire_error(true, 0x80004005), ProbeAction::Fatal);
+        // HRESULT is only inspected for failures; a success never retries.
+        assert_eq!(classify_acquire_error(false, 0x887A0027), ProbeAction::GotFrame);
+    }
+
+    #[test]
+    fn wgc_pool_size_tracks_content_size_and_stays_even() {
+        assert_eq!(super::pool_size_for(1280, 720), (1280, 720));
+        assert_eq!(super::pool_size_for(1281, 721), (1282, 722));
+        assert_eq!(super::pool_size_for(0, 0), (2, 2));
+        assert_eq!(super::pool_size_for(1, 1), (2, 2));
+        assert_eq!(super::pool_size_for(1920, 1080), (1920, 1080));
+        assert_eq!(super::pool_size_for(3840, 2160), (3840, 2160));
+    }
 }

@@ -282,7 +282,7 @@ impl Library {
         let temp = self.temp_dir();
         let Ok(entries) = fs::read_dir(&temp) else { return; };
         let mut parts: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| {
-            p.is_file() && p.file_name().and_then(|n| n.to_str()).map(partial_recording_pid).flatten().is_some()
+            p.is_file() && p.file_name().and_then(|n| n.to_str()).and_then(partial_recording_pid).is_some()
         }).collect();
         parts.sort();
         for path in parts {
@@ -497,7 +497,7 @@ impl Library {
     pub fn rel_from_root(&self, path: &Path) -> String {
         // Prefer a path relative to CaptureLibrary/Captures so metadata stays portable even if
         // the library folder is moved to another drive.
-        if let Ok(rel) = path.strip_prefix(&self.captures_parent()) { return format!("Captures/{}", rel.to_string_lossy().replace('\\', "/")); }
+        if let Ok(rel) = path.strip_prefix(self.captures_parent()) { return format!("Captures/{}", rel.to_string_lossy().replace('\\', "/")); }
         path.strip_prefix(&self.working_dir).unwrap_or(path).to_string_lossy().to_string()
     }
     pub fn enforce_storage(&mut self, protected: &str) -> Vec<String> {
@@ -1077,8 +1077,7 @@ mod tests {
         let root = temp_root("atomic");
         let target = root.join("settings.json");
         write_json(&target, &Settings::default()).unwrap();
-        let mut s = Settings::default();
-        s.max_clip_seconds = 17;
+        let s = Settings { max_clip_seconds: 17, ..Settings::default() };
         write_json(&target, &s).unwrap();
         let back: Settings = match read_json_checked(&target) { JsonRead::Found(v) => v, _ => panic!("settings unreadable") };
         assert_eq!(back.max_clip_seconds, 17);

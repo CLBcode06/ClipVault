@@ -70,9 +70,7 @@ impl WaveOut {
         if bytes.is_empty() { return; }
         unsafe {
             let mut copy = bytes.to_vec();
-            let mut hdr = WAVEHDR::default();
-            hdr.lpData = windows::core::PSTR(copy.as_mut_ptr());
-            hdr.dwBufferLength = copy.len() as u32;
+            let mut hdr = WAVEHDR { lpData: windows::core::PSTR(copy.as_mut_ptr()), dwBufferLength: copy.len() as u32, ..Default::default() };
             if waveOutPrepareHeader(self.handle, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32) != 0 { return; }
             if waveOutWrite(self.handle, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32) != 0 { return; }
             let start = Instant::now();
@@ -507,11 +505,11 @@ fn bgra_from_rgb32(src: &[u8], width: u32, height: u32, stride: i32) -> Option<V
             let start = sy * src_stride;
             out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(&src[start..start + row_bytes]);
         }
-        for px in out.chunks_exact_mut(4) { px[3] = 255; }
+        for px in out.as_chunks_mut::<4>().0 { px[3] = 255; }
         Some(out)
     } else if stride == 0 && src.len() >= total {
         let mut out = src[..total].to_vec();
-        for px in out.chunks_exact_mut(4) { px[3] = 255; }
+        for px in out.as_chunks_mut::<4>().0 { px[3] = 255; }
         Some(out)
     } else { None }
 }

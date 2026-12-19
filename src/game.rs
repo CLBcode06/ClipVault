@@ -69,11 +69,8 @@ fn is_shell_window(class: &str) -> bool {
 
 fn detect_browser(exe: &str, title: &str) -> Option<String> {
     let exe_l = exe.to_ascii_lowercase();
-    let browser = if matches!(exe_l.as_str(), "chrome.exe" | "msedge.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" | "arc.exe") {
-        true
-    } else if exe_l == "firefox.exe" {
-        true
-    } else { false };
+    let browser = matches!(exe_l.as_str(), "chrome.exe" | "msedge.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" | "arc.exe")
+        || exe_l == "firefox.exe";
     if !browser {
         // Browsers hosted by an application frame (Windows 8/10 UWP) are identified by title suffix.
         let t = title.to_ascii_lowercase();

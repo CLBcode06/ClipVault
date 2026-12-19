@@ -58,7 +58,7 @@ fn stop_and_read() -> (usize, usize) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let chunks = args.get(0).and_then(|v| v.parse().ok()).unwrap_or(300usize);
+    let chunks = args.first().and_then(|v| v.parse().ok()).unwrap_or(300usize);
     let source_samples = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(3200usize);
     let target_samples = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(6400usize);
     assert!(chunks > 0 && source_samples > 0 && target_samples >= source_samples);

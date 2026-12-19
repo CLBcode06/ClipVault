@@ -83,7 +83,7 @@ fn configure_output(writer: &IMFSinkWriter, width: u32, height: u32, fps: u32, b
         // HEVC encoder works; try H.264 first when requested, then HEVC, and strictly honour an
         // explicit H.265 preference before falling back.
         if prefer_h264 {
-            match try_codec(true) { Ok(s) => return Ok((s, true)), Err(_) => {} }
+            if let Ok(s) = try_codec(true) { return Ok((s, true)); }
             match try_codec(false) { Ok(s) => return Ok((s, false)), Err(e) => return Err(anyhow!("No H.264/HEVC encoder available: {e}")) }
         }
         // Explicit H.265 is still allowed to fall back so a recording is never lost.
@@ -91,6 +91,8 @@ fn configure_output(writer: &IMFSinkWriter, width: u32, height: u32, fps: u32, b
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn write_nv12_sample(writer: &IMFSinkWriter, stream: u32, width: u32, height: u32, bgra: &[u8], stride: usize, timestamp: i64, duration: i64) -> Result<()> {
     let y_size = (width as usize * height as usize) as u32;
     let uv_size = ((width as usize * height as usize) / 2) as u32;
@@ -186,6 +188,8 @@ fn configure_audio(writer: &IMFSinkWriter) -> Result<Option<u32>> {
 /// Record until the duration elapses or stop is set. `grab` provides BGRA frames.
 /// `stop_note` receives a human-readable reason when the recording ended early for an external
 /// reason (currently only the disk-space guard); the clip is still finalized and saved.
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 pub fn record_to_mp4<F>(
     out_path: &Path,
     duration: f64,
@@ -213,8 +217,7 @@ where
     // captured frames (e.g. WGC window textures) can be any size. Encode the largest top-left
     // 16-aligned area that fits the captured frame; `write_nv12_sample` only reads `width`
     // columns from each stride-wide row, so no crop copy is needed.
-    let (width, height) = enc_size(first.width, first.height, fallback_w.max(0) as u32, fallback_h.max(0) as u32);
-    let _ = (fallback_w, fallback_h);
+    let (width, height) = enc_size(first.width, first.height, fallback_w, fallback_h);
     let frames_per_audio_chunk = (crate::audio::SAMPLE_RATE / fps.max(1)).max(1);
     let audio_index: i64 = 0;
 
@@ -433,7 +436,7 @@ mod tests {
 
     fn solid_frame(w: u32, h: u32, color: [u8; 3]) -> Frame {
         let mut bgra = vec![0u8; (w * h * 4) as usize];
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px[0] = color[0]; px[1] = color[1]; px[2] = color[2]; px[3] = 255;
         }
         Frame { width: w, height: h, bgra, stride: (w * 4) as usize }

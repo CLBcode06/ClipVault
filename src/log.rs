@@ -40,9 +40,7 @@ pub fn sanitize_message(message: &str) -> String {
     let cleaned: String = message
         .chars()
         .map(|c| {
-            if c == '\n' || c == '\r' {
-                ' '
-            } else if c.is_control() {
+            if c == '\n' || c == '\r' || c.is_control() {
                 ' '
             } else {
                 c

@@ -33,7 +33,7 @@ fn friendly_name(device: &IMMDevice, index: usize, fallback_prefix: &str) -> Str
     unsafe {
         if let Ok(store) = device.OpenPropertyStore(STGM_READ) {
             if let Ok(value) = store.GetValue(&windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName) {
-                let pv: PROPVARIANT = value.into();
+                let pv: PROPVARIANT = value;
                 if let Ok(pw) = windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(&pv) {
                     name = PWSTR(pw.0).to_string().unwrap_or_default();
                     // PropVariantToStringAlloc returns a CoTaskMemAlloc'd buffer.
@@ -292,7 +292,7 @@ impl Resampler {
 
     fn push_silence(&mut self, frames: usize, rate: u32, _channels: usize) {
         self.src_rate = rate;
-        self.src.extend(std::iter::repeat(0.0).take(frames * CHANNELS));
+        self.src.extend(std::iter::repeat_n(0.0, frames * CHANNELS));
         self.bound();
     }
 
