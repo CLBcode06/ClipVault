@@ -620,9 +620,6 @@ impl VideoEncoder {
         Ok(())
     }
 
-    /// Encode one BGRA frame. Returns the finished access units (usually one), or an empty
-    /// vector when the frame is too small for the encoder surface (it is skipped, never encoded
-    /// from partially valid memory).
     /// Encode a frame at its capture-clock presentation timestamp.
     /// This preserves real elapsed time if capture/encoding misses a nominal frame deadline.
     pub fn encode_at(
@@ -635,6 +632,7 @@ impl VideoEncoder {
         self.encode(bgra, stride)
     }
 
+    /// Encode one BGRA frame, returning finished access units or an empty vector if invalid.
     pub fn encode(&mut self, bgra: &[u8], stride: usize) -> Result<Vec<EncodedSample>> {
         if stride < self.width as usize * 4 || bgra.len() < stride * self.height as usize {
             return Ok(Vec::new());
@@ -929,13 +927,13 @@ impl AudioEncoder {
         Ok(samples)
     }
 
-    /// Encode one interleaved i16 stereo chunk.
     /// Encode audio at the same capture-clock timeline as its paired video frame.
     pub fn encode_at(&mut self, pcm: &[i16], pts_100ns: i64) -> Result<Vec<EncodedAudio>> {
         self.next_pts = self.next_pts.max(pts_100ns);
         self.encode(pcm)
     }
 
+    /// Encode one interleaved i16 stereo chunk.
     pub fn encode(&mut self, pcm: &[i16]) -> Result<Vec<EncodedAudio>> {
         if pcm.is_empty() {
             return Ok(Vec::new());
