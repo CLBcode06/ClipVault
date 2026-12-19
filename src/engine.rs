@@ -699,6 +699,8 @@ impl Engine {
         let target_check_frames = nominal_fps.max(1);
         let clock_start = std::time::Instant::now();
         let mut last_pts_us = 0u64;
+        let frame_interval = Duration::from_secs_f64(1.0 / nominal_fps as f64);
+        let mut next_frame_at = std::time::Instant::now();
         let mut since_target_check = 0u32;
         let _ = (out_w, out_h);
         let mut sequence_header = video_enc.sequence_header().to_vec();
@@ -852,11 +854,18 @@ impl Engine {
                 if unlimited {
                     last_pts_us = now_us;
                 }
-            } else {
-                std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
             }
             if !unlimited {
-                std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
+                // Pace to an absolute frame deadline. Sleeping a full frame *after* capture and
+                // encoding made the effective rate lower than the configured FPS by the entire
+                // processing time of each frame.
+                next_frame_at += frame_interval;
+                let now = std::time::Instant::now();
+                if next_frame_at > now {
+                    std::thread::sleep(next_frame_at.duration_since(now));
+                } else {
+                    next_frame_at = now;
+                }
             }
         }
     }
