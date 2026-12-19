@@ -10,6 +10,7 @@ mod engine;
 mod game;
 mod jpeg;
 mod library;
+mod live_encode;
 mod log;
 mod models;
 mod player;

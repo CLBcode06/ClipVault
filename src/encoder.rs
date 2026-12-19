@@ -22,7 +22,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 static MF_INIT: Once = Once::new();
 static MF_OK: AtomicBool = AtomicBool::new(false);
 
-fn init_media() -> Result<()> {
+pub(crate) fn init_media() -> Result<()> {
     MF_INIT.call_once(|| unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         if MFStartup(MF_VERSION, 0).is_ok() {
