@@ -64,6 +64,10 @@ Earlier builds used up to ~4 GB during long recordings because the sink writer r
 and WGC live capture preferred HEVC (slow software encode); both are fixed, and recordings now
 use H.264 by default when available.
 
+## Replay memory-efficiency work
+
+The `perf/replay-memory-efficiency` branch reduces avoidable temporary allocations when saving replay clips. It transfers the replay queues into the save job instead of copying queue elements into new collections, and reuses an audio PCM scratch buffer while encoding. These changes keep the existing 15 fps replay cadence, image dimensions, JPEG quality, bitrate, audio format and 192 MiB frame budget unchanged. See [CHANGELOG.md](CHANGELOG.md) for details and [Building and Testing](wiki/Building-and-Testing.md) for the regression tests.
+
 ## What's new in 0.1.1
 
 See [CHANGELOG.md](CHANGELOG.md) for full details. Highlights from the
