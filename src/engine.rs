@@ -269,15 +269,17 @@ impl Engine {
                 // previous N seconds do not mix two different games.
                 since_target_check = 0;
                 let fresh = self.target.lock().unwrap().clone();
-                if fresh.hwnd != current_target.hwnd && fresh.title != current_target.title && !fresh.title.is_empty() {
-                    let cur_title = current_target.title.clone();
-                    if fresh.title != cur_title {
-                        current_target = fresh;
-                        capture = Self::open_replay_capture(&current_target, &s);
-                        *self.replay_target.lock().unwrap() = Some(current_target.clone());
-                        last_frame = None;
-                        let mut b = buffer.lock().unwrap(); b.clear();
-                    }
+                // Either a new window handle OR a changed title identifies a new capture
+                // target. Using AND here missed transitions where only one field changed.
+                if !fresh.title.is_empty()
+                    && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
+                {
+                    current_target = fresh;
+                    capture = Self::open_replay_capture(&current_target, &s);
+                    *self.replay_target.lock().unwrap() = Some(current_target.clone());
+                    last_frame = None;
+                    let mut b = buffer.lock().unwrap();
+                    b.clear();
                 }
             }
             let pcm_f32 = if let Ok(mut a) = audio.lock() { a.next_chunk(chunk_frames) } else { vec![0.0f32; chunk_frames * crate::audio::CHANNELS] };
