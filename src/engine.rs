@@ -1,11 +1,10 @@
 //! Shared application state used by the UI and capture worker threads.
 use crate::capture::{self, RecorderConfig, RecorderEvent, RecorderControl};
 use crate::catalog::default_rules;
-use crate::encoder;
 use crate::game;
 use crate::library::{now_millis, parse_png_size, sanitize_filename, stamp_now, slugify, Library};
 use crate::models::*;
-use crate::replay::{ReplayBuffer, ReplayDrain};
+use crate::replay::ReplayBuffer;
 use crate::replay_memory::ReplayMemory;
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
@@ -155,27 +154,25 @@ impl Engine {
         // Determine category, display name, slug/accent.
         let mut category = target.category.clone();
         let mut name = target.title.clone();
-        let mut icon = target.icon.clone();
         let mut accent = target.color.clone();
         let exe = target.process.to_ascii_lowercase();
         let title_l = target.title.to_ascii_lowercase();
 
         if exe == "javaw.exe" || exe == "java.exe" {
-            if let Some(rule) = lib.game_rule_for(&exe, &target.title) { name = rule.name; icon = "Gamepad".into(); accent = rule.accent; category = "Games".into(); }
-            else { category = "Applications".into(); name = target.title.clone(); icon = "App".into(); }
+            if let Some(rule) = lib.game_rule_for(&exe, &target.title) { name = rule.name; accent = rule.accent; category = "Games".into(); }
+            else { category = "Applications".into(); name = target.title.clone(); }
         } else if let Some(rule) = lib.game_rule_for(&exe, &target.title) {
-            category = "Games".into(); name = rule.name; icon = "Gamepad".into(); accent = rule.accent;
+            category = "Games".into(); name = rule.name; accent = rule.accent;
         } else if category == "Browser" {
             if name.is_empty() || name == "Browser" { name = browser_fallback(&title_l); }
-            icon = "Globe".into(); accent = "#32b7a6".into();
+            accent = "#32b7a6".into();
         } else if category == "Games" {
             if let Some(rule) = crate::catalog::guess_game_from_title(&target.title) { name = rule.name; accent = rule.accent; }
-            icon = "Gamepad".into();
         } else if category == "Applications" {
             if name.is_empty() { name = target.process.trim_end_matches(".exe").to_string(); }
-            icon = "App".into(); accent = "#8d7bff".into();
+            accent = "#8d7bff".into();
         } else {
-            name = "Desktop".into(); icon = "Desktop".into(); accent = "#8d8b91".into();
+            name = "Desktop".into(); accent = "#8d8b91".into();
         }
         if name.trim().is_empty() { name = if kind == "screenshot" { "Screenshot".into() } else { "Clip".into() }; }
         // Folder-safe and concise display name.
@@ -358,7 +355,7 @@ impl Engine {
             self.set_status(format!("Replay buffer is still filling ({:.1}s of {}s) - try again", secs, self.active_settings().max_clip_seconds));
             return false;
         }
-        let drain = { let mut b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(&buf).drain()) }
+        let drain = { let b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(&buf).drain()) }
             .expect("replay buffer existed above");
         let s = self.active_settings();
         // Use the target the buffered footage actually came from rather than whatever window is
@@ -522,7 +519,6 @@ impl Engine {
 
     /// Move the library to another folder and switch the running session to it.
     pub fn switch_root(&self, new_root: &std::path::Path) -> Result<()> {
-        new_root.to_string_lossy();
         std::fs::create_dir_all(new_root)?;
         let probe = new_root.join(".clipvault-write-test");
         std::fs::write(&probe, b"ok")?;

@@ -2,8 +2,6 @@
 //! Primary engine: Windows Graphics Capture (D3D11). Fallback: DXGI Desktop Duplication,
 //! then BitBlt/GDI for remote or incompatible graphics configurations.
 use anyhow::{anyhow, Context, Result};
-use std::fs::File;
-use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -187,10 +185,8 @@ impl WgcCapture {
     fn resize_pool(&mut self, content_w: u32, content_h: u32) -> Result<()> {
         let desired = pool_size_for(content_w, content_h);
         if desired == self.pool_size { return Ok(()); }
-        unsafe {
-            self.pool.Recreate(&self.device.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: desired.0 as i32, Height: desired.1 as i32 })
-                .context("Windows Graphics Capture frame pool could not be recreated for the new window size")?;
-        }
+        self.pool.Recreate(&self.device.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: desired.0 as i32, Height: desired.1 as i32 })
+            .context("Windows Graphics Capture frame pool could not be recreated for the new window size")?;
         self.pool_size = desired;
         Ok(())
     }
@@ -273,11 +269,9 @@ impl WgcCapture {
 
 impl Drop for WgcCapture {
     fn drop(&mut self) {
-        unsafe {
-            let _ = self.session.Close();
-            let _ = self.pool.Close();
-            self.staging = None;
-        }
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+        self.staging = None;
     }
 }
 
@@ -798,26 +792,24 @@ where F: FnMut() -> Result<Frame> {
 pub fn write_screenshot(out_path: &Path, window: Option<&HWND>, rect: RECT, gpu: &str, cursor: bool, wgc: bool) -> Result<(u32, u32, &'static str)> {
     let w = (rect.right - rect.left).max(2) as u32;
     let h = (rect.bottom - rect.top).max(2) as u32;
-    let mut last_error = None;
     if wgc {
         if let Some(hwnd) = window {
             match WgcCapture::new(hwnd.0 as isize, w, h, gpu, cursor) {
                 Ok(mut cap) => match cap.capture_png(out_path) {
                     Ok((a, b)) => return Ok((a, b, "Windows Graphics Capture")),
-                    Err(e) => last_error = Some(e.to_string()),
+                    Err(e) => crate::log::warn(format!("Screenshot: Windows Graphics Capture failed, trying next engine: {e:#}")),
                 },
-                Err(e) => last_error = Some(e.to_string()),
+                Err(e) => crate::log::warn(format!("Screenshot: Windows Graphics Capture unavailable: {e:#}")),
             }
         }
     }
     match DuplicationCapture::new(rect.left, rect.top, gpu) {
         Ok(mut dup) => match dup.capture_png(out_path) {
             Ok((a, b)) => return Ok((a, b, "DXGI Desktop Duplication")),
-            Err(e) => last_error = Some(e.to_string()),
+            Err(e) => crate::log::warn(format!("Screenshot: Desktop Duplication failed, falling back to GDI: {e:#}")),
         },
-        Err(e) => last_error = Some(e.to_string()),
+        Err(e) => crate::log::warn(format!("Screenshot: Desktop Duplication unavailable, falling back to GDI: {e:#}")),
     }
-    if let Some(e) = &last_error { crate::log::warn(format!("Screenshot fell back to GDI capture: {e}")); }
     let frame = gdi_capture(w as i32, h as i32, rect.left, rect.top)?;
     crate::png::encode_png_from_bgra_opaque(frame.width, frame.height, &frame.bgra, frame.stride, out_path)?;
     Ok((frame.width, frame.height, "GDI fallback"))

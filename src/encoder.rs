@@ -7,12 +7,12 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::{
-    IMFSample, IMFSinkWriter, IMFAttributes, IMFMediaBuffer, IMFMediaType, MFCreateAttributes, MFCreateMediaType,
+    IMFSample, IMFSinkWriter, IMFAttributes, MFCreateAttributes, MFCreateMediaType,
     MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFStartup, MFMediaType_Video,
     MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoInterlace_Progressive,
     MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
     MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_MPEG2_PROFILE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
-    MF_VERSION, MF_MT_MPEG4_CURRENT_SAMPLE_ENTRY, MF_MT_MPEG2_LEVEL,
+    MF_VERSION, MF_MT_MPEG2_LEVEL,
     MF_MT_DEFAULT_STRIDE, MFMediaType_Audio, MFAudioFormat_AAC, MFAudioFormat_PCM,
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_BITS_PER_SAMPLE,
@@ -216,7 +216,7 @@ where
     let (width, height) = enc_size(first.width, first.height, fallback_w.max(0) as u32, fallback_h.max(0) as u32);
     let _ = (fallback_w, fallback_h);
     let frames_per_audio_chunk = (crate::audio::SAMPLE_RATE / fps.max(1)).max(1);
-    let mut audio_index: i64 = 0;
+    let audio_index: i64 = 0;
 
     unsafe {
         let mut attrs: Option<IMFAttributes> = None;
@@ -416,7 +416,7 @@ pub fn encode_replay_to_mp4(
                 crate::jpeg::decode_jpeg(&bf.jpeg).ok().filter(|(fw, fh, _)| *fw >= width && *fh >= height)
             } else { None };
             match decoded {
-                Some((fw, fh, bgra)) => {
+                Some((fw, _fh, bgra)) => {
                     write_nv12_sample(&writer, stream, width, height, &bgra, (fw * 4) as usize, ts, frame_dur)?;
                     last_good = Some(i);
                 }

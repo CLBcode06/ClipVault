@@ -1,7 +1,7 @@
-use crate::catalog::{default_rules, rule_map};
+use crate::catalog::default_rules;
 use crate::models::{GameRule, LibraryPayload, MediaItem, RootConfig, Settings, root_config_path};
 use anyhow::{anyhow, Context, Result};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -409,8 +409,8 @@ impl Library {
         if let Ok(meta) = fs::metadata(&path) {
             item.exists = meta.is_file();
             item.size_bytes = meta.len();
-            if let Some(Old) = self.index.get(&item.id) {
-                if item.duration_seconds <= 0.0 { item.duration_seconds = Old.duration_seconds; }
+            if let Some(old) = self.index.get(&item.id) {
+                if item.duration_seconds <= 0.0 { item.duration_seconds = old.duration_seconds; }
             }
         } else { item.exists = false; }
     }

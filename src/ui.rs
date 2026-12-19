@@ -14,8 +14,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WP
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetTextExtentPoint32W, InvalidateRect, LineTo,
-    MoveToEx, PAINTSTRUCT, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetTextExtentPoint32W, InvalidateRect, PAINTSTRUCT, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
     DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ, SRCCOPY,
     TRANSPARENT, ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FW_BOLD,
@@ -28,17 +27,15 @@ use windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
 };
-use windows::Win32::UI::Shell::{ShellExecuteW, Shell_NotifyIconW, BROWSEINFOW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, SHBrowseForFolderW, SHGetPathFromIDListW, NIF_INFO, NIIF_INFO, NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_INFOTIP_FLAGS, NOTIFY_ICON_MESSAGE, NIM_MODIFY};
+use windows::Win32::UI::Shell::{ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, NIF_INFO, NIIF_INFO, NIM_MODIFY};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
     GetClientRect, GetCursorPos, GetMessagePos, GetMessageW, GetWindowRect, IsZoomed, KillTimer, LoadCursorW, LoadIconW, MessageBoxW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetProcessDPIAware, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW,
     CS_VREDRAW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, IDC_ARROW, IDI_APPLICATION, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO,
-    MF_SEPARATOR, MF_STRING, MINMAXINFO, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, SW_SHOW, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_RETURNCMD, TPM_RIGHTBUTTON, TRACK_POPUP_MENU_FLAGS, WM_APP, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    HTTOPRIGHT, IDC_ARROW, IDI_APPLICATION, IDYES, MB_YESNO,
+    MF_SEPARATOR, MF_STRING, MINMAXINFO, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TRACK_POPUP_MENU_FLAGS, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN,
     WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
@@ -999,7 +996,7 @@ fn load_image_wic(path: &Path, max_w: u32, max_h: u32, direct_no_upscale: bool) 
 fn draw_thumb(hdc: HDC, x: i32, y: i32, w: i32, h: i32, t: &Thumb) {
     if t.width == 0 || t.height == 0 || t.pixels.is_empty() { return; }
     unsafe {
-        let mut bmi = BITMAPINFO {
+        let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: t.width as i32, biHeight: -(t.height as i32), biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
             ..Default::default()
         };
@@ -1420,7 +1417,6 @@ fn on_key(st: &mut AppState, vk: u32) {
         0x20 if st.tab == Tab::Clips => run_action(st, Action::Clip),
         0x20 if st.tab == Tab::Screenshots => run_action(st, Action::Screenshot),
         0x0D if st.tab == Tab::Clips => run_action(st, Action::Clip),
-        0x1B => {}
         _ => {}
     }
     st.invalidate();
@@ -2139,9 +2135,6 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
     let save_w = (d.width_of(save_label, &d.fonts.small_bold) + d.sc(36)).max(d.sc(112));
     right -= save_w;
     button(st, d, right, btn_y, save_w, btn_h, save_label, Action::SaveSettings, if dirty { BtnStyle::Primary } else { BtnStyle::Subtle }, dirty);
-    right -= d.sc(8);
-    let reset_w = d.width_of("Reset to defaults", &d.fonts.small_bold) + d.sc(28);
-    let _ = reset_w;
 
     let body_top = top + d.sc(78);
     let body_h = (h - body_top - d.sc(18)).max(100);
