@@ -541,4 +541,209 @@ mod tests {
         assert_eq!(buffer.memory().budget(), 96 * 1024 * 1024);
         assert_eq!(DEFAULT_MEMORY_BUDGET_BYTES, 96 * 1024 * 1024);
     }
+
+    /// A solid frame whose blue (and red/green) channel encodes `tag`, so a decoded JPEG
+    /// reveals which frame it is even after lossy encoding.
+    fn tagged_frame(tag: u8, w: u32, h: u32) -> Frame {
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for px in bgra.as_chunks_mut::<4>().0 {
+            px[0] = tag;
+            px[1] = tag;
+            px[2] = tag;
+            px[3] = 255;
+        }
+        Frame {
+            width: w,
+            height: h,
+            bgra,
+            stride: (w * 4) as usize,
+        }
+    }
+
+    /// A noisy frame (so JPEG stays large enough to force budget eviction) with a solid
+    /// 128x128 centre block in colour (tag, tag, tag) that survives JPEG compression.
+    fn noisy_frame_with_tagged_centre(tag: u8, w: u32, h: u32) -> Frame {
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        let mut seed = 0x1234_5678u32 ^ (tag as u32).wrapping_mul(2654435761);
+        for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            px[0] = (seed >> 24) as u8;
+            px[1] = (seed >> 16) as u8;
+            px[2] = (seed >> 8) as u8;
+            px[3] = 255;
+            let (x, y) = ((i as u32) % w, (i as u32) / w);
+            if x >= w / 2 - 64 && x < w / 2 + 64 && y >= h / 2 - 64 && y < h / 2 + 64 {
+                px[0] = tag;
+                px[1] = tag;
+                px[2] = tag;
+            }
+        }
+        Frame {
+            width: w,
+            height: h,
+            bgra,
+            stride: (w * 4) as usize,
+        }
+    }
+
+    #[test]
+    fn eviction_keeps_each_frame_paired_with_its_own_audio_chunk() {
+        // 4 MiB is the ReplayMemory floor. Push frames tagged 0..60 with a matching audio
+        // chunk value; noisy frames force the budget to evict the oldest pairs.
+        let mem = ReplayMemory::new(4 * 1024 * 1024);
+        let mut buffer = buf_with(30.0, 15, mem.clone());
+        let w = 640u32;
+        let h = 480u32;
+        for tag in 0..60u8 {
+            // Noisy pixels make each frame large enough to force eviction; a solid block in
+            // the centre carries the tag so the decoded JPEG reveals which frame it is.
+            let frame = noisy_frame_with_tagged_centre(tag, w, h);
+            buffer.push(&frame, vec![tag as i16; 3200]);
+        }
+        assert!(
+            buffer.dropped_for_budget > 0,
+            "the test must exercise eviction"
+        );
+        assert_eq!(buffer.frames.len(), buffer.audio.len());
+        let mut last_tag: Option<i16> = None;
+        for audio in buffer.audio.iter() {
+            let chunk_tag = audio[0];
+            assert!(
+                audio.iter().all(|s| *s == chunk_tag),
+                "an audio chunk must not be mixed with another frame's audio"
+            );
+            assert!(
+                (0..=59).contains(&chunk_tag),
+                "every audio chunk keeps its own tag"
+            );
+            if let Some(prev) = last_tag {
+                assert_eq!(
+                    chunk_tag,
+                    prev + 1,
+                    "eviction must remove whole pairs so the remaining frames stay consecutive"
+                );
+            }
+            last_tag = Some(chunk_tag);
+        }
+        // Decode the first remaining frame: its pixel tag must match its audio chunk's tag
+        // (lossy JPEG, so allow a small tolerance), proving frames and audio were evicted
+        // and drained as pairs.
+        let first_frame = &buffer.frames[0];
+        let first_audio_tag = buffer.audio[0][0] as u8;
+        let (fw, fh, bgra) =
+            crate::jpeg::decode_jpeg(&first_frame.jpeg).expect("buffered JPEG must decode");
+        let centre = ((fh / 2) * fw + fw / 2) as usize * 4;
+        for channel in 0..3 {
+            let diff = (bgra[centre + channel] as i32 - first_audio_tag as i32).abs();
+            assert!(
+                diff <= 6,
+                "frame pixel tag {} is not paired with audio tag {first_audio_tag}",
+                bgra[centre + channel]
+            );
+        }
+        // Also check the queue order directly through a drain.
+        let drained = buffer.drain();
+        assert_eq!(drained.frames.len(), drained.audio.len());
+        assert_eq!(mem.accounted(), drained.accounted_bytes());
+    }
+
+    #[test]
+    fn two_buffers_sharing_a_budget_never_exceed_it_and_release_on_drop() {
+        let mem = ReplayMemory::new(4 * 1024 * 1024);
+        let frame = tagged_frame(7, 640, 480);
+        let mut a = buf_with(30.0, 15, mem.clone());
+        let mut b = buf_with(30.0, 15, mem.clone());
+        for _ in 0..20 {
+            a.push(&frame, vec![1i16; 3200]);
+            b.push(&frame, vec![2i16; 3200]);
+            assert!(
+                mem.accounted() <= mem.budget(),
+                "shared account {} exceeded budget {}",
+                mem.accounted(),
+                mem.budget()
+            );
+        }
+        assert_eq!(mem.accounted(), a.buffered_bytes() + b.buffered_bytes());
+        assert!(b.frame_count() > 0, "buffer b must still admit frames");
+        // Dropping one buffer returns its bytes; the other keeps its own.
+        let b_bytes = b.buffered_bytes();
+        drop(a);
+        assert_eq!(mem.accounted(), b_bytes);
+        b.clear();
+        assert_eq!(mem.accounted(), 0);
+    }
+
+    #[test]
+    fn concurrent_push_and_drain_on_a_shared_budget_stay_consistent() {
+        let mem = ReplayMemory::new(4 * 1024 * 1024);
+        let mut buffer = buf_with(30.0, 15, mem.clone());
+        let frame = tagged_frame(3, 640, 480);
+        for _ in 0..8 {
+            buffer.push(&frame, vec![3i16; 3200]);
+        }
+        let drain = buffer.drain();
+        let drain_bytes = drain.accounted_bytes();
+        assert_eq!(mem.accounted(), drain_bytes);
+        // While a save job holds the drain, another thread keeps pushing into a second
+        // buffer sharing the account. Neither may push the shared total over the budget.
+        let mem2 = mem.clone();
+        let handle = std::thread::spawn(move || {
+            let mut b = ReplayBuffer::with_memory(30.0, 15, 640, 480, mem2.clone());
+            let frame = tagged_frame(4, 640, 480);
+            for _ in 0..40 {
+                b.push(&frame, vec![4i16; 3200]);
+                assert!(mem2.accounted() <= mem2.budget());
+            }
+            b.buffered_bytes()
+        });
+        for _ in 0..40 {
+            buffer.push(&frame, vec![3i16; 3200]);
+            assert!(mem.accounted() <= mem.budget());
+        }
+        let other_bytes = handle.join().unwrap();
+        // The other buffer was dropped when its thread finished, so only the drain + buffer remain.
+        assert_eq!(mem.accounted(), drain_bytes + buffer.buffered_bytes());
+        assert_eq!(buffer.audio.len(), buffer.frames.len());
+        drop(drain);
+        assert_eq!(mem.accounted(), buffer.buffered_bytes());
+        buffer.clear();
+        assert_eq!(mem.accounted(), 0);
+        let _ = other_bytes;
+    }
+
+    #[test]
+    fn drain_outlives_the_live_buffer_and_dropping_the_buffer_releases_its_bytes() {
+        let mem = ReplayMemory::new(64 * 1024 * 1024);
+        let mut buffer = buf_with(10.0, 15, mem.clone());
+        let frame = tagged_frame(9, 640, 480);
+        for _ in 0..4 {
+            buffer.push(&frame, vec![9i16; 3200]);
+        }
+        let drain = buffer.drain();
+        let drained_bytes = drain.accounted_bytes();
+        // Replace the live buffer while the save job still owns the drain.
+        buffer.push(&frame, vec![9i16; 3200]);
+        let live_bytes = buffer.buffered_bytes();
+        drop(buffer);
+        assert_eq!(
+            mem.accounted(),
+            drained_bytes,
+            "the drain keeps its bytes charged after the buffer is dropped"
+        );
+        assert_eq!(drain.frames.len(), drain.audio.len());
+        assert_eq!(drain.frames.len(), 4);
+        // The drain's allocations remain valid and paired after the live buffer is gone.
+        for (f, a) in drain.frames.iter().zip(drain.audio.iter()) {
+            assert!(!f.jpeg.is_empty());
+            assert_eq!(a.len(), 3200);
+            assert!(a.iter().all(|s| *s == 9));
+        }
+        drop(drain);
+        assert_eq!(
+            mem.accounted(),
+            0,
+            "all charges released after the drain is dropped"
+        );
+        assert!(live_bytes > 0);
+    }
 }
