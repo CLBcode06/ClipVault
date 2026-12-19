@@ -736,6 +736,27 @@ mod tests {
     }
 
     #[test]
+    fn configured_fps_controls_fixed_rate_timestamps_and_duration() {
+        for fps in [15u32, 30u32, 60u32] {
+            let mem = ReplayMemory::new(64 * 1024 * 1024);
+            let mut buffer = buf_with(10.0, fps, mem);
+            let frame = raw_frame(64, 64);
+            for _ in 0..fps {
+                buffer.push(&frame, vec![0i16; 100]);
+            }
+            assert_eq!(buffer.fps(), fps);
+            let drained = buffer.drain();
+            assert!(!drained.variable);
+            assert_eq!(drained.frames.len(), fps as usize);
+            assert!((drained.seconds - 1.0).abs() < 0.000_001);
+            let pts: Vec<u64> = drained.frames.iter().map(|f| f.pts_us).collect();
+            assert_eq!(pts[0], 0);
+            assert_eq!(pts[1], 1_000_000 / fps as u64);
+            assert_eq!(pts[2], 2 * (1_000_000 / fps as u64));
+        }
+    }
+
+    #[test]
     fn eviction_keeps_each_frame_paired_with_its_own_audio_chunk() {
         // 4 MiB is the ReplayMemory floor. Push frames tagged 0..60 with a matching audio
         // chunk value; noisy frames force the budget to evict the oldest pairs.
