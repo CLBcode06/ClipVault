@@ -5,8 +5,7 @@
 use crate::models::AudioDeviceInfo;
 use anyhow::{anyhow, Context, Result};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
-use windows::core::{Interface, PWSTR};
+use windows::core::PWSTR;
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceCollection,
     IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,

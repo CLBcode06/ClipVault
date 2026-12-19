@@ -3,7 +3,6 @@
 //! through WinMM waveOut. No external player is needed.
 use anyhow::{anyhow, Context, Result};
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Instant;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Media::Audio::{
@@ -14,8 +13,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MFCreateMediaType, MFCreateSourceReaderFromURL,
     MFStartup, MFMediaType_Audio, MFMediaType_Video, MFVideoFormat_RGB32, MFAudioFormat_PCM, MF_MT_MAJOR_TYPE,
     MF_MT_SUBTYPE, MF_MT_FRAME_SIZE, MF_MT_DEFAULT_STRIDE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_PD_DURATION,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
+    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_PD_DURATION,
     MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};

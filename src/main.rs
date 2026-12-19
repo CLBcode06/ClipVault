@@ -23,7 +23,6 @@ use anyhow::Result;
 use engine::Engine;
 use library::{default_library_root, load_root_pointer, save_root_pointer};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 fn resolve_root() -> PathBuf {
     if let Some(p) = load_root_pointer() { return p; }

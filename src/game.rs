@@ -3,12 +3,10 @@
 //! the active site, and returns a capture target suitable for the capture engines.
 use crate::capture::list_adapters;
 use crate::catalog::{guess_game_from_title, is_known_game, rule_map};
-use crate::library::slugify;
 use crate::models::{CaptureTarget, HotkeyState};
-use windows::core::BOOL;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::MonitorFromWindow;
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
@@ -136,7 +134,7 @@ fn classify(exe: &str, path: &str, title: &str, class: &str) -> (bool, String, S
         "firefox.exe" | "chrome.exe" | "msedge.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" | "arc.exe");
     if app_like {
         let name = title.split(" - ").last().unwrap_or(title).trim().to_string();
-        let name = if name.is_empty() { exe.trim_end_matches(".exe").to_string() } else { name };
+        let _name = if name.is_empty() { exe.trim_end_matches(".exe").to_string() } else { name };
         return (false, "Applications".into(), title.truncate_chars(60), "App".into());
     }
     if is_known_game(path, exe) {
@@ -198,7 +196,7 @@ pub fn current_target() -> CaptureTarget {
     if exe.eq_ignore_ascii_case("clipvault.exe") { return desktop_target(); }
     let title = window_title(hwnd);
     let class = read_class(hwnd);
-    let (is_game, category, name, icon) = classify(&exe, &path, &title, &class);
+    let (is_game, category, _name, icon) = classify(&exe, &path, &title, &class);
     let rect = window_rect(hwnd);
     let color = rule_map().get(&exe.to_ascii_lowercase()).map(|r| r.accent.clone()).unwrap_or_else(|| match category.as_str() {
         "Browser" => "#32b7a6".into(), "Applications" => "#8d7bff".into(), "Desktop" => "#8d8b91".into(), "Games" => "#f7a43a".into(), _ => "#8d8b91".into(),
