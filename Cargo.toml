@@ -69,3 +69,8 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[[bench]]
+name = "replay_memory"
+path = "benches/replay_memory.rs"
+harness = false
