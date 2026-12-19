@@ -999,7 +999,10 @@ impl Engine {
                                 "Saved {:.1}s clip from {}",
                                 item.duration_seconds, item.game
                             );
-                            engine.set_status(format!("Clip saved from previous {:.1}s - {}", item.duration_seconds, item.game));
+                            engine.set_status(format!(
+                                "Clip saved from previous {:.1}s - {}",
+                                item.duration_seconds, item.game
+                            ));
                             crate::ui::notify_capture("ClipVault · clip saved", &message);
                         }
                         Err(e) => {
@@ -1008,14 +1011,20 @@ impl Engine {
                             ));
                             let _ = std::fs::remove_file(&out_path);
                             engine.set_status(format!("Could not save clip: {e}"));
-                            crate::ui::notify_capture("ClipVault · clip failed", &format!("Could not save clip: {e}"));
+                            crate::ui::notify_capture(
+                                "ClipVault · clip failed",
+                                &format!("Could not save clip: {e}"),
+                            );
                         }
                     },
                     Err(e) => {
                         crate::log::error(format!("Replay clip encoding failed: {e:#}"));
                         let _ = std::fs::remove_file(&out_path);
                         engine.set_status(format!("Clip encoding failed: {e}"));
-                        crate::ui::notify_capture("ClipVault · clip failed", &format!("Clip encoding failed: {e}"));
+                        crate::ui::notify_capture(
+                            "ClipVault · clip failed",
+                            &format!("Clip encoding failed: {e}"),
+                        );
                     }
                 }
                 engine.replay_save_gate.release();
@@ -1079,10 +1088,16 @@ impl Engine {
                 match result {
                     Ok(()) => match engine.finalize_clip(&out_path, &target, seconds) {
                         Ok(item) => {
-                            let message = format!("Saved {:.1}s clip from {}", item.duration_seconds, item.game);
-                            engine.set_status(format!("Clip saved from previous {:.1}s - {}", item.duration_seconds, item.game));
+                            let message = format!(
+                                "Saved {:.1}s clip from {}",
+                                item.duration_seconds, item.game
+                            );
+                            engine.set_status(format!(
+                                "Clip saved from previous {:.1}s - {}",
+                                item.duration_seconds, item.game
+                            ));
                             crate::ui::notify_capture("ClipVault · clip saved", &message);
-                        },
+                        }
                         Err(e) => {
                             crate::log::error(format!("Could not save clip: {e:#}"));
                             let _ = std::fs::remove_file(&out_path);
