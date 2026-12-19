@@ -1,0 +1,548 @@
+//! In-app clip player: Media Foundation Source Reader decodes the MP4's video stream to RGB32
+//! (BGRA) frames on demand and decodes the AAC audio stream to PCM16 so the UI can play sound
+//! through WinMM waveOut. No external player is needed.
+use anyhow::{anyhow, Context, Result};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Instant;
+use windows::core::{GUID, PCWSTR};
+use windows::Win32::Media::Audio::{
+    waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutWrite, HWAVEOUT, MIDI_WAVE_OPEN_TYPE,
+    WAVEHDR, WAVEFORMATEX, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
+};
+use windows::Win32::Media::MediaFoundation::{
+    IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MFCreateMediaType, MFCreateSourceReaderFromURL,
+    MFStartup, MFMediaType_Audio, MFMediaType_Video, MFVideoFormat_RGB32, MFAudioFormat_PCM, MF_MT_MAJOR_TYPE,
+    MF_MT_SUBTYPE, MF_MT_FRAME_SIZE, MF_MT_DEFAULT_STRIDE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_PD_DURATION,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+};
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+static PLAYER_INIT: std::sync::Once = std::sync::Once::new();
+const VIDEO_STREAM: u32 = -4i32 as u32; // MF_SOURCE_READER_FIRST_VIDEO_STREAM
+const AUDIO_STREAM: u32 = -3i32 as u32; // MF_SOURCE_READER_FIRST_AUDIO_STREAM
+const MEDIASOURCE_ATTR: u32 = -1i32 as u32; // MF_SOURCE_READER_MEDIASOURCE
+
+fn init_player() -> Result<()> {
+    PLAYER_INIT.call_once(|| unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = MFStartup(MF_VERSION, 0);
+    });
+    Ok(())
+}
+
+/// Video frame decoded for display (BGRA, tightly packed top-down).
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+struct WaveOut {
+    handle: HWAVEOUT,
+    format: WAVEFORMATEX,
+}
+
+unsafe impl Send for WaveOut {}
+
+impl WaveOut {
+    fn open(rate: u32, channels: u16) -> Result<Self> {
+        unsafe {
+            let mut fmt: WAVEFORMATEX = std::mem::zeroed();
+            fmt.wFormatTag = WAVE_FORMAT_PCM as u16;
+            fmt.nChannels = channels.max(1);
+            fmt.nSamplesPerSec = rate.max(8000);
+            fmt.wBitsPerSample = 16;
+            fmt.nBlockAlign = fmt.nChannels * 2;
+            fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign as u32;
+            fmt.cbSize = 0;
+            let mut handle = HWAVEOUT::default();
+            let r = waveOutOpen(Some(&mut handle), WAVE_MAPPER, &fmt, None, None, MIDI_WAVE_OPEN_TYPE(0));
+            if r != 0 { return Err(anyhow!("waveOutOpen failed ({r})")); }
+            Ok(Self { handle, format: fmt })
+        }
+    }
+    fn reset(&self) { unsafe { let _ = waveOutReset(self.handle); } }
+    /// Write one block of PCM16 bytes and wait for the device to finish consuming it. The buffer
+    /// is kept alive on the stack until waveOutReset/write completes (short chunks only).
+    fn write_and_wait(&self, bytes: &[u8]) {
+        if bytes.is_empty() { return; }
+        unsafe {
+            let mut copy = bytes.to_vec();
+            let mut hdr = WAVEHDR::default();
+            hdr.lpData = windows::core::PSTR(copy.as_mut_ptr());
+            hdr.dwBufferLength = copy.len() as u32;
+            if waveOutPrepareHeader(self.handle, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32) != 0 { return; }
+            if waveOutWrite(self.handle, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32) != 0 { return; }
+            let start = Instant::now();
+            // Bound the wait so the UI loop never stalls forever if the device disappears.
+            let limit = (copy.len() as f64 / self.format.nAvgBytesPerSec.max(1) as f64) + 0.5;
+            while hdr.dwFlags & WHDR_DONE == 0 && start.elapsed().as_secs_f64() < limit.min(1.5) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let _ = windows::Win32::Media::Audio::waveOutUnprepareHeader(self.handle, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32);
+        }
+    }
+}
+
+impl Drop for WaveOut {
+    fn drop(&mut self) {
+        unsafe { let _ = waveOutReset(self.handle); let _ = waveOutClose(self.handle); }
+    }
+}
+
+/// Dedicated audio playback thread: receives PCM16 blocks and plays them through WinMM waveOut
+/// so the UI thread never blocks on device writes.
+struct AudioThread {
+    tx: std::sync::mpsc::Sender<AudioCmd>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+enum AudioCmd { Play(Vec<u8>), Stop, Shutdown }
+
+impl AudioThread {
+    fn spawn(rate: u32, channels: u16) -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<AudioCmd>();
+        let handle = std::thread::Builder::new().name("clipvault-audio-play".into()).stack_size(4 * 1024 * 1024).spawn(move || {
+            let mut wo: Option<WaveOut> = None;
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    AudioCmd::Play(bytes) => {
+                        if bytes.is_empty() { continue; }
+                        if wo.is_none() { wo = WaveOut::open(rate, channels).ok(); }
+                        if let Some(w) = wo.as_ref() { w.write_and_wait(&bytes); }
+                    }
+                    AudioCmd::Stop => { if let Some(w) = wo.as_ref() { w.reset(); } }
+                    AudioCmd::Shutdown => { if let Some(w) = wo.take() { w.reset(); drop(w); } break; }
+                }
+            }
+        }).ok()?;
+        Some(Self { tx, handle: Some(handle) })
+    }
+    fn play(&self, bytes: Vec<u8>) { let _ = self.tx.send(AudioCmd::Play(bytes)); }
+    fn stop(&self) { let _ = self.tx.send(AudioCmd::Stop); }
+}
+
+impl Drop for AudioThread {
+    fn drop(&mut self) {
+        let _ = self.tx.send(AudioCmd::Shutdown);
+        if let Some(h) = self.handle.take() { let _ = h.join(); }
+    }
+}
+
+pub struct ClipPlayer {
+    /// Primary source reader: video stream only (RGB32/NV12).
+    video: IMFSourceReader,
+    /// Secondary source reader for audio (PCM16) so both streams can be read independently.
+    audio: Option<IMFSourceReader>,
+    audio_rate: u32,
+    audio_channels: u16,
+    pub duration: f64,
+    pub current_time: f64,
+    pub width: u32,
+    pub height: u32,
+    pub playing: bool,
+    pub ended: bool,
+    pub frame: Option<VideoFrame>,
+    pub muted: bool,
+    pub has_audio: bool,
+    pub audio_error: Option<String>,
+    clock_started: Option<Instant>,
+    clock_offset: f64,
+    /// Short PCM16 playback queue (decoded ahead of the clock by a small margin).
+    pcm: Vec<i16>,
+    pcm_pos: usize,
+    audio_thread: Option<AudioThread>,
+    audio_eof: bool,
+    path: String,
+    diag: String,
+    /// Real display size from the container (crop target for NV12's padded height).
+    display_size: (u32, u32),
+}
+
+unsafe impl Send for ClipPlayer {}
+
+impl ClipPlayer {
+    pub fn open(path: &Path) -> Result<Self> {
+        init_player()?;
+        let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        let video: IMFSourceReader = unsafe {
+            MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None).context("Open clip with Media Foundation")?
+        };
+        let duration = unsafe {
+            video.GetPresentationAttribute(MEDIASOURCE_ATTR, &MF_PD_DURATION)
+                .ok()
+                .map(|pv| pv_u64(&pv) as f64 / 10_000_000.0)
+                .filter(|d| *d > 0.0)
+                .unwrap_or(0.0)
+        };
+        let mut video_mt_err: Option<String> = None;
+        // Capture the source's native coded/display frame size before switching output types; the
+        // decoder pads NV12 heights to multiples of 16, so we crop to the real size when presenting.
+        let mut display_size: (u32, u32) = (0, 0);
+        unsafe {
+            if let Ok(native) = video.GetNativeMediaType(VIDEO_STREAM, 0) {
+                if let Ok(fs) = native.GetUINT64(&MF_MT_FRAME_SIZE) {
+                    display_size = ((fs >> 32) as u32, fs as u32);
+                }
+            }
+            let out = MFCreateMediaType()?;
+            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            if let Err(e) = video.SetCurrentMediaType(VIDEO_STREAM, None, Some(&out)) {
+                // RGB32 conversion unavailable (e.g. codec lacks video processor) - try NV12 and
+                // convert in software when decoding.
+                video_mt_err = Some(format!("RGB32: {e}"));
+                let out2 = MFCreateMediaType()?;
+                out2.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                out2.SetGUID(&MF_MT_SUBTYPE, &windows::Win32::Media::MediaFoundation::MFVideoFormat_NV12)?;
+                let _ = video.SetCurrentMediaType(VIDEO_STREAM, None, Some(&out2));
+            }
+            let _ = video.SetStreamSelection(VIDEO_STREAM, true);
+            let _ = video.SetStreamSelection(AUDIO_STREAM, false);
+        }
+        let _ = video_mt_err;
+        // Audio reader (optional: a silent clip still plays video).
+        let mut audio: Option<IMFSourceReader> = None;
+        let mut audio_rate = 48_000u32;
+        let mut audio_channels = 2u16;
+        let mut audio_error = None;
+        let mut has_audio = false;
+        unsafe {
+            match MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None) {
+                Ok(a) => {
+                    let pcm_format = MFCreateMediaType().ok();
+                    let mut configured = false;
+                    if let Some(mt) = pcm_format {
+                        let _ = mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+                        let _ = mt.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+                        let _ = mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+                        if a.SetCurrentMediaType(AUDIO_STREAM, None, Some(&mt)).is_ok()
+                            && a.SetStreamSelection(AUDIO_STREAM, true).is_ok()
+                        {
+                            let _ = a.SetStreamSelection(VIDEO_STREAM, false);
+                            if let Ok(cur) = a.GetCurrentMediaType(AUDIO_STREAM) {
+                                if let Ok(r) = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) { audio_rate = r.max(8000); }
+                                if let Ok(c) = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) { audio_channels = c.clamp(1, 2) as u16; }
+                            }
+                            configured = true;
+                            has_audio = true;
+                        }
+                    }
+                    if configured { audio = Some(a); }
+                }
+                Err(_) => { audio_error = Some("Audio stream could not be opened".into()); }
+            }
+        }
+        let mut player = Self {
+            video, audio, audio_rate, audio_channels, duration, current_time: 0.0, width: 0, height: 0,
+            playing: false, ended: false, frame: None, muted: false, has_audio, audio_error,
+            clock_started: None, clock_offset: 0.0, pcm: Vec::new(), pcm_pos: 0, audio_thread: None, audio_eof: false,
+            path: path.to_string_lossy().to_string(),
+            diag: format!("video_rgb32_err={:?} display={}x{}", video_mt_err, display_size.0, display_size.1),
+            display_size,
+        };
+        player.decode_until(0.0, true)?;
+        if player.frame.is_none() {
+            return Err(anyhow!("Could not decode the clip video ({})", player.diag));
+        }
+        Ok(player)
+    }
+
+    pub fn path(&self) -> &str { &self.path }
+    pub fn audio_rate(&self) -> u32 { self.audio_rate }
+
+    /// Decode enough video samples to reach `target` seconds (or one frame if `force`).
+    fn decode_until(&mut self, target: f64, force: bool) -> Result<()> {
+        unsafe {
+            for _ in 0..3 {
+                let mut flags = 0u32;
+                let mut ts = 0i64;
+                let mut sample: Option<IMFSample> = None;
+                if let Err(e) = self.video.ReadSample(VIDEO_STREAM, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)) {
+                    self.diag = format!("{} read_sample_err={e}", self.diag);
+                    return Err(anyhow!("ReadSample failed: {e}"));
+                }
+                if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 { self.ended = !self.playing; self.diag = format!("{} eof", self.diag); break; }
+                if let Some(s) = sample {
+                    let st = ts as f64 / 10_000_000.0;
+                    if force || st <= target + 0.035 {
+                        if let Some((frame, fts)) = decode_frame(&self.video, VIDEO_STREAM, &s, self.display_size) {
+                            self.width = frame.width; self.height = frame.height;
+                            self.frame = Some(frame);
+                            self.current_time = self.current_time.max(fts);
+                        } else {
+                            let mt = self.video.GetCurrentMediaType(VIDEO_STREAM);
+                            if let Ok(mt) = mt {
+                                let subt = mt.GetGUID(&MF_MT_SUBTYPE).ok().map(|g| format!("{:08x}-{:04x}", g.data1, g.data2)).unwrap_or_default();
+                                let fs = mt.GetUINT64(&MF_MT_FRAME_SIZE).ok().unwrap_or(0);
+                                self.diag = format!("{} frame_none w={} h={} subt={} sample_len={:?}", self.diag, fs >> 32, fs & 0xffffffff, subt, s.GetTotalLength().ok());
+                            } else { self.diag = format!("{} frame_none_mt_err", self.diag); }
+                        }
+                    } else { break; }
+                } else { self.diag = format!("{} empty_sample", self.diag); }
+                if !force { break; }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_playing(&mut self, play: bool) {
+        if play {
+            if self.ended || self.current_time >= self.duration.max(0.01) - 0.05 { self.seek_to(0.0); }
+            self.playing = true;
+            self.ended = false;
+            self.clock_started = Some(Instant::now());
+            self.clock_offset = self.current_time;
+            self.open_audio();
+        } else {
+            if self.playing { self.current_time = self.compute_time(); }
+            self.playing = false;
+            self.clock_started = None;
+            self.clock_offset = self.current_time;
+            if let Some(a) = self.audio_thread.as_ref() { a.stop(); }
+        }
+    }
+
+    pub fn toggle(&mut self) { let p = self.playing; self.set_playing(!p); }
+
+    pub fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
+        if self.muted { if let Some(a) = self.audio_thread.as_ref() { a.stop(); } }
+    }
+
+    fn compute_time(&self) -> f64 {
+        match self.clock_started {
+            Some(t) => (self.clock_offset + t.elapsed().as_secs_f64()).min(if self.duration > 0.0 { self.duration } else { f64::MAX }),
+            None => self.current_time,
+        }
+    }
+
+    /// Seek an IMFSourceReader to 100-ns `target` seconds using GUID_NULL (default 100ns time
+    /// format) and a VT_I8 POSITIVE offset PROPVARIANT. Returns whether the seek succeeded.
+    fn seek_reader(reader: &IMFSourceReader, stream: u32, target: f64) -> bool {
+        unsafe {
+            let mut pos = PROPVARIANT::default();
+            let p = &mut *(&mut pos.Anonymous.Anonymous as *mut _ as *mut PROPVARIANT_0_0);
+            p.vt = windows::Win32::System::Variant::VT_I8;
+            p.Anonymous.hVal = (target.max(0.0) * 10_000_000.0) as i64;
+            let ok = reader.SetCurrentPosition(&GUID::zeroed(), &pos).is_ok();
+            let _ = reader.Flush(stream);
+            ok
+        }
+    }
+
+    pub fn seek_to(&mut self, seconds: f64) {
+        let target = seconds.clamp(0.0, if self.duration > 0.0 { self.duration } else { seconds.max(0.0) });
+        let ok = Self::seek_reader(&self.video, VIDEO_STREAM, target);
+        if !ok {
+            // A failed seek can leave the async reader in a bad state; play from the start instead of
+            // risking a stalled read.
+            Self::seek_reader(&self.video, VIDEO_STREAM, 0.0);
+            self.current_time = 0.0; self.clock_offset = 0.0;
+        } else {
+            self.current_time = target; self.clock_offset = target;
+        }
+        self.clock_started = if self.playing { Some(Instant::now()) } else { None };
+        self.ended = false;
+        self.decode_until(self.current_time, true);
+        if let Some(a) = self.audio_thread.as_ref() { a.stop(); }
+        self.pcm.clear(); self.pcm_pos = 0;
+        if let Some(a) = self.audio.as_ref() {
+            Self::seek_reader(a, AUDIO_STREAM, self.current_time);
+            self.audio_eof = false;
+        }
+    }
+
+    /// Advance playback by one UI timer tick: decode video up to the clock and push audio samples.
+    pub fn tick(&mut self) {
+        if !self.playing { return; }
+        let now = self.compute_time();
+        let mut reached_end = false;
+        // Decode video frames whose timestamp is due. Only pull samples we need so ReadSample never
+        // blocks waiting for far-future data; peek by timestamp after reading (SourceReader is sync).
+        unsafe {
+            let mut empty_reads = 0u32;
+            while empty_reads < 4 {
+                let mut flags = 0u32;
+                let mut ts = 0i64;
+                let mut sample: Option<IMFSample> = None;
+                if self.video.ReadSample(VIDEO_STREAM, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).is_err() { break; }
+                if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 { reached_end = true; break; }
+                if let Some(s) = sample {
+                    let st = ts as f64 / 10_000_000.0;
+                    if st <= now + 0.06 {
+                        if let Some((frame, fts)) = decode_frame(&self.video, VIDEO_STREAM, &s, self.display_size) {
+                            self.width = frame.width; self.height = frame.height;
+                            self.frame = Some(frame);
+                            self.current_time = self.current_time.max(fts);
+                        }
+                    } else {
+                        // This sample is in the future: the next ReadSample will block/sync only as
+                        // needed; keep the decoded frame and stop pulling until the next tick.
+                        break;
+                    }
+                } else { empty_reads += 1; }
+            }
+        }
+        self.current_time = self.current_time.max(now.min(if self.duration > 0.0 { self.duration } else { now }));
+        // Audio: decode a chunk, then play if the device is free.
+        if !self.muted && self.has_audio && !self.audio_eof { self.play_audio_tick(); }
+        if reached_end || (self.duration > 0.0 && now >= self.duration) {
+            self.playing = false;
+            self.ended = true;
+            self.current_time = self.duration.max(self.current_time);
+            self.clock_started = None;
+        }
+    }
+
+    fn open_audio(&mut self) {
+        if self.audio_thread.is_none() && self.has_audio && !self.muted {
+            self.audio_thread = AudioThread::spawn(self.audio_rate, self.audio_channels);
+        }
+    }
+
+    fn play_audio_tick(&mut self) {
+        if self.pcm_pos >= self.pcm.len() {
+            self.pcm.clear(); self.pcm_pos = 0;
+            self.decode_audio_chunk();
+        }
+        if self.pcm_pos < self.pcm.len() {
+            self.open_audio();
+            if let Some(at) = self.audio_thread.as_ref() {
+                let slice = &self.pcm[self.pcm_pos..];
+                let bytes: Vec<u8> = unsafe { std::slice::from_raw_parts(slice.as_ptr() as *const u8, slice.len() * 2).to_vec() };
+                self.pcm_pos = self.pcm.len();
+                at.play(bytes);
+            }
+        }
+    }
+
+    fn decode_audio_chunk(&mut self) {
+        let Some(audio) = self.audio.as_ref() else { return; };
+        unsafe {
+            let mut flags = 0u32;
+            let mut sample: Option<IMFSample> = None;
+            if audio.ReadSample(AUDIO_STREAM, 0, None, Some(&mut flags), None, Some(&mut sample)).is_err() { self.audio_eof = true; return; }
+            if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 { self.audio_eof = true; return; }
+            if let Some(s) = sample {
+                if let Ok(buffer) = s.ConvertToContiguousBuffer() {
+                    let mut ptr: *mut u8 = std::ptr::null_mut();
+                    let mut max_len = 0u32;
+                    let mut cur_len = 0u32;
+                    if buffer.Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len)).is_ok() {
+                        let byte_len = cur_len as usize;
+                        let count = byte_len / 2;
+                        let src = std::slice::from_raw_parts(ptr as *const i16, count);
+                        self.pcm.extend_from_slice(src);
+                        let _ = buffer.Unlock();
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn pv_u64(pv: &PROPVARIANT) -> u64 {
+    unsafe { pv.Anonymous.Anonymous.Anonymous.uhVal }
+}
+
+fn decode_frame(source: &IMFSourceReader, stream: u32, sample: &IMFSample, display: (u32, u32)) -> Option<(VideoFrame, f64)> {
+    unsafe {
+        let ts = sample.GetSampleTime().ok().map(|t| t as f64 / 10_000_000.0).unwrap_or(0.0);
+        let buffer: IMFMediaBuffer = sample.ConvertToContiguousBuffer().ok()?;
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut max_len = 0u32;
+        let mut cur_len = 0u32;
+        buffer.Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len)).ok()?;
+        let mt: std::result::Result<IMFMediaType, _> = source.GetCurrentMediaType(stream);
+        let mut width = 0u32;
+        let mut height = 0u32;
+        let mut stride: i32 = 0;
+        let mut is_nv12 = false;
+        if let Ok(mt) = &mt {
+            if let Ok(fs) = mt.GetUINT64(&MF_MT_FRAME_SIZE) {
+                width = (fs >> 32) as u32;
+                height = (fs & 0xFFFF_FFFF) as u32;
+            }
+            if let Ok(sub) = mt.GetGUID(&MF_MT_SUBTYPE) {
+                is_nv12 = sub == windows::Win32::Media::MediaFoundation::MFVideoFormat_NV12;
+            }
+            if let Ok(s) = mt.GetUINT32(&MF_MT_DEFAULT_STRIDE) { stride = s as i32; }
+            if stride == 0 { stride = if is_nv12 { width as i32 } else { (width * 4) as i32 }; }
+        }
+        if width == 0 || height == 0 { let _ = buffer.Unlock(); return None; }
+        let src = std::slice::from_raw_parts(ptr, cur_len as usize);
+        let frame = if is_nv12 { nv12_to_bgra(src, width, height, stride.max(0) as usize) }
+            else { bgra_from_rgb32(src, width, height, stride) };
+        let _ = buffer.Unlock();
+        let (mut vw, mut vh) = (width, height);
+        if let Some(mut f) = frame {
+            // Crop away decoder padding (NV12 heights are multiples of 16) to the real video size.
+            if display.0 >= 2 && display.1 >= 2 && display.0 <= width && display.1 <= height && (display.0 != width || display.1 != height) {
+                let mut cropped = vec![0u8; display.0 as usize * display.1 as usize * 4];
+                let row = display.0 as usize * 4;
+                for y in 0..display.1 as usize {
+                    let s = y * row; let d = y * row;
+                    cropped[d..d + row].copy_from_slice(&f[s..s + row]);
+                }
+                vw = display.0; vh = display.1; f = cropped;
+            }
+            return Some((VideoFrame { width: vw, height: vh, bgra: f }, ts));
+        }
+        None
+    }
+}
+
+/// Convert top-down RGB32/BGRX to tightly packed BGRA (alpha forced opaque).
+fn bgra_from_rgb32(src: &[u8], width: u32, height: u32, stride: i32) -> Option<Vec<u8>> {
+    let row_bytes = (width * 4) as usize;
+    let total = row_bytes.checked_mul(height as usize)?;
+    let src_stride = stride.unsigned_abs() as usize;
+    if stride != 0 && src_stride >= row_bytes && src.len() >= src_stride * height as usize {
+        let mut out = vec![0u8; total];
+        let bottom_up = stride < 0;
+        for y in 0..height as usize {
+            let sy = if bottom_up { height as usize - 1 - y } else { y };
+            let start = sy * src_stride;
+            out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(&src[start..start + row_bytes]);
+        }
+        for px in out.chunks_exact_mut(4) { px[3] = 255; }
+        Some(out)
+    } else if stride == 0 && src.len() >= total {
+        let mut out = src[..total].to_vec();
+        for px in out.chunks_exact_mut(4) { px[3] = 255; }
+        Some(out)
+    } else { None }
+}
+
+/// Convert an NV12 sample (Y plane + interleaved UV plane, stride-aligned) to BGRA.
+fn nv12_to_bgra(src: &[u8], width: u32, height: u32, stride: usize) -> Option<Vec<u8>> {
+    let w = width as usize; let h = height as usize;
+    let stride = if stride >= w { stride } else { w };
+    let y_len = stride.checked_mul(h)?;
+    let uv_stride = stride; // NV12 UV rows typically share the Y stride
+    let uv_off = y_len;
+    if src.len() < uv_off + uv_stride * (h / 2) { return None; }
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let y_row = y * stride;
+        let uv_row = uv_off + (y / 2) * uv_stride;
+        for x in 0..w {
+            let yy = src[y_row + x] as i32;
+            let uvx = (x / 2) * 2;
+            let u = src[uv_row + uvx] as i32 - 128;
+            let v = src[uv_row + uvx + 1] as i32 - 128;
+            let c = ((yy - 16).max(0) * 298 + 128) >> 8;
+            let r = (c + ((359 * v) >> 8)).clamp(0, 255);
+            let g = (c - ((88 * u + 183 * v) >> 8)).clamp(0, 255);
+            let b = (c + ((454 * u) >> 8)).clamp(0, 255);
+            let o = (y * w + x) * 4;
+            out[o] = b as u8; out[o + 1] = g as u8; out[o + 2] = r as u8; out[o + 3] = 255;
+        }
+    }
+    Some(out)
+}

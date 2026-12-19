@@ -1,0 +1,232 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio;
+mod capture;
+mod catalog;
+mod encoder;
+mod engine;
+mod game;
+mod jpeg;
+mod library;
+mod models;
+mod player;
+mod png;
+mod replay;
+mod ui;
+mod winrt;
+
+use anyhow::Result;
+use engine::Engine;
+use library::{default_library_root, load_root_pointer, save_root_pointer};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn resolve_root() -> PathBuf {
+    if let Some(p) = load_root_pointer() { return p; }
+    default_library_root()
+}
+
+fn main() {
+    // Make the whole process per-monitor DPI aware before any window or capture call so window
+    // rectangles, screen metrics and captured frame sizes are all in physical pixels (matching
+    // WGC/DWM). Without this, GetWindowRect returns DPI-virtualized coordinates on scaled displays.
+    unsafe {
+        if windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_err() {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetProcessDPIAware();
+        }
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() > 1 && matches!(args[1].as_str(), "--version" | "-V") {
+        println!("ClipVault {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if args.len() > 1 && args[1] == "--help" {
+        println!("ClipVault {}\n\nUsage: clipvault [--root <folder>] [--self-test] [--probe <clip.mp4>]\n\nClipVault lives in the system tray. Use the shortcuts in Settings to clip, record, screenshot, or open the library.", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if args.len() > 2 && args[1] == "--probe" {
+        match player::ClipPlayer::open(std::path::Path::new(&args[2])) {
+            Ok(p) => println!("probe: duration={:.2}s {}x{} audio_track={} audio_error={}", p.duration, p.width, p.height, p.has_audio, p.audio_error.clone().unwrap_or_else(|| "none".into())),
+            Err(e) => { eprintln!("probe failed: {e:#}"); std::process::exit(1); }
+        }
+        return;
+    }
+    let mut root_arg: Option<String> = None;
+    let mut self_test = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--root" if i + 1 < args.len() => { root_arg = Some(args[i + 1].clone()); i += 2; }
+            "--self-test" => { self_test = true; i += 1; }
+            _ => { i += 1; }
+        }
+    }
+    if self_test {
+        match run_self_test(root_arg) {
+            Ok(msg) => { println!("{msg}"); }
+            Err(e) => { eprintln!("Self-test failed: {e:#}"); std::process::exit(1); }
+        }
+        return;
+    }
+    if let Err(e) = run(root_arg) {
+        let text = format!("ClipVault could not start:\n\n{e:#}");
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(None, &windows::core::HSTRING::from(text), &windows::core::HSTRING::from("ClipVault"), windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR); }
+    }
+}
+
+fn run(root_arg: Option<String>) -> Result<()> {
+    // Window messages for the dashboard run on this worker with a generously sized stack: several
+    // release-optimized UI and Media Foundation routines allocate large stack frames that would
+    // otherwise overflow the 1 MB default Windows thread stack at clip finalization.
+    let handle = std::thread::Builder::new().name("clipvault-ui".into()).stack_size(48 * 1024 * 1024).spawn(move || -> Result<()> {
+        let root = root_arg.map(PathBuf::from).unwrap_or_else(resolve_root);
+        std::fs::create_dir_all(&root)?;
+        let _ = save_root_pointer(&root);
+        let engine = Engine::new(root.clone())?;
+        ui::run(engine, root)
+    }).map_err(|e| anyhow::anyhow!("could not start UI thread: {e}"))?;
+    handle.join().map_err(|_| anyhow::anyhow!("UI thread exited unexpectedly"))?
+}
+
+fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
+    let root = root_arg.map(PathBuf::from).unwrap_or_else(default_library_root);
+    std::fs::create_dir_all(&root)?;
+    let engine = Engine::new(root.clone())?;
+    let adapters = game::adapter_choices();
+    let audio = audio::list_microphones();
+    engine.refresh_target();
+    let snap = engine.snapshot();
+    let mut lines = vec![
+        format!("ClipVault {} self-test OK", env!("CARGO_PKG_VERSION")),
+        format!("library_root={}", root.display()),
+        format!("adapters={}", adapters.len()),
+        format!("audio_devices={}", audio.len()),
+        format!("target={} [{}] {}x{}", snap.target.title, snap.target.category, snap.target.width, snap.target.height),
+        format!("items={}", snap.library.items.len()),
+    ];
+    // Verify real screenshot capture (used on the first Ctrl+F10 press).
+    if let Ok(item) = engine.take_screenshot(None) {
+        lines.push(format!("screenshot={} {}x{} {} bytes", item.file, item.width, item.height, item.size_bytes));
+    } else { lines.push("screenshot=FAILED".into()); }
+    // Verify short MP4 recording (saves a real H.264 clip).
+    let mut settings = engine.active_settings();
+    settings.max_clip_seconds = 2;
+    settings.bitrate_mbps = 4;
+    settings.fps = 30;
+    engine.save_settings(settings)?;
+    engine.start_or_stop_recording(None);
+    let start = std::time::Instant::now();
+    // Wait for the background finalizer started by stop_recording to persist the clip.
+    while start.elapsed() < std::time::Duration::from_secs(25) {
+        engine.tick();
+        let snap = engine.snapshot();
+        if !snap.recording && snap.library.items.iter().any(|i| i.kind == "clip") { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Allow the finalizer a moment to update the status message and index.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let after = engine.snapshot();
+    lines.push(format!("status={}", after.status));
+    lines.push(format!("items_after={}", after.library.items.len()));
+    if let Some(item) = after.library.items.iter().filter(|i| i.kind == "clip").max_by_key(|i| i.created_at) {
+        let path = {
+            let lib = engine.lib.lock().unwrap();
+            let mut found = lib.working_dir.join(&item.file);
+            for base in [&lib.working_dir, &lib.root] {
+                let candidate = base.join(&item.file);
+                if candidate.exists() { found = candidate; break; }
+            }
+            found
+        };
+        match player::ClipPlayer::open(&path) {
+            Ok(p) => lines.push(format!("live_clip_player=duration={:.2}s {}x{} audio_track={} audio_error={}", p.duration, p.width, p.height, p.has_audio, p.audio_error.clone().unwrap_or_else(|| "none".into()))),
+            Err(e) => lines.push(format!("live_clip_player=FAILED {e:#}")),
+        }
+    }
+    // Probe real audio endpoints (microphone + system loopback) without requiring both to exist.
+    {
+        let probe_settings = engine.active_settings();
+        let (mic_ok, sys_ok) = audio::probe_capture(&probe_settings.microphone_device);
+        lines.push(format!("audio_capture=mic:{mic_ok} system_loopback:{sys_ok}"));
+        // Also exercise the mixed audio pipe used by clips/replay.
+        let mut pipe = audio::AudioPipe::new(true, &probe_settings.microphone_device, true);
+        let started = pipe.start();
+        let chunk = pipe.next_chunk(1000);
+        lines.push(format!("audio_pipe=started:{started} mixer:{} frames_returned:{} err:{}", pipe.available(), chunk.len() / audio::CHANNELS, pipe.error_text().unwrap_or_else(|| "none".into())));
+    }
+    // Verify the rolling replay buffer saves the PREVIOUS seconds (not the next).
+    // Use the library's default settings for clip length (>=5s) then let the buffer fill a little.
+    {
+        let mut settings = engine.active_settings();
+        settings.max_clip_seconds = 5; settings.fps = 30; settings.bitrate_mbps = 4;
+        settings.microphone = false; settings.system_audio = true;
+        engine.set_target_now();
+        engine.refresh_target();
+        engine.save_settings(settings)?;
+        engine.start_replay_buffer();
+        let fill_start = std::time::Instant::now();
+        // Wait until the buffer has held at least 2s of footage (replay buffer starts immediately).
+        while fill_start.elapsed() < std::time::Duration::from_secs(12) {
+            engine.tick();
+            let snap = engine.snapshot();
+            if snap.replay_elapsed >= 2.5 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let before_count = engine.snapshot().library.items.iter().filter(|i| i.kind == "clip").count();
+        let buf_info = engine.replay_buffer.lock().ok().and_then(|b| b.as_ref().map(|b| { let g = b.lock().unwrap(); (g.frame_count(), g.current_seconds(), g.fps(), g.buffered_bytes()) }));
+        let started = engine.capture_replay_clip();
+        lines.push(format!("replay_buffer_started={started} replay_elapsed={:.1} buffer(frames,seconds,fps,buffered_bytes)={:?}", engine.snapshot().replay_elapsed, buf_info));
+        let save_start = std::time::Instant::now();
+        let mut replay_saved = false;
+        while save_start.elapsed() < std::time::Duration::from_secs(25) {
+            engine.tick();
+            let snap = engine.snapshot();
+            if snap.library.items.iter().filter(|i| i.kind == "clip").count() > before_count { replay_saved = true; break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let snap = engine.snapshot();
+        if replay_saved {
+            if let Some(item) = snap.library.items.iter().filter(|i| i.kind == "clip").max_by_key(|i| i.created_at) {
+                lines.push(format!("replay_clip={} duration={:.1}s {}x{} {} bytes", item.file, item.duration_seconds, item.width, item.height, item.size_bytes));
+                // Verify the clip is playable through the in-app player's decoder (first frame).
+                let path = {
+                    let lib = engine.lib.lock().unwrap();
+                    let mut found = lib.working_dir.join(&item.file);
+                    for base in [&lib.working_dir, &lib.root] {
+                        let candidate = base.join(&item.file);
+                        if candidate.exists() { found = candidate; break; }
+                    }
+                    found
+                };
+                match player::ClipPlayer::open(&path) {
+                    Ok(mut p) => {
+                        let open_info = format!("duration={:.1}s {}x{} audio_track={} audio_error={}", p.duration, p.width, p.height, p.has_audio, p.audio_error.clone().unwrap_or_else(|| "none".into()));
+                        // Exercise playback: play for up to ~1.2s of wall time with the same tick cadence as the UI.
+                        p.set_playing(true);
+                        let play_start = std::time::Instant::now();
+                        let mut ticks = 0;
+                        while play_start.elapsed() < std::time::Duration::from_millis(1200) {
+                            p.tick(); ticks += 1; std::thread::sleep(std::time::Duration::from_millis(16));
+                        }
+                        let adv = p.current_time;
+                        p.set_playing(false);
+                        // Seek to the middle then back to the start.
+                        let dur = p.duration.max(0.5);
+                        p.seek_to((dur * 0.5).min(dur));
+                        let mid = p.current_time;
+                        p.seek_to(0.0);
+                        lines.push(format!("in_app_player=opened {open_info} played_to={adv:.2}s ticks={ticks} seek_mid={mid:.2}s seek_back={:.2}s", p.current_time));
+                    }
+                    Err(e) => lines.push(format!("in_app_player=FAILED {e:#}")),
+                }
+            }
+        } else { lines.push(format!("replay_clip=FAILED status={}", snap.status)); }
+    }
+    Ok(lines.join("\n"))
+}
+
+fn run_self_test(root_arg: Option<String>) -> Result<String> {
+    run_self_test_inner(root_arg)
+}
+
+

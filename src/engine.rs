@@ -1,0 +1,561 @@
+//! Shared application state used by the UI and capture worker threads.
+use crate::capture::{self, RecorderConfig, RecorderEvent, RecorderControl};
+use crate::catalog::default_rules;
+use crate::encoder;
+use crate::game;
+use crate::library::{now_millis, parse_png_size, sanitize_filename, stamp_now, slugify, Library};
+use crate::models::*;
+use crate::replay::{ReplayBuffer, ReplayDrain};
+use anyhow::{anyhow, Result};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::HWND;
+
+pub struct Engine {
+    pub lib: Mutex<Library>,
+    pub target: Mutex<CaptureTarget>,
+    pub recording: Mutex<Option<RecorderControl>>,
+    pub recording_target: Mutex<Option<CaptureTarget>>,
+    pub recording_file: Mutex<Option<String>>,
+    pub recording_started_ms: AtomicU64,
+    pub recording_elapsed_ms: AtomicU64,
+    pub recording_config_ms: Mutex<u64>,
+    /// Continuous rolling replay buffer running whenever ClipVault is open (idle).
+    pub replay_buffer: Mutex<Option<Arc<Mutex<ReplayBuffer>>>>,
+    pub replay_started_ms: AtomicU64,
+    pub replay_fps: AtomicU64,
+    pub replay_audio: Mutex<Option<Arc<Mutex<crate::audio::AudioPipe>>>>,
+    pub replay_target: Mutex<Option<CaptureTarget>>,
+    pub status: Mutex<String>,
+    pub started_at: i64,
+    pub adapters: Mutex<Vec<AdapterInfo>>,
+    pub audio: Mutex<Vec<AudioDeviceInfo>>,
+    pub capture_mode: Mutex<String>,
+    pub capture_ready: AtomicBool,
+    pub hotkeys_ok: AtomicBool,
+    pub root: Mutex<PathBuf>,
+    pub ui_hwnd: AtomicU64,
+}
+
+impl Engine {
+    pub fn new(root: PathBuf) -> Result<Arc<Self>> {
+        let lib = Library::open(root.clone())?;
+        let adapters = game::adapter_choices();
+        let audio = crate::audio::list_microphones();
+        let status = "Ready. Your foreground game is detected automatically.".to_string();
+        Ok(Arc::new(Self {
+            lib: Mutex::new(lib),
+            target: Mutex::new(CaptureTarget::default()),
+            recording: Mutex::new(None),
+            recording_target: Mutex::new(None),
+            recording_file: Mutex::new(None),
+            recording_started_ms: AtomicU64::new(0),
+            recording_elapsed_ms: AtomicU64::new(0),
+            recording_config_ms: Mutex::new(0),
+            replay_buffer: Mutex::new(None),
+            replay_started_ms: AtomicU64::new(0),
+            replay_fps: AtomicU64::new(30),
+            replay_audio: Mutex::new(None),
+            replay_target: Mutex::new(None),
+            status: Mutex::new(status),
+            started_at: now_millis(),
+            adapters: Mutex::new(adapters),
+            audio: Mutex::new(audio),
+            capture_mode: Mutex::new("Ready".into()),
+            capture_ready: AtomicBool::new(false),
+            hotkeys_ok: AtomicBool::new(true),
+            root: Mutex::new(root),
+            ui_hwnd: AtomicU64::new(0),
+        }))
+    }
+
+    pub fn set_status(&self, message: impl Into<String>) {
+        if let Ok(mut s) = self.status.lock() { *s = message.into(); }
+        self.post_refresh();
+    }
+
+    pub fn post_refresh(&self) {
+        let hwnd = self.ui_hwnd.load(Ordering::Relaxed);
+        if hwnd != 0 {
+            unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd as *mut _)), crate::ui::WM_CLIPVAULT_REFRESH, Default::default(), Default::default()); }
+        }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let lib = self.lib.lock().unwrap();
+        let mut library = lib.payload();
+        let settings = lib.settings.clone();
+        for item in library.items.iter_mut() { item.exists = true; }
+        let target = self.target.lock().unwrap().clone();
+        let elapsed = self.recording_elapsed_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+        Snapshot {
+            settings,
+            library,
+            target,
+            adapters: self.adapters.lock().unwrap().clone(),
+            audio_devices: self.audio.lock().unwrap().clone(),
+            recording: self.recording.lock().unwrap().is_some(),
+            recording_elapsed: elapsed,
+            replay: self.replay_buffer.lock().unwrap().is_some(),
+            replay_elapsed: if self.replay_started_ms.load(Ordering::Relaxed) > 0 { ((now_millis().max(0) as u64).saturating_sub(self.replay_started_ms.load(Ordering::Relaxed))) as f64 / 1000.0 } else { 0.0 },
+            capture_ready: self.capture_ready.load(Ordering::Relaxed),
+            capture_mode: self.capture_mode.lock().unwrap().clone(),
+            encoder_status: if cfg!(target_os = "windows") { "Media Foundation H.264/HEVC".into() } else { "Unavailable".into() },
+            status: self.status.lock().unwrap().clone(),
+            hotkeys_ok: self.hotkeys_ok.load(Ordering::Relaxed),
+            version: env!("CARGO_PKG_VERSION").into(),
+            root: self.root.lock().unwrap().to_string_lossy().to_string(),
+            started_at: self.started_at,
+        }
+    }
+
+    pub fn refresh_target(&self) {
+        let t = game::current_target();
+        let prev = self.target.lock().unwrap().clone();
+        // Never capture ClipVault's own dashboard/tray window as the target: keep the last real
+        // target while ClipVault is in front. Also don't flicker to Desktop when the user
+        // alt-tabs briefly to a system shell.
+        let self_fg = game::foreground_is_self();
+        let keep = (self_fg && !prev.title.is_empty()) || (!t.is_game && t.category == "Other" && !prev.title.is_empty() && prev.title != "Desktop");
+        if !keep {
+            if let Ok(mut slot) = self.target.lock() { *slot = t; }
+        }
+    }
+
+    pub fn active_target(&self) -> CaptureTarget {
+        let recorder_running = self.recording.lock().unwrap().is_some();
+        if recorder_running { return self.recording_target.lock().unwrap().clone().unwrap_or_default(); }
+        self.target.lock().unwrap().clone()
+    }
+
+    /// Resolve a destination folder + title record for a capture event.
+    fn destination(&self, target: &CaptureTarget, lib: &mut Library, kind: &str, ext: &str) -> (PathBuf, String, String, String) {
+        // Determine category, display name, slug/accent.
+        let mut category = target.category.clone();
+        let mut name = target.title.clone();
+        let mut icon = target.icon.clone();
+        let mut accent = target.color.clone();
+        let exe = target.process.to_ascii_lowercase();
+        let title_l = target.title.to_ascii_lowercase();
+
+        if exe == "javaw.exe" || exe == "java.exe" {
+            if let Some(rule) = lib.game_rule_for(&exe, &target.title) { name = rule.name; icon = "Gamepad".into(); accent = rule.accent; category = "Games".into(); }
+            else { category = "Applications".into(); name = target.title.clone(); icon = "App".into(); }
+        } else if let Some(rule) = lib.game_rule_for(&exe, &target.title) {
+            category = "Games".into(); name = rule.name; icon = "Gamepad".into(); accent = rule.accent;
+        } else if category == "Browser" {
+            if name.is_empty() || name == "Browser" { name = browser_fallback(&title_l); }
+            icon = "Globe".into(); accent = "#32b7a6".into();
+        } else if category == "Games" {
+            if let Some(rule) = crate::catalog::guess_game_from_title(&target.title) { name = rule.name; accent = rule.accent; }
+            icon = "Gamepad".into();
+        } else if category == "Applications" {
+            if name.is_empty() { name = target.process.trim_end_matches(".exe").to_string(); }
+            icon = "App".into(); accent = "#8d7bff".into();
+        } else {
+            name = "Desktop".into(); icon = "Desktop".into(); accent = "#8d8b91".into();
+        }
+        if name.trim().is_empty() { name = if kind == "screenshot" { "Screenshot".into() } else { "Clip".into() }; }
+        // Folder-safe and concise display name.
+        let display = sanitize_filename(&name).chars().take(72).collect::<String>();
+        let slug = slugify(&display);
+        let cat_dir = match category.as_str() { "Games" | "Desktop" | "Browser" | "Applications" | "Other" => category.as_str(), _ => "Other" };
+        let dir = lib.captures_parent().join(cat_dir).join(&slug);
+        let _ = std::fs::create_dir_all(&dir);
+        let stem = format!("{}_{}vault", stamp_now(), if kind == "screenshot" { "shot_" } else { "clip_" });
+        let ext_clean = if ext.is_empty() { if kind == "screenshot" { "png" } else { "mp4" } } else { ext };
+        let filename = lib.next_name(&dir, &stem, ext_clean);
+        let _ = accent;
+        (dir.join(&filename), cat_dir.to_string(), display, slug)
+    }
+
+    fn record_new_item(&self, lib: &mut Library, path: &PathBuf, category: &str, game_name: &str, slug: &str, kind: &str, duration: f64, width: u32, height: u32) -> Result<MediaItem> {
+        let id = lib.new_id(if kind == "screenshot" { "shot" } else { "clip" });
+        let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let inside_captures = path.strip_prefix(lib.captures_parent()).ok().map(|rel| format!("Captures/{}", rel.to_string_lossy().replace('\\', "/")));
+        let file_rel = inside_captures.unwrap_or_else(|| lib.rel_from_root(path).replace('\\', "/"));
+        let item = MediaItem {
+            id, title: path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Capture".into()),
+            game: game_name.to_string(), slug: slug.to_string(), category: category.to_string(), kind: kind.to_string(),
+            file: file_rel, created_at: now_millis(), created_label: crate::library::format_date(now_millis()),
+            size_bytes: bytes, duration_seconds: duration, width, height, favorite: false, exists: true,
+        };
+        lib.index.insert(item.id.clone(), item.clone());
+        lib.persist_sidecar(&item)?;
+        lib.persist_index()?;
+        Ok(item)
+    }
+
+    pub fn take_screenshot(&self, target_override: Option<CaptureTarget>) -> Result<MediaItem> {
+        let target = target_override.unwrap_or_else(|| self.active_target());
+        let (out_path, category, display, slug) = { let mut lib = self.lib.lock().unwrap(); self.destination(&target, &mut lib, "screenshot", "png") };
+        let rect = if target.hwnd != 0 { game::target_rect(&target) } else { game::highlighted_rect(0) };
+        let (gpu, cursor, wgc) = { let lib = self.lib.lock().unwrap(); (lib.settings.gpu.clone(), lib.settings.capture_cursor, lib.settings.direct_capture) };
+        let hwnd = if target.hwnd != 0 { Some(HWND(target.hwnd as *mut _)) } else { None };
+        let (w, h, used_engine) = capture::write_screenshot(&out_path, hwnd.as_ref(), rect, &gpu, cursor, wgc).or_else(|_| {
+            // Last-resort desktop screenshot so the user still receives an image.
+            let wp = out_path.clone();
+            let (w, h) = capture::write_gdi_screenshot(&wp, rect.right - rect.left, rect.bottom - rect.top, rect.left, rect.top)?;
+            Ok::<_, anyhow::Error>((w, h, "GDI"))
+        })?;
+        if let Ok(mut m) = self.capture_mode.lock() { *m = used_engine.to_string(); }
+        self.capture_ready.store(true, Ordering::Relaxed);
+        let (pw, ph) = parse_png_size(&out_path);
+        let (w, h) = if pw > 0 && ph > 0 { (pw, ph) } else { (w, h) };
+        let mut lib = self.lib.lock().unwrap();
+        let item = self.record_new_item(&mut lib, &out_path, &category, &display, &slug, "screenshot", 0.0, w, h)?;
+        let evicted = if lib.settings.auto_delete { lib.enforce_storage(&item.id) } else { Vec::new() };
+        drop(lib);
+        self.set_status(if evicted.is_empty() { format!("Screenshot saved to {display}") } else { format!("Screenshot saved to {display} · {} older item(s) cleared to make room", evicted.len()) });
+        Ok(item)
+    }
+
+    /// (Re)start the rolling replay buffer for the current settings. Called at UI startup and after
+    /// saving settings. The buffer only records while idle; F9 live recordings pause it.
+    pub fn start_replay_buffer(self: &Arc<Self>) {
+        let s = self.active_settings();
+        let target = self.active_target();
+        let rect: RECT = if target.hwnd != 0 { game::target_rect(&target) } else { game::highlighted_rect(0) };
+        let w = (rect.right - rect.left).max(2) as u32;
+        let h = (rect.bottom - rect.top).max(2) as u32;
+        // Idle pre-roll at 15 fps: plenty for a highlight clip and keeps JPEG encoding CPU low.
+        let fps = 15u32;
+        let mut audio_pipe = crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
+        let _ = audio_pipe.start();
+        let audio = Arc::new(Mutex::new(audio_pipe));
+        let buffer = Arc::new(Mutex::new(ReplayBuffer::new(s.max_clip_seconds as f64, fps, w, h).with_budget(crate::replay::DEFAULT_MEMORY_BUDGET_BYTES)));
+        *self.replay_buffer.lock().unwrap() = Some(buffer.clone());
+        *self.replay_audio.lock().unwrap() = Some(audio.clone());
+        *self.replay_target.lock().unwrap() = Some(target.clone());
+        self.replay_started_ms.store(now_millis().max(0) as u64, Ordering::Relaxed);
+        self.replay_fps.store(fps as u64, Ordering::Relaxed);
+        let engine = Arc::clone(self);
+        let spawned = std::thread::Builder::new().name("clipvault-replay".into()).stack_size(32 * 1024 * 1024).spawn(move || {
+            engine.replay_loop(buffer, audio, target, rect, fps);
+        });
+        if let Err(e) = spawned { self.set_status(format!("Replay buffer could not start: {e}")); }
+    }
+
+    fn replay_loop(self: Arc<Self>, buffer: Arc<Mutex<ReplayBuffer>>, audio: Arc<Mutex<crate::audio::AudioPipe>>, initial_target: CaptureTarget, _rect: RECT, fps: u32) {
+        let s = self.active_settings();
+        let mut current_target = initial_target;
+        let mut capture = Self::open_replay_capture(&current_target, &s);
+        let chunk_frames = (crate::audio::SAMPLE_RATE / fps.max(1)).max(1) as usize;
+        let mut since_target_check = 0u32;
+        // Keep the last raw frame for static-screen repeats and error recovery; raw BGRA is only
+        // retained for one frame, not the whole buffer.
+        let mut last_frame: Option<capture::Frame> = None;
+        loop {
+            // The engine owns this buffer only while this Arc is the current one.
+            let still_current = self.replay_buffer.lock().unwrap().as_ref().map(|b| Arc::ptr_eq(b, &buffer)).unwrap_or(false);
+            if !still_current { break; }
+            if self.recording.lock().unwrap().is_some() {
+                // Live recording uses its own capture worker; pause buffering to avoid two captures.
+                // Clear so an F8 right after stopping a recording does not mix old and new footage.
+                { let mut b = buffer.lock().unwrap(); b.clear(); }
+                last_frame = None;
+                std::thread::sleep(Duration::from_millis(30));
+                continue;
+            }
+            let due = buffer.lock().unwrap().is_due();
+            if !due { std::thread::sleep(Duration::from_millis(4)); continue; }
+            since_target_check += 1;
+            if since_target_check >= 15 {
+                // Follow the foreground window (alt-tab to a game, browser, etc.), but never switch
+                // to ClipVault's own window; if the new target differs, start a fresh buffer so the
+                // previous N seconds do not mix two different games.
+                since_target_check = 0;
+                let fresh = self.target.lock().unwrap().clone();
+                if fresh.hwnd != current_target.hwnd && fresh.title != current_target.title && !fresh.title.is_empty() {
+                    let cur_title = current_target.title.clone();
+                    if fresh.title != cur_title {
+                        current_target = fresh;
+                        capture = Self::open_replay_capture(&current_target, &s);
+                        *self.replay_target.lock().unwrap() = Some(current_target.clone());
+                        last_frame = None;
+                        let mut b = buffer.lock().unwrap(); b.clear();
+                    }
+                }
+            }
+            let pcm_f32 = if let Ok(mut a) = audio.lock() { a.next_chunk(chunk_frames) } else { vec![0.0f32; chunk_frames * crate::audio::CHANNELS] };
+            let pcm16: Vec<i16> = pcm_f32.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
+            let captured = capture.grab();
+            let frame = match captured {
+                Ok(f) => { last_frame = Some(f); last_frame.as_ref() }
+                Err(_) => last_frame.as_ref(),
+            };
+            if let Some(f) = frame {
+                let mut b = buffer.lock().unwrap();
+                b.push(f, pcm16);
+            } else {
+                // No frame yet: keep real-time cadence while the first capture succeeds.
+                std::thread::sleep(Duration::from_millis((1000 / fps.max(1)) as u64));
+            }
+        }
+    }
+
+    fn open_replay_capture(target: &CaptureTarget, s: &Settings) -> capture::ReplayCapture {
+        let rect: RECT = if target.hwnd != 0 { game::target_rect(target) } else { game::highlighted_rect(0) };
+        let hwnd = if target.hwnd != 0 { Some(HWND(target.hwnd as *mut _)) } else { None };
+        let mut cap = capture::ReplayCapture::new_rect(hwnd, rect, &s.gpu, s.capture_cursor, s.direct_capture);
+        let _ = cap.start();
+        cap
+    }
+
+    /// F8 "Capture clip": encode the previous N seconds from the rolling replay buffer into an MP4.
+    pub fn capture_replay_clip(self: &Arc<Self>) -> bool {
+        if self.recording.lock().unwrap().is_some() { self.set_status("A recording is already in progress - stop it first"); return false; }
+        let result = { let mut b = self.replay_buffer.lock().unwrap(); b.as_ref().map(|buf| buf.lock().unwrap().drain()) };
+        let Some(drain) = result else { self.set_status("Replay buffer is not ready yet - try again in a moment"); return false; };
+        if drain.frames.len() < 2 {
+            self.set_status(format!("Replay buffer is still filling ({:.1}s of {}s) - try again", drain.seconds, self.active_settings().max_clip_seconds));
+            return false;
+        }
+        let s = self.active_settings();
+        // Use the target the buffered footage actually came from rather than whatever window is
+        // focused when F8 is pressed (usually ClipVault itself for the in-app button).
+        let target = self.replay_target.lock().unwrap().clone().unwrap_or_else(|| self.active_target());
+        let fps = drain.fps.max(1);
+        let tmp_dir = self.lib.lock().unwrap().temp_dir();
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let out_path = tmp_dir.join(format!("replay_{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&out_path);
+        self.set_status("Saving clip from replay buffer…");
+        let engine = Arc::clone(self);
+        let spawned = std::thread::Builder::new().name("clipvault-replay-save".into()).stack_size(48 * 1024 * 1024).spawn(move || {
+            let prefer_h264 = s.encoder != "H.265";
+            let bitrate = s.effective_bitrate_bps();
+            let seconds = drain.seconds;
+            let result = crate::encoder::encode_replay_to_mp4(&out_path, &drain, bitrate, prefer_h264);
+            let _ = drain;
+            match result {
+                Ok(()) => match engine.finalize_clip(&out_path, &target, seconds) {
+                    Ok(item) => { engine.set_status(format!("Clip saved from previous {:.1}s - {}", item.duration_seconds, item.game)); }
+                    Err(e) => { let _ = std::fs::remove_file(&out_path); engine.set_status(format!("Could not save clip: {e}")); }
+                },
+                Err(e) => { let _ = std::fs::remove_file(&out_path); engine.set_status(format!("Clip encoding failed: {e}")); }
+            }
+        });
+        if let Err(e) = spawned { self.set_status(format!("Could not start replay encoder: {e}")); return false; }
+        true
+    }
+
+    pub fn start_or_stop_recording(self: &Arc<Self>, target_override: Option<CaptureTarget>) -> bool {
+        if self.recording.lock().unwrap().is_some() {
+            self.stop_recording();
+            return false;
+        }
+        let s = self.active_settings();
+        let target = target_override.unwrap_or_else(|| self.active_target());
+        let rect: RECT = if target.hwnd != 0 { game::target_rect(&target) } else { game::highlighted_rect(0) };
+        let tmp_dir = self.lib.lock().unwrap().temp_dir();
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let out_path = tmp_dir.join(format!("partial_{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&out_path);
+        let fps = s.fps.clamp(15, 120);
+        let bitrate = s.effective_bitrate_bps();
+        let prefer_h264 = s.encoder != "H.265";
+        let mut audio_pipe = crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
+        let _audio_started = audio_pipe.start();
+        let audio = Arc::new(Mutex::new(audio_pipe));
+        let cfg = RecorderConfig {
+            hwnd: target.hwnd, rect, out_path: out_path.clone(), duration: s.max_clip_seconds as f64, fps, bitrate_bps: bitrate,
+            gpu: s.gpu.clone(), cursor: s.capture_cursor, prefer_wgc: s.direct_capture, prefer_h264, audio: audio.clone(),
+        };
+        let (tx, rx) = mpsc::channel::<RecorderEvent>();
+        let control = capture::start_recording(cfg, tx.clone());
+        *self.recording.lock().unwrap() = Some(control);
+        *self.recording_target.lock().unwrap() = Some(target.clone());
+        *self.recording_file.lock().unwrap() = Some(out_path.to_string_lossy().to_string());
+        self.recording_started_ms.store(now_millis().max(0) as u64, Ordering::Relaxed);
+        *self.recording_config_ms.lock().unwrap() = s.max_clip_seconds as u64 * 1000;
+        self.recording_elapsed_ms.store(0, Ordering::Relaxed);
+        self.capture_ready.store(false, Ordering::Relaxed);
+        self.set_status(format!("Recording {} · up to {}s", target.title, s.max_clip_seconds));
+        // Capture-worker diagnostics are intentionally not logged here; the capture layer reports
+        // failures through the join result in stop_recording so the UI can show them in the status bar.
+        let _ = rx;
+        true
+    }
+
+    pub fn stop_recording(self: &Arc<Self>) -> bool {
+        let mut control = match self.recording.lock().unwrap().take() { Some(c) => c, None => return false };
+        self.set_status("Finishing clip…");
+        let tmp = self.recording_file.lock().unwrap().take().map(PathBuf::from);
+        let target = self.recording_target.lock().unwrap().take().unwrap_or_default();
+        let elapsed_ms = self.recording_elapsed_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+        // The UI thread must stay responsive while the encoder flushes the MP4: join the capture
+        // worker on a helper thread with a generous stack, then finalize the clip into the library.
+        let engine = Arc::clone(self);
+        let spawned = std::thread::Builder::new().name("clipvault-finalize".into()).stack_size(48 * 1024 * 1024).spawn(move || {
+            let result = control.join();
+            engine.finish_recording(result, tmp, target, elapsed_ms);
+        });
+        if let Err(e) = spawned {
+            self.set_status(format!("Could not start recorder finalizer: {e}"));
+        }
+        true
+    }
+
+    fn finish_recording(&self, result: Result<()>, tmp: Option<PathBuf>, target: CaptureTarget, elapsed_ms: f64) -> bool {
+        match result {
+            Ok(()) => {
+                if let Some(tmp_path) = tmp {
+                    match self.finalize_clip(&tmp_path, &target, elapsed_ms.max(0.25)) {
+                        Ok(item) => { self.capture_ready.store(true, Ordering::Relaxed); self.set_status(format!("Clip saved - {} - {:.1}s", item.game, item.duration_seconds)); self.refresh_target(); return true; }
+                        Err(e) => { self.set_status(format!("Could not save clip: {e}")); }
+                    }
+                }
+            }
+            Err(e) => { let msg = format!("{e}"); if let Some(tp) = tmp { let _ = std::fs::remove_file(tp); } if !msg.contains("cancelled") { self.set_status(format!("Recording failed: {e}")); } else { self.set_status("Recording cancelled"); } }
+        }
+        self.refresh_target();
+        false
+    }
+
+    fn finalize_clip(&self, tmp_path: &PathBuf, target: &CaptureTarget, duration: f64) -> Result<MediaItem> {
+        let (out_path, category, display, slug) = { let mut lib = self.lib.lock().unwrap(); self.destination(target, &mut lib, "clip", "mp4") };
+        crate::library::move_or_copy(tmp_path, &out_path)?;
+        let (w, h) = probe_mp4_size(&out_path).unwrap_or((target.width as u32, target.height as u32));
+        let mut lib = self.lib.lock().unwrap();
+        let item = self.record_new_item(&mut lib, &out_path, &category, &display, &slug, "clip", duration, w, h)?;
+        let evicted = if lib.settings.auto_delete { lib.enforce_storage(&item.id) } else { Vec::new() };
+        if !evicted.is_empty() { /* older captures cleared to stay under the limit */ }
+        Ok(item)
+    }
+
+    pub fn active_settings(&self) -> Settings { self.lib.lock().unwrap().settings.clone() }
+
+    pub fn save_settings(&self, s: Settings) -> Result<Snapshot> {
+        let ordered = s.sanitized();
+        { let mut lib = self.lib.lock().unwrap(); lib.save_settings(ordered)?; }
+        self.set_status("Settings saved");
+        Ok(self.snapshot())
+    }
+
+    /// Move the library to another folder and switch the running session to it.
+    pub fn switch_root(&self, new_root: &std::path::Path) -> Result<()> {
+        new_root.to_string_lossy();
+        std::fs::create_dir_all(new_root)?;
+        let probe = new_root.join(".clipvault-write-test");
+        std::fs::write(&probe, b"ok")?;
+        let _ = std::fs::remove_file(&probe);
+        if self.recording.lock().unwrap().is_some() { return Err(anyhow!("Stop recording before changing the library folder")); }
+        let (mut lib, old) = { let g = self.lib.lock().unwrap(); (Library::open(new_root.to_path_buf())?, g.root.clone()) };
+        if old != new_root { let _ = lib.import_legacy(&old); }
+        *self.lib.lock().unwrap() = lib;
+        crate::library::save_root_pointer(new_root)?;
+        *self.root.lock().unwrap() = new_root.to_path_buf();
+        self.set_status(format!("Library moved to {}", new_root.display()));
+        Ok(())
+    }
+
+    pub fn save_running_settings(&self) { /* settings are persisted by save_settings */ }
+
+    pub fn enforce_storage_now(&self) {
+        let mut lib = self.lib.lock().unwrap();
+        if !lib.settings.auto_delete {
+            self.set_status("Automatic cleanup is turned off - storage limit is not enforced");
+            return;
+        }
+        let removed = lib.enforce_storage("");
+        if !removed.is_empty() { self.set_status(format!("{} older capture(s) cleared to stay inside the storage limit", removed.len())); }
+    }
+
+    pub fn set_favorite_item(&self, id: &str, fav: bool) -> bool { self.set_favorite(id, fav) }
+
+    pub fn reset_settings(&self) -> Result<Snapshot> {
+        let mut s = Settings::default();
+        s.library_root = String::new();
+        self.save_settings(s)
+    }
+
+    pub fn tick(self: &Arc<Self>) {
+        if self.recording.lock().unwrap().is_some() {
+            let start = self.recording_started_ms.load(Ordering::Relaxed);
+            let now = now_millis().max(0) as u64;
+            let elapsed = now.saturating_sub(start);
+            self.recording_elapsed_ms.store(elapsed, Ordering::Relaxed);
+            let limit = *self.recording_config_ms.lock().unwrap();
+            // Finalize when the worker thread has finished encoding to the current limit.
+            // (The limit is read from the settings frozen at capture start.)
+            let worker_done = { self.recording.lock().unwrap().as_ref().map(|c| !c.is_running()).unwrap_or(false) };
+            if worker_done || elapsed >= limit + 1500 {
+                let mut control = match self.recording.lock().unwrap().take() { Some(c) => c, None => return };
+                control.request_stop();
+                self.set_status("Finishing clip…");
+                let tmp = self.recording_file.lock().unwrap().take().map(PathBuf::from);
+                let target = self.recording_target.lock().unwrap().take().unwrap_or_default();
+                let elapsed_ms = self.recording_elapsed_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+                // Dispatch the join/finalize on a helper with a large stack; see stop_recording.
+                let engine = Arc::clone(self);
+                let spawned = std::thread::Builder::new().name("clipvault-finalize".into()).stack_size(48 * 1024 * 1024).spawn(move || {
+                    let result = control.join();
+                    engine.finish_recording(result, tmp, target, elapsed_ms);
+                });
+                if let Err(e) = spawned { self.set_status(format!("Could not start recorder finalizer: {e}")); }
+            }
+            self.post_refresh();
+        }
+    }
+
+    pub fn set_target_now(&self) {
+        let t = game::current_target();
+        if let Ok(mut slot) = self.target.lock() { *slot = t; }
+    }
+
+    pub fn remove_item(&self, id: &str) -> bool { self.lib.lock().unwrap().delete_item(id).is_some() }
+
+    pub fn set_favorite(&self, id: &str, fav: bool) -> bool { self.lib.lock().unwrap().set_favorite(id, fav).is_some() }
+
+    pub fn reset_catalog(&self) -> Result<()> {
+        let mut lib = self.lib.lock().unwrap();
+        lib.games = default_rules();
+        lib.save_rules()?;
+        Ok(())
+    }
+
+    pub fn pick_root(&self, new_root: &str) -> Result<()> {
+        let path = PathBuf::from(new_root.trim());
+        if new_root.trim().is_empty() { return Err(anyhow!("Choose a library folder first")); }
+        std::fs::create_dir_all(&path)?;
+        // Validate writability before switching.
+        let probe = path.join(".clipvault-write-test");
+        std::fs::write(&probe, b"ok")?; let _ = std::fs::remove_file(&probe);
+        Ok(())
+    }
+
+}
+
+fn browser_fallback(title: &str) -> String {
+    let first = title.split(" - ").next().unwrap_or(title).trim();
+    if first.is_empty() || first.eq_ignore_ascii_case("new tab") { "Browser".into() } else { first.chars().take(60).collect() }
+}
+
+/// Minimal MP4 parser for the visual track's width and height (tkhd box).
+pub fn probe_mp4_size(path: &PathBuf) -> Option<(u32, u32)> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut i = 0usize;
+    while i + 92 <= bytes.len() {
+        if &bytes[i..i + 4] == b"tkhd" {
+            // 'tkhd' is the 4-byte box type that follows the 4-byte box size, so the version byte
+            // sits 8 bytes after the matched type. Sizes for v0: offset 76 from box start (= i+4).
+            let version = bytes[i + 4];
+            let (w_off, h_off) = if version == 1 { (i + 88, i + 92) } else { (i + 80, i + 84) };
+            if h_off + 4 <= bytes.len() {
+                let w = u32::from_be_bytes([bytes[w_off], bytes[w_off + 1], bytes[w_off + 2], bytes[w_off + 3]]) >> 16;
+                let h = u32::from_be_bytes([bytes[h_off], bytes[h_off + 1], bytes[h_off + 2], bytes[h_off + 3]]) >> 16;
+                // Guard against odd MP4 files: a plausible display dimension pairs width and height.
+                if w >= 32 && h >= 32 && w <= 32768 && h <= 32768 { return Some((w, h)); }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+// Recording timer is polled by the UI message loop via Engine::tick().
+

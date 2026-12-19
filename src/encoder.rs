@@ -1,0 +1,434 @@
+//! Media Foundation H.264/HEVC MP4 recording. No external encoder executable is required.
+use crate::capture::Frame;
+use anyhow::{anyhow, Context, Result};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
+use windows::core::GUID;
+use windows::Win32::Media::MediaFoundation::{
+    IMFSample, IMFSinkWriter, IMFAttributes, IMFMediaBuffer, IMFMediaType, MFCreateAttributes, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFStartup, MFMediaType_Video,
+    MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoInterlace_Progressive,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_MPEG2_PROFILE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_VERSION, MF_MT_MPEG4_CURRENT_SAMPLE_ENTRY, MF_MT_MPEG2_LEVEL,
+    MF_MT_DEFAULT_STRIDE, MFMediaType_Audio, MFAudioFormat_AAC, MFAudioFormat_PCM,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_BITS_PER_SAMPLE,
+};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+static MF_INIT: Once = Once::new();
+static MF_OK: AtomicBool = AtomicBool::new(false);
+
+fn init_media() -> Result<()> {
+    MF_INIT.call_once(|| {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if MFStartup(MF_VERSION, 0).is_ok() {
+                MF_OK.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    if MF_OK.load(Ordering::Relaxed) { Ok(()) } else { Err(anyhow!("Windows Media Foundation could not be initialized (Media Feature Pack may be missing)")) }
+}
+
+fn pack_u32_pair(a: u32, b: u32) -> u64 { ((a as u64) << 32) | b as u64 }
+
+/// Choose an encoder frame size: align the captured frame down to a multiple of 16 (required by
+/// hardware/software H.264 & HEVC MFTs), optionally limited by the requested capture rectangle.
+pub fn enc_size(frame_w: u32, frame_h: u32, limit_w: u32, limit_h: u32) -> (u32, u32) {
+    let mut w = frame_w.max(16);
+    let mut h = frame_h.max(16);
+    if limit_w >= 16 && limit_w < w { w = limit_w; }
+    if limit_h >= 16 && limit_h < h { h = limit_h; }
+    let w = ((w & !15).max(16)).min(frame_w.max(16));
+    let h = ((h & !15).max(16)).min(frame_h.max(16));
+    (w, h)
+}
+
+fn configure_output(writer: &IMFSinkWriter, width: u32, height: u32, fps: u32, bitrate: u32, prefer_h264: bool) -> Result<(u32, bool)> {
+    unsafe {
+        let try_codec = |is_h264: bool| -> Result<u32> {
+            let out = MFCreateMediaType()?;
+            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            out.SetGUID(&MF_MT_SUBTYPE, if is_h264 { &MFVideoFormat_H264 } else { &MFVideoFormat_HEVC })?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
+            out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            out.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
+            out.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
+            out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
+            if is_h264 {
+                // Main profile (77) at level 4.2 (42) provides broad player compatibility.
+                let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, 77);
+                let _ = out.SetUINT32(&MF_MT_MPEG2_LEVEL, 42);
+            }
+            // HEVC output from the Media Foundation sink defaults to a container sample entry the
+            // Windows HEVC Video Extensions can decode; H.264 is preferred when available.
+            let stream = writer.AddStream(&out)?;
+            let input = MFCreateMediaType()?;
+            input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            input.SetGUID(&MF_MT_SUBTYPE, &windows::Win32::Media::MediaFoundation::MFVideoFormat_NV12)?;
+            input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            input.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(width, height))?;
+            input.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
+            input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
+            input.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
+
+            writer.SetInputMediaType(stream, &input, None)?;
+            Ok(stream)
+        };
+        // The Microsoft Media Foundation H.264 encoder fails AddStream on some systems while the
+        // HEVC encoder works; try H.264 first when requested, then HEVC, and strictly honour an
+        // explicit H.265 preference before falling back.
+        if prefer_h264 {
+            match try_codec(true) { Ok(s) => return Ok((s, true)), Err(_) => {} }
+            match try_codec(false) { Ok(s) => return Ok((s, false)), Err(e) => return Err(anyhow!("No H.264/HEVC encoder available: {e}")) }
+        }
+        // Explicit H.265 is still allowed to fall back so a recording is never lost.
+        match try_codec(false) { Ok(s) => Ok((s, false)), Err(_) => try_codec(true).map(|s| (s, true)).map_err(|e| anyhow!("No HEVC/H.264 encoder available: {e}")) }
+    }
+}
+
+fn write_nv12_sample(writer: &IMFSinkWriter, stream: u32, width: u32, height: u32, bgra: &[u8], stride: usize, timestamp: i64, duration: i64) -> Result<()> {
+    let y_size = (width as usize * height as usize) as u32;
+    let uv_size = ((width as usize * height as usize) / 2) as u32;
+    let buffer = unsafe { MFCreateMemoryBuffer(y_size + uv_size)? };
+    unsafe {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut max_len = 0u32;
+        buffer.Lock(&mut ptr, Some(&mut max_len), None)?;
+        // Y plane: full resolution.
+        for y in 0..height as usize {
+            let src_row = &bgra[y * stride..y * stride + width as usize * 4];
+            let dst_offset = y * width as usize;
+            for x in 0..width as usize {
+                let p = &src_row[x * 4..x * 4 + 4];
+                let b = p[0] as i32; let g = p[1] as i32; let r = p[2] as i32;
+                let yy = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                *ptr.add(dst_offset + x) = yy.clamp(16, 235) as u8;
+            }
+        }
+        // NV12 UV plane: interleaved U/V at half resolution.
+        let uv_base = y_size as usize;
+        let uv_row = (width / 2) as usize * 2;
+        for yy in 0..(height as usize / 2) {
+            let src_y = yy * 2;
+            let src_row = &bgra[src_y * stride..src_y * stride + width as usize * 4];
+            let dst = ptr.add(uv_base + yy * uv_row);
+            for x in 0..(width as usize / 2) {
+                let p = &src_row[x * 2 * 4..x * 2 * 4 + 4];
+                let b = p[0] as i32; let g = p[1] as i32; let r = p[2] as i32;
+                let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                *dst.add(x * 2) = u.clamp(16, 240) as u8;
+                *dst.add(x * 2 + 1) = v.clamp(16, 240) as u8;
+            }
+        }
+        buffer.Unlock()?;
+        buffer.SetCurrentLength(y_size + uv_size)?;
+        let sample: IMFSample = MFCreateSample()?;
+        sample.AddBuffer(&buffer)?;
+        sample.SetSampleTime(timestamp)?;
+        sample.SetSampleDuration(duration)?;
+        writer.WriteSample(stream, &sample)?;
+    }
+    Ok(())
+}
+
+fn write_audio_sample(writer: &IMFSinkWriter, stream: u32, pcm: &[f32], timestamp: i64, duration: i64) -> Result<()> {
+    if pcm.len() < 2 { return Ok(()); }
+    let bytes_len = (pcm.len() * 2) as u32;
+    unsafe {
+        let buffer = MFCreateMemoryBuffer(bytes_len)?;
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut max_len = 0u32;
+        buffer.Lock(&mut ptr, Some(&mut max_len), None)?;
+        let pcm16 = std::slice::from_raw_parts_mut(ptr as *mut i16, pcm.len());
+        for (dst, sample) in pcm16.iter_mut().zip(pcm.iter()) {
+            *dst = (*sample * 32767.0).clamp(-32768.0, 32767.0) as i16;
+        }
+        buffer.Unlock()?;
+        buffer.SetCurrentLength(bytes_len)?;
+        let sample: IMFSample = MFCreateSample()?;
+        sample.AddBuffer(&buffer)?;
+        sample.SetSampleTime(timestamp)?;
+        sample.SetSampleDuration(duration)?;
+        writer.WriteSample(stream, &sample)?;
+    }
+    Ok(())
+}
+
+fn configure_audio(writer: &IMFSinkWriter) -> Result<Option<u32>> {
+    unsafe {
+        let out = MFCreateMediaType()?;
+        out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+        out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::audio::SAMPLE_RATE)?;
+        out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+        out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        let stream = match writer.AddStream(&out) { Ok(s) => s, Err(_) => return Ok(None) };
+        let input = MFCreateMediaType()?;
+        input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        input.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+        input.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        input.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::audio::SAMPLE_RATE)?;
+        input.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+        input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, crate::audio::SAMPLE_RATE * 4)?;
+        if writer.SetInputMediaType(stream, &input, None).is_err() { return Ok(None); }
+        Ok(Some(stream))
+    }
+}
+
+/// Record until the duration elapses or stop is set. `grab` provides BGRA frames.
+pub fn record_to_mp4<F>(
+    out_path: &Path,
+    duration: f64,
+    fps: u32,
+    bitrate_bps: u32,
+    prefer_h264: bool,
+    stop: Arc<AtomicBool>,
+    audio: Arc<std::sync::Mutex<crate::audio::AudioPipe>>,
+    fallback_w: u32,
+    fallback_h: u32,
+    grab: &mut F,
+) -> Result<()>
+where
+    F: FnMut() -> Result<Frame>,
+{
+    init_media()?;
+    if let Some(parent) = out_path.parent() { std::fs::create_dir_all(parent)?; }
+    let start = Instant::now();
+    let deadline = Duration::from_secs_f64(duration.max(0.5));
+    let frame_time = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
+    // Hold the first frame before creating the sink writer so output dimensions are known.
+    let first = grab().context("grab first frame")?;
+    // Media Foundation H.264/HEVC encoders need macroblock-friendly frame sizes (multiples of 16);
+    // captured frames (e.g. WGC window textures) can be any size. Encode the largest top-left
+    // 16-aligned area that fits the captured frame; `write_nv12_sample` only reads `width`
+    // columns from each stride-wide row, so no crop copy is needed.
+    let (width, height) = enc_size(first.width, first.height, fallback_w.max(0) as u32, fallback_h.max(0) as u32);
+    let _ = (fallback_w, fallback_h);
+    let frames_per_audio_chunk = (crate::audio::SAMPLE_RATE / fps.max(1)).max(1);
+    let mut audio_index: i64 = 0;
+
+    unsafe {
+        let mut attrs: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs, 3)?;
+        let attrs = attrs.ok_or_else(|| anyhow!("Media attributes unavailable"))?;
+        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+        let _ = attrs.SetGUID(&MFTranscodeContainerType_MPEG4, &MFTranscodeContainerType_MPEG4);
+        let wide: Vec<u16> = out_path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        let writer: IMFSinkWriter = MFCreateSinkWriterFromURL(windows::core::PCWSTR(wide.as_ptr()), None, &attrs)
+            .context("MFCreateSinkWriterFromURL")?;
+        let (stream, _is_h264) = configure_output(&writer, width, height, fps, bitrate_bps, prefer_h264)?;
+        let audio_stream = if audio.lock().map(|a| a.available()).unwrap_or(false) { configure_audio(&writer)? } else { None };
+        writer.BeginWriting()?;
+
+        let frame_dur = 10_000_000i64 / fps.max(1) as i64;
+        // Video and audio both start at timeline 0 so the clip duration equals the recording time.
+        let lead: i64 = 0;
+        let mut written_frames: i64 = 0;
+        let mut audio_written: i64 = 0; // stereo samples (frames) written to the AAC track
+        let mut next_due = Instant::now();
+        let mut result: Result<()> = Ok(());
+
+        // Video samples are timestamped from the wall clock rather than a fixed frame counter:
+        // the sink writer is throttled (bounded memory), so if encoding cannot keep up with the
+        // target FPS, frames land further apart on the timeline instead of shortening the clip.
+        let mut write_frame = |frame: &Frame, el_ns: i64| -> Result<()> {
+            let ts = lead + el_ns / 100;
+            write_nv12_sample(&writer, stream, width, height, &frame.bgra, frame.stride, ts, frame_dur)?;
+            written_frames += 1;
+            Ok(())
+        };
+
+        // Audio is written to match the same wall-clock timeline: bring the audio track up to the
+        // timestamp of each video frame (e.g. 800 samples at 60 fps, 3200 at 15 fps).
+        let mut write_audio_to = |astream: u32, audio_slot: &Arc<std::sync::Mutex<crate::audio::AudioPipe>>, el_ns: i64| -> Result<()> {
+            let target_samples = (el_ns / 100) * crate::audio::SAMPLE_RATE as i64 / 10_000_000i64;
+            let mut want = target_samples - audio_written;
+            if want <= 0 { return Ok(()); }
+            want = want.min(crate::audio::SAMPLE_RATE as i64); // at most 1 s buffered per write
+            let want = want as usize;
+            if let Ok(mut pipe) = audio_slot.lock() {
+                let pcm = pipe.next_chunk_now(want);
+                let ts = lead + audio_written * 10_000_000i64 / crate::audio::SAMPLE_RATE as i64;
+                let dur = want as i64 * 10_000_000i64 / crate::audio::SAMPLE_RATE as i64;
+                write_audio_sample(&writer, astream, &pcm, ts, dur)?;
+                audio_written += want as i64;
+            }
+            Ok(())
+        };
+
+        let _ = (frames_per_audio_chunk, audio_index);
+        write_frame(&first, 0)?;
+        if let Some(astream) = audio_stream { write_audio_to(astream, &audio, 0)?; }
+        next_due += frame_time;
+        while start.elapsed() < deadline && !stop.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            if now < next_due {
+                std::thread::sleep((next_due - now).min(Duration::from_millis(4)));
+                continue;
+            }
+            match grab() {
+                Ok(frame) => {
+                    if frame.width >= width && frame.height >= height {
+                        let el_ns = start.elapsed().as_nanos() as i64;
+                        if let Err(e) = write_frame(&frame, el_ns) { result = Err(e); break; }
+                        if let Some(astream) = audio_stream {
+                            if let Err(e) = write_audio_to(astream, &audio, el_ns) { result = Err(e); break; }
+                        }
+                    }
+                }
+                Err(_) => { /* transient timeout: reuse the previous visual state */ }
+            }
+            next_due += frame_time;
+            if Instant::now() > next_due + frame_time * 3 { next_due = Instant::now(); }
+        }
+        // Flush the audio track up to the final wall-clock position so it ends with the video.
+        if let Some(astream) = audio_stream {
+            let el_ns = start.elapsed().as_nanos() as i64;
+            if let Err(e) = write_audio_to(astream, &audio, el_ns) { if result.is_ok() { result = Err(e); } }
+        }
+        let _ = written_frames;
+        match writer.Finalize() { Ok(_) => {}, Err(e) => { if result.is_ok() { result = Err(e.into()); } } }
+        result?;
+    }
+    // Verify that the container was finalized before reporting success.
+    if std::fs::metadata(out_path).map(|m| m.len() > 32).unwrap_or(false) { Ok(()) } else { Err(anyhow!("Encoder produced no output")) }
+}
+
+/// Encode pre-captured frames (rolling replay buffer) with their paired audio chunks to MP4.
+/// All frames share the first frame's dimensions; frames are written at a fixed fps so the clip
+/// duration equals frames / fps and audio stays aligned.
+pub fn encode_frames_to_mp4(
+    out_path: &Path,
+    frames: &[Frame],
+    audio_chunks: &[Vec<f32>],
+    fps: u32,
+    bitrate_bps: u32,
+    prefer_h264: bool,
+) -> Result<()> {
+    init_media()?;
+    if frames.is_empty() { return Err(anyhow!("Replay buffer has no frames")); }
+    if let Some(parent) = out_path.parent() { std::fs::create_dir_all(parent)?; }
+    let first = &frames[0];
+    let (width, height) = enc_size(first.width, first.height, 0, 0);
+    let fps = fps.max(1);
+    let chunk_frames = (crate::audio::SAMPLE_RATE / fps).max(1) as usize;
+    let has_audio = !audio_chunks.is_empty();
+    unsafe {
+        let mut attrs: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs, 3)?;
+        let attrs = attrs.ok_or_else(|| anyhow!("Media attributes unavailable"))?;
+        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+        let _ = attrs.SetGUID(&MFTranscodeContainerType_MPEG4, &MFTranscodeContainerType_MPEG4);
+        let wide: Vec<u16> = out_path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        let writer: IMFSinkWriter = MFCreateSinkWriterFromURL(windows::core::PCWSTR(wide.as_ptr()), None, &attrs)
+            .context("MFCreateSinkWriterFromURL")?;
+        let (stream, _is_h264) = configure_output(&writer, width, height, fps, bitrate_bps, prefer_h264)?;
+        let audio_stream = if has_audio { configure_audio(&writer)? } else { None };
+        writer.BeginWriting()?;
+        let frame_dur = 10_000_000i64 / fps as i64;
+        let mut written_frames: i64 = 0;
+        for frame in frames.iter() {
+            // Frames of a different size (e.g. the target window was resized) cannot share one
+            // encoder stream; skip them and keep the timeline at the proper fps.
+            if frame.width < width || frame.height < height { continue; }
+            let ts = written_frames * frame_dur;
+            write_nv12_sample(&writer, stream, width, height, &frame.bgra, frame.stride, ts, frame_dur)?;
+            written_frames += 1;
+        }
+        if let Some(astream) = audio_stream {
+            let audio_dur = 10_000_000i64 * chunk_frames as i64 / crate::audio::SAMPLE_RATE as i64;
+            // Write audio for the timeline of the written video frames (not beyond the clip end).
+            for (i, chunk) in audio_chunks.iter().take(written_frames.max(0) as usize).enumerate() {
+                let pcm: Vec<f32> = if chunk.len() >= chunk_frames * 2 { chunk.clone() } else { let mut v = chunk.clone(); v.resize(chunk_frames * 2, 0.0); v };
+                write_audio_sample(&writer, astream, &pcm, i as i64 * audio_dur, audio_dur)?;
+            }
+        }
+        if let Err(e) = writer.Finalize() { return Err(e.into()); }
+    }
+    if std::fs::metadata(out_path).map(|m| m.len() > 32).unwrap_or(false) { Ok(()) } else { Err(anyhow!("Encoder produced no output")) }
+}
+
+/// Encode replay-buffer frames that were stored JPEG-compressed (plus i16 stereo PCM audio
+/// chunks) into an MP4. Frames are decoded back to BGRA one at a time so only a single
+/// uncompressed frame is ever held in memory.
+pub fn encode_replay_to_mp4(
+    out_path: &Path,
+    drain: &crate::replay::ReplayDrain,
+    bitrate_bps: u32,
+    prefer_h264: bool,
+) -> Result<()> {
+    init_media()?;
+    if drain.frames.is_empty() { return Err(anyhow!("Replay buffer has no frames")); }
+    if let Some(parent) = out_path.parent() { std::fs::create_dir_all(parent)?; }
+    let fps = drain.fps.max(1);
+    let first = &drain.frames[0];
+    let (width, height) = enc_size(first.width, first.height, 0, 0);
+    let chunk_frames = (crate::audio::SAMPLE_RATE / fps).max(1) as usize;
+    let has_audio = !drain.audio.is_empty();
+    unsafe {
+        let mut attrs: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs, 3)?;
+        let attrs = attrs.ok_or_else(|| anyhow!("Media attributes unavailable"))?;
+        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+        let _ = attrs.SetGUID(&MFTranscodeContainerType_MPEG4, &MFTranscodeContainerType_MPEG4);
+        let wide: Vec<u16> = out_path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        let writer: IMFSinkWriter = MFCreateSinkWriterFromURL(windows::core::PCWSTR(wide.as_ptr()), None, &attrs)
+            .context("MFCreateSinkWriterFromURL")?;
+        let (stream, _is_h264) = configure_output(&writer, width, height, fps, bitrate_bps, prefer_h264)?;
+        let audio_stream = if has_audio { configure_audio(&writer)? } else { None };
+        writer.BeginWriting()?;
+        let frame_dur = 10_000_000i64 / fps as i64;
+        let mut written_frames: i64 = 0;
+        for bf in drain.frames.iter() {
+            if bf.width < width || bf.height < height { continue; }
+            let Ok((fw, fh, bgra)) = crate::jpeg::decode_jpeg(&bf.jpeg) else { continue; };
+            if fw < width || fh < height { continue; }
+            let ts = written_frames * frame_dur;
+            write_nv12_sample(&writer, stream, width, height, &bgra, (fw * 4) as usize, ts, frame_dur)?;
+            written_frames += 1;
+        }
+        if let Some(astream) = audio_stream {
+            let audio_dur = 10_000_000i64 * chunk_frames as i64 / crate::audio::SAMPLE_RATE as i64;
+            for (i, chunk) in drain.audio.iter().take(written_frames.max(0) as usize).enumerate() {
+                let mut pcm = chunk.clone();
+                if pcm.len() < chunk_frames * 2 { pcm.resize(chunk_frames * 2, 0); }
+                write_audio_i16(&writer, astream, &pcm, i as i64 * audio_dur, audio_dur)?;
+            }
+        }
+        if let Err(e) = writer.Finalize() { return Err(e.into()); }
+    }
+    if std::fs::metadata(out_path).map(|m| m.len() > 32).unwrap_or(false) { Ok(()) } else { Err(anyhow!("Encoder produced no output")) }
+}
+
+fn write_audio_i16(writer: &IMFSinkWriter, stream: u32, pcm: &[i16], timestamp: i64, duration: i64) -> Result<()> {
+    if pcm.len() < 2 { return Ok(()); }
+    let bytes_len = (pcm.len() * 2) as u32;
+    unsafe {
+        let buffer = MFCreateMemoryBuffer(bytes_len)?;
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut max_len = 0u32;
+        buffer.Lock(&mut ptr, Some(&mut max_len), None)?;
+        std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, ptr, bytes_len as usize);
+        buffer.Unlock()?;
+        buffer.SetCurrentLength(bytes_len)?;
+        let sample: IMFSample = MFCreateSample()?;
+        sample.AddBuffer(&buffer)?;
+        sample.SetSampleTime(timestamp)?;
+        sample.SetSampleDuration(duration)?;
+        writer.WriteSample(stream, &sample)?;
+    }
+    Ok(())
+}
+
+/// Extract the duration of an MP4 using Media Foundation's property store is avoided here:
+/// the recording layer already knows the measured duration and the library uses that value.
+#[allow(dead_code)]
+pub fn mf_h264_guid() -> GUID { MFVideoFormat_H264 }

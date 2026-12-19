@@ -1,0 +1,608 @@
+use crate::catalog::{default_rules, rule_map};
+use crate::models::{GameRule, LibraryPayload, MediaItem, RootConfig, Settings, root_config_path};
+use anyhow::{anyhow, Context, Result};
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now_millis() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+pub fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() { out.push(ch.to_ascii_lowercase()); dash = false; }
+        else if !dash && !out.is_empty() { out.push('-'); dash = true; }
+    }
+    while out.ends_with('-') { out.pop(); }
+    if out.is_empty() { "uncategorized".into() } else { out }
+}
+
+pub fn format_date(ms: i64) -> String {
+    // Civil date from Unix days (Howard Hinnant's algorithm); no locale dependency.
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86400);
+    let sod = secs.rem_euclid(86400);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    let hh = sod / 3600;
+    let mm = (sod % 3600) / 60;
+    let suffix = if hh >= 12 { "PM" } else { "AM" };
+    let h12 = if hh % 12 == 0 { 12 } else { hh % 12 };
+    format!("{:04}-{:02}-{:02} {:02}:{:02} {}", year, m, d, h12, mm, suffix)
+}
+
+fn ms_from_date(year: i32, month: u32, day: u32, h: u32, m: u32, s: u32) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mm = month as i32;
+    let doy = (153 * (mm + if mm > 2 { -3 } else { 9 }) + 2) / 5 + day as i32 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    days as i64 * 86400000 + (h as i64 * 3600 + m as i64 * 60 + s as i64) * 1000
+}
+
+fn parse_timestamp_ms(value: &str) -> Option<i64> {
+    // YYYY-MM-DD_HH-MM-SS
+    if value.len() < 19 { return None; }
+    let year: i32 = value[0..4].parse().ok()?;
+    let month: u32 = value[5..7].parse().ok()?;
+    let day: u32 = value[8..10].parse().ok()?;
+    let h: u32 = value[11..13].parse().ok()?;
+    let m: u32 = value[14..16].parse().ok()?;
+    let s: u32 = value[17..19].parse().ok()?;
+    Some(ms_from_date(year, month, day, h, m, s))
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes)?;
+    if path.exists() { let _ = fs::remove_file(path); }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let data = fs::read(path).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    atomic_write(path, &serde_json::to_vec_pretty(value)?)
+}
+
+pub fn default_library_root() -> PathBuf {
+    if let Some(v) = std::env::var_os("CLIPVAULT_LIBRARY").filter(|v| !v.is_empty()) {
+        return PathBuf::from(v);
+    }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("clipvault"));
+    local.join("ClipVault").join("Library")
+}
+
+pub fn load_root_pointer() -> Option<PathBuf> {
+    if let Some(v) = std::env::var_os("CLIPVAULT_LIBRARY").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(v));
+    }
+    read_json::<RootConfig>(&root_config_path())
+        .map(|c| c.root)
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn save_root_pointer(root: &Path) -> Result<()> {
+    let cfg = RootConfig { root: root.to_string_lossy().to_string() };
+    write_json(&root_config_path(), &cfg)
+}
+
+pub struct Library {
+    pub root: PathBuf,
+    pub settings: Settings,
+    pub index: BTreeMap<String, MediaItem>,
+    pub games: Vec<GameRule>,
+    pub working_dir: PathBuf,
+    pub scratch_dir: PathBuf,
+}
+
+impl Library {
+    pub fn open(root: PathBuf) -> Result<Self> {
+        let working_dir = root.join("CaptureLibrary");
+        let scratch_dir = root.join("Cache");
+        let recording_dir = root.join("Temp");
+        fs::create_dir_all(&working_dir)?;
+        fs::create_dir_all(&scratch_dir)?;
+        fs::create_dir_all(&recording_dir)?;
+        let mut lib = Self {
+            root,
+            settings: Settings::default(),
+            index: BTreeMap::new(),
+            games: default_rules(),
+            working_dir,
+            scratch_dir,
+        };
+        lib.settings = read_json::<Settings>(&lib.settings_path()).unwrap_or_default().sanitized();
+        if let Some(v) = std::env::var_os("CLIPVAULT_SETTINGS") {
+            let p = PathBuf::from(v);
+            if let Some(s) = read_json::<Settings>(&p) { lib.settings = s.sanitized(); }
+        }
+        lib.load_rules();
+        lib.rebuild_index()?;
+        lib.clean_stale_parts();
+        Ok(lib)
+    }
+
+    pub fn settings_path(&self) -> PathBuf { self.root.join("settings.json") }
+    pub fn rules_path(&self) -> PathBuf { self.root.join("games.json") }
+    pub fn index_path(&self) -> PathBuf { self.working_dir.join("library.json") }
+    pub fn temp_dir(&self) -> PathBuf { self.root.join("Temp") }
+    pub fn captures_parent(&self) -> PathBuf { self.working_dir.join("Captures") }
+    pub fn alive_path(&self) -> PathBuf { self.scratch_dir.join("session.marker") }
+
+    fn load_rules(&mut self) {
+        if let Some(rules) = read_json::<Vec<GameRule>>(&self.rules_path()) {
+            if !rules.is_empty() {
+                self.games = rules;
+                return;
+            }
+        }
+        // Keep the shipped catalog current while preserving custom rules.
+        let _ = self.save_rules();
+        let mut custom: Vec<GameRule> = Vec::new();
+        if let Some(existing) = read_json::<Vec<GameRule>>(&self.rules_path()) {
+            let known: HashSet<String> = default_rules().into_iter().map(|r| r.exe).collect();
+            for r in existing {
+                if !r.exe.is_empty() && !known.contains(&r.exe) { custom.push(r); }
+            }
+        }
+        let mut merged = default_rules();
+        for c in custom {
+            if !merged.iter().any(|r| r.exe == c.exe) { merged.push(c); }
+        }
+        self.games = merged;
+        let _ = write_json(&self.rules_path(), &self.games);
+    }
+
+    pub fn save_settings(&mut self, s: Settings) -> Result<()> {
+        self.settings = s.sanitized();
+        write_json(&self.settings_path(), &self.settings)
+    }
+
+    pub fn save_rules(&self) -> Result<()> { write_json(&self.rules_path(), &self.games) }
+
+    pub fn rules(&self) -> &[GameRule] { &self.games }
+
+    fn clean_stale_parts(&self) {
+        for name in ["partial", "partial.json"] {
+            let p = self.temp_dir().join(name);
+            if p.is_file() { let _ = fs::remove_file(p); }
+        }
+        if let Ok(entries) = fs::read_dir(self.temp_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if let Some(ext) = path.extension().and_then(|x| x.to_str()) {
+                    if ext.eq_ignore_ascii_case("part") { let _ = fs::remove_file(path); }
+                }
+            }
+        }
+    }
+
+    pub fn rebuild_index(&mut self) -> Result<()> {
+        let mut found: BTreeMap<String, MediaItem> = BTreeMap::new();
+        // Captures live under CaptureLibrary/Captures/<Category>/<Game>/ (older builds wrote
+        // them directly under CaptureLibrary); scan both roots.
+        for scan_root in [self.captures_parent(), self.working_dir.clone()] {
+          if let Ok(categories) = fs::read_dir(&scan_root) {
+            for cat in categories.flatten() {
+                let cat_path = cat.path();
+                if !cat_path.is_dir() { continue; }
+                let category = cat.file_name().to_string_lossy().to_string();
+                if !matches!(category.as_str(), "Games" | "Desktop" | "Browser" | "Applications" | "Other") { continue; }
+                if let Ok(games) = fs::read_dir(&cat_path) {
+                    for game in games.flatten() {
+                        let game_path = game.path();
+                        if !game_path.is_dir() { continue; }
+                        let game_name = game.file_name().to_string_lossy().to_string();
+                        let meta_path = game_path.join("metadata.json");
+                        let sidecar: BTreeMap<String, MediaItem> = read_json(&meta_path).unwrap_or_default();
+                        let mut files: Vec<PathBuf> = fs::read_dir(&game_path).into_iter().flatten().flatten()
+                            .map(|e| e.path())
+                            .filter(|p: &PathBuf| p.is_file() && is_media_file(p))
+                            .collect();
+                        files.sort();
+                        for path in files {
+                            if let Some(item) = item_from_file(&path, &category, &game_name, &sidecar) {
+                                let stale = self.index.get(&item.id).map(|old| old.duration_seconds).unwrap_or(0.0);
+                                let mut item = item;
+                                if item.kind == "clip" && item.duration_seconds <= 0.0 && stale > 0.0 { item.duration_seconds = stale; }
+                                if item.duration_seconds <= 0.0 && item.kind == "clip" { item.duration_seconds = media_duration(&self.working_dir.join(&item.file)); }
+                                found.insert(item.id.clone(), item);
+                            }
+                        }
+                    }
+                }
+            }
+          }
+        }
+        self.index = found;
+        self.persist_index()?;
+        Ok(())
+    }
+
+    pub fn refresh_media(&mut self, item: &mut MediaItem) {
+        let path = self.working_dir.join(&item.file);
+        if let Ok(meta) = fs::metadata(&path) {
+            item.exists = meta.is_file();
+            item.size_bytes = meta.len();
+            if let Some(Old) = self.index.get(&item.id) {
+                if item.duration_seconds <= 0.0 { item.duration_seconds = Old.duration_seconds; }
+            }
+        } else { item.exists = false; }
+    }
+
+    pub fn persist_index(&self) -> Result<()> {
+        write_json(&self.index_path(), &self.index)
+    }
+
+    pub fn persist_sidecar(&self, item: &MediaItem) -> Result<()> {
+        let path = self.working_dir.join(&item.file);
+        let Some(dir) = path.parent() else { return Ok(()); };
+        let meta_path = dir.join("metadata.json");
+        let mut sidecar: BTreeMap<String, MediaItem> = read_json(&meta_path).unwrap_or_default();
+        sidecar.insert(item.id.clone(), item.clone());
+        write_json(&meta_path, &sidecar)
+    }
+
+    pub fn game_rule_for(&self, exe: &str, title: &str) -> Option<GameRule> {
+        let exe_l = exe.to_ascii_lowercase();
+        let title_l = title.to_ascii_lowercase();
+        // Prefer exact executable matches, then title matches. Generic host processes
+        // (java.exe, dota2/league wrappers) need a title hint to avoid false positives.
+        let title_rules: Vec<&GameRule> = self.games.iter().filter(|r| {
+            let n = r.name.to_ascii_lowercase();
+            n.len() >= 4 && title_l.contains(&n)
+        }).collect();
+        if !title_rules.is_empty() {
+            if let Some(r) = title_rules.iter().find(|r| r.exe == exe_l) { return Some((*r).clone()); }
+            return title_rules.into_iter().max_by_key(|r| r.name.len()).cloned();
+        }
+        if exe_l.is_empty() || exe_l == "java.exe" || exe_l == "javaw.exe" || exe_l == "hl2.exe" { return None; }
+        self.games.iter().find(|r| r.exe == exe_l && !r.name.is_empty()).cloned()
+    }
+
+    pub fn game_rule_by_slug(&self, slug: &str) -> Option<GameRule> {
+        self.games.iter().find(|r| r.slug == slug).cloned()
+    }
+
+    pub fn find_item(&mut self, id: &str) -> Option<&mut MediaItem> {
+        // Refresh from disk if not indexed yet.
+        if !self.index.contains_key(id) { let _ = self.rebuild_index(); }
+        self.index.get_mut(id)
+    }
+
+    pub fn new_id(&self, prefix: &str) -> String {
+        let mut n = 1;
+        loop {
+            let id = format!("{}-{:04}", prefix, n);
+            if !self.index.contains_key(&id) { return id; }
+            n += 1;
+        }
+    }
+
+    pub fn next_name(&self, dir: &Path, stem: &str, ext: &str) -> String {
+        for n in 1..10000 {
+            let name = format!("{}-{:03}.{}", stem, n, ext);
+            if !dir.join(&name).exists() { return name; }
+        }
+        format!("{}-{}.{}", stem, now_millis(), ext)
+    }
+
+    pub fn rename_game_dir(&mut self, from: &Path, to: &Path) -> Result<()> {
+        if from == to { return Ok(()); }
+        if !from.exists() { fs::create_dir_all(to)?; return Ok(()); }
+        if !to.exists() { fs::rename(from, to)?; }
+        else {
+            for entry in fs::read_dir(from)?.flatten() {
+                let p = entry.path();
+                let dst = to.join(entry.file_name());
+                if !dst.exists() { fs::rename(&p, &dst)?; }
+            }
+            if fs::read_dir(from)?.next().is_none() { let _ = fs::remove_dir(from); }
+        }
+        for item in self.index.values_mut() {
+            let prefix = from.to_string_lossy().to_string();
+            if item.file.starts_with(&prefix) {
+                let rest = &item.file[prefix.len()..];
+                let rest = rest.trim_start_matches(['\\', '/']);
+                item.file = to.join(rest).to_string_lossy().to_string();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn rel_from_root(&self, path: &Path) -> String {
+        // Prefer a path relative to CaptureLibrary/Captures so metadata stays portable even if
+        // the library folder is moved to another drive.
+        if let Ok(rel) = path.strip_prefix(&self.captures_parent()) { return format!("Captures/{}", rel.to_string_lossy().replace('\\', "/")); }
+        path.strip_prefix(&self.working_dir).unwrap_or(path).to_string_lossy().to_string()
+    }
+    pub fn working_path(&self, rel: &str) -> PathBuf { self.working_dir.join(rel) }
+    pub fn folder_for(&self, slug: &str, category: &str) -> PathBuf {
+        let dir = self.captures_parent().join(category).join(slug);
+        if dir.exists() { dir } else { self.captures_parent().join(category) }
+    }
+
+    pub fn enforce_storage(&mut self, protected: &str) -> Vec<String> {
+        let limit = self.settings.storage_limit_gb.saturating_mul(1024 * 1024 * 1024);
+        let removed = Vec::new();
+        let mut used = self.used_bytes();
+        if used <= limit { return removed; }
+        let mut candidates: Vec<(i64, String)> = self.index.values()
+            // Only completed, existing, unstarred captures are eligible for automatic cleanup.
+            .filter(|i| i.exists && i.id != protected && !i.favorite)
+            .map(|i| (i.created_at, i.id.clone()))
+            .collect();
+        candidates.sort_by_key(|(t, _)| *t);
+        let mut did = Vec::new();
+        for (_, id) in candidates {
+            if used <= limit { break; }
+            if let Some(item) = self.index.get(&id).cloned() {
+                let path = self.working_dir.join(&item.file);
+                if fs::remove_file(&path).is_err() { continue; }
+                used = used.saturating_sub(item.size_bytes);
+                if let Some(mut it) = self.index.remove(&id) {
+                    it.exists = false;
+                    let _ = self.persist_sidecar(&it);
+                }
+                if let Some(parent) = path.parent() {
+                    let _ = clean_empty_dir(parent);
+                }
+                did.push(item.title);
+            }
+        }
+        let _ = self.persist_index();
+        did
+    }
+
+    pub fn used_bytes(&self) -> u64 {
+        let mut sum = 0u64;
+        for cat in [self.working_dir.clone(), self.temp_dir()] {
+            if let Ok(walk) = std::fs::read_dir(&cat) {
+                for entry in walk.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        if let Ok(inner) = walk_dir(&p) { sum = sum.saturating_add(inner); }
+                    } else if let Ok(m) = entry.metadata() { sum = sum.saturating_add(m.len()); }
+                }
+            }
+        }
+        sum
+    }
+
+    pub fn payload(&self) -> LibraryPayload {
+        let mut items: Vec<MediaItem> = self.index.values().cloned().collect();
+        items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
+        LibraryPayload {
+            items,
+            games: self.games.clone(),
+            storage_used_bytes: self.used_bytes(),
+            storage_limit_bytes: self.settings.storage_limit_gb.saturating_mul(1024 * 1024 * 1024),
+            root: self.root.to_string_lossy().to_string(),
+        }
+    }
+
+    pub fn delete_item(&mut self, id: &str) -> Option<MediaItem> {
+        let item = self.index.get(id)?.clone();
+        let path = self.working_dir.join(&item.file);
+        let _ = fs::remove_file(&path);
+        let mut stored = item.clone();
+        stored.exists = false;
+        let _ = self.persist_sidecar(&stored);
+        self.index.remove(id);
+        if let Some(parent) = path.parent() { let _ = clean_empty_dir(parent); }
+        let _ = self.persist_index();
+        Some(item)
+    }
+
+    pub fn import_legacy(&mut self, old_root: &Path) -> Result<()> {
+        let old_work = old_root.join("CaptureLibrary");
+        let new_work = self.working_dir.clone();
+        if old_work.is_dir() {
+            for entry in walk_files(&old_work) {
+                let rel = entry.strip_prefix(&old_work).unwrap_or(&entry).to_path_buf();
+                let dest = new_work.join(&rel);
+                if !dest.exists() {
+                    if let Some(p) = dest.parent() { let _ = fs::create_dir_all(p); }
+                    let _ = fs::copy(&entry, &dest);
+                }
+            }
+        }
+        self.rebuild_index()
+    }
+
+    pub fn set_favorite(&mut self, id: &str, favorite: bool) -> Option<MediaItem> {
+        let item = self.index.get_mut(id)?;
+        item.favorite = favorite;
+        let saved = item.clone();
+        let _ = self.persist_sidecar(&saved);
+        let _ = self.persist_index();
+        Some(saved)
+    }
+}
+
+fn clean_empty_dir(dir: &Path) -> std::io::Result<()> {
+    let is_media_dir = dir.file_name().map(|n| n != "Games" && n != "Desktop" && n != "Browser" && n != "Applications" && n != "Other").unwrap_or(false);
+    if !is_media_dir { return Ok(()); }
+    let remaining: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    let only_meta = remaining.iter().all(|e| e.file_name().to_string_lossy() == "metadata.json");
+    if remaining.is_empty() || only_meta {
+        let _ = fs::remove_file(dir.join("metadata.json"));
+        let _ = fs::remove_dir(dir);
+    }
+    Ok(())
+}
+
+fn walk_dir(dir: &Path) -> std::io::Result<u64> {
+    let mut n = 0u64;
+    for e in fs::read_dir(dir)?.flatten() {
+        let p = e.path();
+        if p.is_dir() { n += walk_dir(&p)?; } else if let Ok(m) = e.metadata() { n += m.len(); }
+    }
+    Ok(n)
+}
+
+fn walk_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() { out.extend(walk_files(&p)); }
+            else if p.is_file() && (is_media_file(&p) || p.file_name().map(|n| n == "metadata.json").unwrap_or(false)) { out.push(p); }
+        }
+    }
+    out
+}
+
+pub fn is_media_file(path: &Path) -> bool {
+    matches!(path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(), Some("png" | "mp4" | "mkv" | "webm" | "gif"))
+}
+
+fn item_from_file(path: &Path, category: &str, game: &str, sidecar: &BTreeMap<String, MediaItem>) -> Option<MediaItem> {
+    let bytes = fs::metadata(path).ok()?.len();
+    let file_name = path.file_name()?.to_string_lossy().to_string();
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    let kind = if ext == "png" || ext == "gif" { "screenshot" } else { "clip" };
+    let stem = path.file_stem()?.to_string_lossy().to_string();
+    let (ts, _) = stem.split_once("_clipvault_").unwrap_or((&stem, ""));
+    let created = parse_timestamp_ms(ts).unwrap_or_else(|| fs::metadata(path).ok().and_then(|m| m.created().ok().or_else(|| m.modified().ok())).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0));
+    let name_id = format!("{}_{}", category, file_name);
+    if let Some(old) = sidecar.values().find(|x| x.title.eq_ignore_ascii_case(&file_name) && x.id.starts_with(&name_id)) {
+        let mut r = old.clone();
+        r.size_bytes = bytes;
+        r.file = format!("{}/{}/{}", category, game, file_name);
+        r.exists = true;
+        return Some(r);
+    }
+    let id = format!("{}_{}", name_id, created);
+    let human_time = format_date(created);
+    Some(MediaItem {
+        id,
+        title: file_name.clone(),
+        game: game.to_string(),
+        slug: slugify(game),
+        category: category.to_string(),
+        kind: kind.to_string(),
+        file: format!("{}/{}/{}", category, game, file_name),
+        created_at: created,
+        created_label: human_time,
+        size_bytes: bytes,
+        duration_seconds: 0.0,
+        width: 0,
+        height: 0,
+        favorite: false,
+        exists: true,
+    })
+}
+
+pub fn parse_png_size(path: &Path) -> (u32, u32) {
+    if let Ok(mut f) = fs::File::open(path) {
+        let mut hdr = [0u8; 24];
+        if f.read_exact(&mut hdr).is_ok() && &hdr[..8] == b"\x89PNG\r\n\x1a\n" {
+            return (u32::from_be_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]), u32::from_be_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]));
+        }
+    }
+    (0, 0)
+}
+
+pub fn sanitize_filename(name: &str) -> String {
+    let mut s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
+    s = s.trim().trim_matches('.').to_string();
+    if s.is_empty() { "Capture".into() } else { s.chars().take(96).collect() }
+}
+
+pub fn stamp_now() -> String {
+    let ms = now_millis();
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86400);
+    let sod = secs.rem_euclid(86400);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", year, m, d, sod / 3600, (sod % 3600) / 60, sod % 60)
+}
+
+pub fn media_duration(path: &Path) -> f64 {
+    if let Ok(bytes) = fs::read(path) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            if let Some(d) = v.get("duration_seconds").and_then(|x| x.as_f64()) { return d; }
+            if let Some(d) = v.get("duration").and_then(|x| x.as_f64()) { return d; }
+        }
+    }
+    // Fallback: scan MP4 'mvhd' for a timescale/duration pair.
+    let Ok(bytes) = fs::read(path) else { return 0.0; };
+    let mut i = 0usize;
+    while i + 32 <= bytes.len() {
+        if &bytes[i..i + 4] == b"mvhd" {
+            let v = bytes[i + 4];
+            if v == 0 && i + 24 <= bytes.len() {
+                let scale = u32::from_be_bytes([bytes[i + 16], bytes[i + 17], bytes[i + 18], bytes[i + 19]]) as f64;
+                let dur = u32::from_be_bytes([bytes[i + 20], bytes[i + 21], bytes[i + 22], bytes[i + 23]]) as f64;
+                if scale > 0.0 { return (dur / scale).max(0.0); }
+            }
+        }
+        i += 1;
+    }
+    0.0
+}
+
+pub fn copy_file_locked(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() { fs::create_dir_all(parent)?; }
+    if dst.exists() { let _ = fs::remove_file(dst); }
+    let mut input = fs::File::open(src).with_context(|| format!("open {}", src.display()))?;
+    let mut output = fs::File::create(dst).with_context(|| format!("create {}", dst.display()))?;
+    let mut buf = [0u8; 1024 * 1024];
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 { break; }
+        output.write_all(&buf[..n])?;
+    }
+    output.flush()?;
+    Ok(())
+}
+
+pub fn move_or_copy(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() { fs::create_dir_all(parent)?; }
+    if dst.exists() { let _ = fs::remove_file(dst); }
+    match fs::rename(src, dst) {
+        Ok(_) => Ok(()),
+        Err(_) => {
+            copy_file_locked(src, dst)?;
+            let _ = fs::remove_file(src);
+            Ok(())
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn require_file(path: &Path) -> Result<()> {
+    if path.is_file() { Ok(()) } else { Err(anyhow!("File not found: {}", path.display())) }
+}

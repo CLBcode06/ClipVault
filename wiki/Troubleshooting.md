@@ -1,0 +1,78 @@
+# Troubleshooting
+
+## ClipVault is running but I can't see the window
+
+ClipVault minimizes to the **system tray**. Click the tray icon (it may be in the overflow "^"
+area) or press **F7** to show the dashboard. Closing the window with the X also hides it to the
+tray; use **Exit** in the tray menu to quit.
+
+## F8 says "Replay buffer is still filling"
+
+The rolling buffer needs a moment after startup or after the foreground target changes. Wait a
+second or two (the status bar shows the buffer state) and press F8 again. The buffer also pauses
+while a live recording (F9) is running.
+
+## A clip is shorter than expected
+
+The replay buffer runs at 15 fps and holds at most **Clip length** seconds (default 30 s) or up
+to the 192 MB compressed memory budget. If you change the target window (alt-tab), the buffer
+starts over from empty so clips never mix different targets. Live recordings are limited by
+**Clip length** as well.
+
+## Audio is missing from a clip
+
+- Check **Settings > Audio**: enable **Microphone** and/or **System audio** and pick the right
+  microphone device.
+- System audio uses WASAPI loopback on the **default output device** — set the game/voice chat's
+  output as the Windows default playback device.
+- The self-test's `audio_capture=mic:… system_loopback:…` line shows whether the endpoints could
+  be opened. If both are `false`, check Windows privacy settings (Settings > Privacy >
+  Microphone) and that a playback device exists.
+- `--probe clip.mp4` prints `audio_track=true/false` and any audio error.
+
+## The clip is HEVC and won't play in some players
+
+ClipVault prefers **H.264** (broad compatibility) and only falls back to HEVC if the H.264
+encoder cannot be configured. Some machines lack the HEVC Video Extensions for playback; the
+in-app player decodes both. You can force **Encoder: H.264** in Settings.
+
+## Recording memory usage / performance
+
+The sink writer is throttled so recording memory stays bounded (typically ~200 MB). See
+[Performance](Performance). If a machine lacks a hardware H.264 encoder, encoding is slower and
+the recorder keeps real-time duration by spacing frames out; lower **FPS**, **Bitrate**, or
+**Quality** in Settings to reduce load.
+
+## A recording stops at a fixed length
+
+Live recordings (F9) stop automatically at **Clip length** seconds (max 300). Press F9 again
+earlier to stop and save.
+
+## Captures are going into the wrong folder or the wrong game
+
+ClipVault classifies the foreground window's executable and title. Games known by common window
+classes/exes or title keywords are grouped as Games; browser windows are grouped by the active
+site/page. Use the library's "Move" / re-classify options, or edit `games.json` rules (and the
+Settings > Games & spaces page's catalog reset/export) to add a game. Exclusively fullscreen or
+protected (DRM) content may not be capturable with WGC/Desktop Duplication.
+
+## Hotkeys don't work
+
+Another application may own the same key combination. Open **Settings > Shortcuts** and check
+the registered indicator; rebind to a different key combination and save.
+
+## Storage cleanup deleted a clip
+
+With **Auto delete** on, the oldest unstarred captures are removed to stay under **Max storage**.
+Star (favorite) items you want to keep. Turn auto delete off if you don't want automatic
+cleanup.
+
+## Known limitations
+
+- The replay buffer is fixed at 15 fps (live recording uses the configured FPS).
+- Buffered replay frames are JPEG-compressed in memory (lossless PNG is used for screenshots).
+- GPU adapter selection is saved and attempted, but not validated on multi-GPU machines.
+- Tested on Windows 11 x64 only; exclusive fullscreen / anti-cheat protected games were not
+  tested.
+- The encoder selection is a preference: fallback to the other codec can happen if the preferred
+  one cannot be configured for the active resolution.
