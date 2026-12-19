@@ -177,6 +177,8 @@ fn format_clock(s: f64) -> String {
 }
 /// Draws a decoded BGRA frame into the window DC with nearest-neighbour stretch. The frame pixels
 /// are top-down 0RGB (BGRX) coming from Media Foundation's RGB32 converter.
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn draw_bgra_frame(hdc: HDC, x: i32, y: i32, w: i32, h: i32, bgra: &[u8], src_w: u32, src_h: u32) {
     if w <= 0 || h <= 0 || src_w == 0 || src_h == 0 { return; }
     unsafe {
@@ -209,8 +211,8 @@ fn clean(s: &str) -> String {
     let mut out = s.replace(" ? ", " \u{00B7} ").replace(" ?", "").replace("?", "");
     out = out.replace("Clip started  stops", "Clip started: stops").replace("press the shortcut again to stop early", "shortcut again stops early");
     out = out.replace("Recording started  max", "Recording started - max").replace("coordinates are locked to", "target locked: ");
-    out = out.replace("Hotkeys active  listening", "Hotkeys active - listening").replace("! ", "! ");
-    out = out.replace("DESKTOP  LIVE DISPLAY", "DESKTOP - LIVE DISPLAY").replace("titles loaded  incl.", "titles loaded - incl.").replace("Graphics Capture   ", "Graphics Capture   ");
+    out = out.replace("Hotkeys active  listening", "Hotkeys active - listening");
+    out = out.replace("DESKTOP  LIVE DISPLAY", "DESKTOP - LIVE DISPLAY").replace("titles loaded  incl.", "titles loaded - incl.");
     out = out.replace("Starred  protected", "Starred - protected").replace("Saved ", "Saved").replace("Settings saved ", "Settings saved - ").replace("Clip saved ", "Clip saved - ");
     out = out.replace("Screenshot saved ", "Screenshot saved - ").replace("Game catalog restored ", "Game catalog restored - ");
     out = out.replace("-  ", "- ").replace(" ?", "");
@@ -250,6 +252,8 @@ impl Paint {
             let _ = DeleteObject(pen.into());
         }
     }
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
     fn card(&self, x: i32, y: i32, w: i32, h: i32, fill: u32, border: u32, radius: i32) {
         if border == 0 { self.round(x, y, w, h, fill, radius); return; }
         self.round(x, y, w, h, border, radius);
@@ -297,8 +301,12 @@ impl<'a> Draw<'a> {
     fn sc(&self, v: i32) -> i32 { (v as f32 * self.s).round() as i32 }
     fn fill(&self, x: i32, y: i32, w: i32, h: i32, color: u32) { self.p.fill(x, y, w, h, color); }
     fn round(&self, x: i32, y: i32, w: i32, h: i32, color: u32, radius: i32) { self.p.round(x, y, w, h, color, self.sc(radius)); }
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
     fn card(&self, x: i32, y: i32, w: i32, h: i32, fill: u32, border: u32, radius: i32) { self.p.card(x, y, w, h, fill, border, self.sc(radius)); }
     fn line(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: i32) { self.p.line(x1, y1, x2, y2, color, (width as f32 * self.s).round().max(1.0) as i32); }
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
     fn text_flags(&self, s: &str, x: i32, y: i32, w: i32, h: i32, font: &HFONT, color: u32, flags: DRAW_TEXT_FORMAT) {
         let fixed = clean(s);
         let s = fixed.as_str();
@@ -313,6 +321,8 @@ impl<'a> Draw<'a> {
             SelectObject(self.p.hdc, old);
         }
     }
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
     fn text(&self, s: &str, x: i32, y: i32, w: i32, h: i32, font: &HFONT, color: u32) {
         self.text_flags(s, x, y, w, h, font, color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
@@ -320,6 +330,8 @@ impl<'a> Draw<'a> {
         let w = self.width_of(s, font);
         self.text(s, right - w, y, w + self.sc(2), self.sc(20), font, color);
     }
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
     fn text_center(&self, s: &str, x: i32, y: i32, w: i32, h: i32, font: &HFONT, color: u32) {
         self.text_flags(s, x, y, w, h, font, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
@@ -361,7 +373,7 @@ impl AppState {
             (FieldKey::ShowKey, s.shortcut_show.clone()),
         ];
         for (k, v) in vals {
-            if !self.fields.contains_key(&k) { self.fields.insert(k, Field { rect: RECT::default(), buffer: v }); }
+            self.fields.entry(k).or_insert_with(|| Field { rect: RECT::default(), buffer: v });
         }
         if let Some(f) = self.fields.get_mut(&FieldKey::LibraryRoot) {
             if self.editing_key != Some(FieldKey::LibraryRoot) { f.buffer = self.snapshot.root.clone(); }
@@ -440,11 +452,13 @@ fn pick_folder(owner: HWND) -> Option<PathBuf> {
         let mut display = [0u16; 800];
         let mut title = ui_text("Choose the ClipVault library folder");
         let mut init = std::iter::once(0u16).chain(ui_text(&std::env::var("USERPROFILE").unwrap_or_default())).chain(std::iter::once(0u16)).collect::<Vec<u16>>();
-        let mut bi = windows::Win32::UI::Shell::BROWSEINFOW::default();
-        bi.hwndOwner = owner;
-        bi.lpszTitle = PCWSTR(title.as_mut_ptr());
-        bi.ulFlags = 0x00000041 | 0x00000001; // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
-        bi.pszDisplayName = windows::core::PWSTR(display.as_mut_ptr());
+        let bi = windows::Win32::UI::Shell::BROWSEINFOW {
+            hwndOwner: owner,
+            lpszTitle: PCWSTR(title.as_mut_ptr()),
+            ulFlags: 0x00000041 | 0x00000001, // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+            pszDisplayName: windows::core::PWSTR(display.as_mut_ptr()),
+            ..Default::default()
+        };
         let _ = &mut init;
         let pidl = windows::Win32::UI::Shell::SHBrowseForFolderW(&bi);
         if pidl.is_null() { return None; }
@@ -728,15 +742,14 @@ fn create_clip(st: &mut AppState) {
     let started = st.engine.capture_replay_clip();
     st.refresh();
     st.selected = None;
-    if started { st.toast(format!("Saving the previous {}s of gameplay to your library…", st.snapshot.settings.max_clip_seconds)); st.invalidate(); }
+    if started { st.toast(format!("Saving the previous {}s of gameplay to your libraryâ€¦", st.snapshot.settings.max_clip_seconds)); st.invalidate(); }
     else { st.error(st.snapshot.status.clone()); st.invalidate(); }
 }
 fn toggle_record(st: &mut AppState) {
     st.engine.refresh_target();
     if st.snapshot.recording {
         st.engine.stop_recording(); st.refresh();
-        if st.snapshot.library.items.first().map(|i| i.kind.as_str() == "clip").unwrap_or(false) && st.snapshot.status.starts_with("Clip saved") { st.toast(st.snapshot.status.clone()); }
-        else { st.toast(st.snapshot.status.clone()); }
+        st.toast(st.snapshot.status.clone());
         st.invalidate(); return;
     }
     if st.settings_dirty { st.error("Save or discard your unsaved settings before capturing"); return; }
@@ -799,7 +812,7 @@ fn run_action(st: &mut AppState, action: Action) {
         }
         Action::ClosePreview => { close_preview(st); }
         Action::PlayerTogglePlay => {
-            if let Some((_, ps)) = st.player.as_mut() { ps.player.toggle(); if !ps.player.playing { } ps.last_render = std::time::Instant::now(); }
+            if let Some((_, ps)) = st.player.as_mut() { ps.player.toggle(); ps.last_render = std::time::Instant::now(); }
         }
         Action::PlayerSeek(frac) => {
             if let Some((_, ps)) = st.player.as_mut() {
@@ -898,7 +911,7 @@ fn gpu_menu(st: &mut AppState, anchor: RECT) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         for (i, a) in adapters.iter().enumerate() {
             let label = format!("{}  -  {} ? {} MB", a.name, a.description, a.dedicated_vram_mb);
-            let _ = AppendMenuW(menu, MF_STRING, 100 + i as usize, &h(&label));
+            let _ = AppendMenuW(menu, MF_STRING, 100 + i, &h(&label));
         }
         let _ = st.hwnd;
         let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, anchor.left, anchor.bottom, Some(0), st.hwnd, None).0 as usize;
@@ -917,7 +930,7 @@ fn audio_menu(st: &mut AppState, anchor: RECT) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         for (i, a) in devices.iter().enumerate() {
             let label = if a.is_default { format!("{}  (default)", a.name) } else { a.name.clone() };
-            let _ = AppendMenuW(menu, MF_STRING, 100 + i as usize, &h(&label));
+            let _ = AppendMenuW(menu, MF_STRING, 100 + i, &h(&label));
         }
         let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, anchor.left, anchor.bottom, Some(0), st.hwnd, None).0 as usize;
         let _ = DestroyMenu(menu);
@@ -1056,13 +1069,15 @@ fn handle_tray_message(hwnd: HWND) {
 }
 
 fn tray_data(hwnd: HWND, icon: isize) -> NOTIFYICONDATAW {
-    let mut d = NOTIFYICONDATAW::default();
-    d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-    d.hWnd = hwnd;
-    d.uID = TRAY_ID;
-    d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    d.uCallbackMessage = WM_TRAY;
-    d.hIcon = windows::Win32::UI::WindowsAndMessaging::HICON(icon as *mut _);
+    let mut d = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ID,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        hIcon: windows::Win32::UI::WindowsAndMessaging::HICON(icon as *mut _),
+        ..Default::default()
+    };
     for (i, ch) in "ClipVault - replay buffer ready".encode_utf16().enumerate() { if i < d.szTip.len() - 1 { d.szTip[i] = ch; } }
     d
 }
@@ -1192,11 +1207,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             });
             LRESULT(0)
         }
-        WM_CLIPVAULT_REFRESH | WM_REPAINT_LATER => { with_state(|st| { if msg == WM_CLIPVAULT_REFRESH { st.refresh(); } if st.engine.snapshot().recording || msg == WM_CLIPVAULT_REFRESH { st.invalidate(); } }); LRESULT(0) }
+        WM_CLIPVAULT_REFRESH | WM_REPAINT_LATER => { with_state(|st| { if msg == WM_CLIPVAULT_REFRESH { st.refresh(); st.invalidate(); } else if st.engine.snapshot().recording { st.invalidate(); } }); LRESULT(0) }
         WM_COPYDATA_LITE => { with_state(|st| { if drain_thumbs(st) { st.invalidate(); } }); LRESULT(0) }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let (x, y) = (GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
-            if with_state(|st| {
+            with_state(|st| {
                 // Suggestion: clicking outside the search field unfocuses it. All clicks commit any active field first.
                 if st.editing_key.is_some() {
                     let key = st.editing_key.unwrap(); let inside_field = st.fields.get(&key).map(|f| inside(&f.rect, x, y)).unwrap_or(false);
@@ -1205,7 +1220,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let hit = find_hit(st, x, y);
                 if let Some(action) = hit { run_action(st, action); } else if st.selected.is_some() { st.selected = None; st.invalidate(); }
                 st.engine.post_refresh();
-            }).is_none() { }
+            });
             LRESULT(0)
         }
         WM_MOUSEMOVE => { let (x, y) = (GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)); with_state(|st| { let prev = st.hover; st.hover = Some((x, y)); if prev != st.hover { if st.engine.snapshot().recording { schedule_repaint(hwnd); } else { let _ = InvalidateRect(Some(hwnd), None, false); } } }); LRESULT(0) }
@@ -1308,8 +1323,8 @@ fn hit_test_resize(hwnd: HWND, sx: i32, sy: i32) -> u32 {
         if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() { let _ = GetWindowRect(hwnd, &mut r); }
         let g = 6;
         let left = sx <= r.left + g; let right = sx >= r.right - g; let top = sy <= r.top + g; let bottom = sy >= r.bottom - g;
-        if left && top { return HTTOPLEFT; } if right && top { return HTTOPRIGHT; } if left && bottom { return HTBOTTOMLEFT; } if right && bottom { return HTBOTTOMRIGHT; }
-        if left { return HTLEFT; } if right { return HTRIGHT; } if top { return HTTOP; } if bottom { return HTBOTTOM; }
+        if left && top { return HTTOPLEFT; } else if right && top { return HTTOPRIGHT; } else if left && bottom { return HTBOTTOMLEFT; } else if right && bottom { return HTBOTTOMRIGHT; }
+        else if left { return HTLEFT; } else if right { return HTRIGHT; } else if top { return HTTOP; } else if bottom { return HTBOTTOM; }
     }
     HTCLIENT
 }
@@ -1425,9 +1440,8 @@ fn on_char(st: &mut AppState, ch: u32) {
             let max = if key == FieldKey::Search { 90 } else { 260 };
             if f.buffer.chars().count() < max { f.buffer.push(c); }
         }
-        if key == FieldKey::Search { if st.tab == Tab::Settings { st.tab = Tab::Home; st.scroll = 0; } }
+        if key == FieldKey::Search && st.tab == Tab::Settings { st.tab = Tab::Home; st.scroll = 0; }
         st.invalidate();
-        return;
     }
 }
 
@@ -1495,6 +1509,8 @@ fn render_all(st: &mut AppState, hdc: HDC, w: i32, h: i32, scale: f32, fonts: &F
     if let Some((msg, _, is_err)) = st.toast.clone() { draw_toast(st, &d, w, h, &msg, is_err); }
 }
 
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn button(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, h: i32, label: &str, action: Action, style: BtnStyle, enabled: bool) -> RECT {
     let r = rect(x, y, w, h);
     let hovered = enabled && st.hovered(&r);
@@ -1564,6 +1580,8 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn nav_row(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, label: &str, icon: &str, tab: Tab, count: usize) -> i32 {
     let h = d.sc(38);
     let r = rect(x, y, w, h);
@@ -1572,7 +1590,7 @@ fn nav_row(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, label: &str, ico
     if active { d.card(x, y, w, h, 0x252a35, 0x303748, 8); d.fill(x, y + d.sc(9), d.sc(3), h - d.sc(18), ACCENT); }
     else if hov { d.round(x, y, w, h, 0x191c25, 8); }
     d.text_center(icon, x + d.sc(10), y, d.sc(26), h, &d.fonts.icon, if active { ACCENT } else if hov { 0xd5dbe7 } else { MUTED });
-    d.text(label, x + d.sc(42), y, w - d.sc(78), h, if active { &d.fonts.body_bold } else { &d.fonts.body }, if active { TEXT } else if hov { TEXT } else { 0xc3c9d5 });
+    d.text(label, x + d.sc(42), y, w - d.sc(78), h, if active { &d.fonts.body_bold } else { &d.fonts.body }, if active || hov { TEXT } else { 0xc3c9d5 });
     if count > 0 {
         let c = count.min(9999).to_string();
         let cw = d.width_of(&c, &d.fonts.tiny_bold) + d.sc(12);
@@ -1728,6 +1746,8 @@ fn draw_scrollbar(st: &mut AppState, d: &Draw, x: i32, top: i32, height: i32) {
     d.round(x, top + pos, track_w, thumb_h, 0x394254, 3);
 }
 
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn draw_home(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32, hdc: HDC, clip_top: i32) {
     let target = st.snapshot.target.clone();
     let hero_h = d.sc(166);
@@ -1909,6 +1929,8 @@ fn draw_gallery(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32, hd
 }
 
 /// Draws the grid of media cards. Returns the y position just below the grid.
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn draw_media_grid(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, items: &[&MediaItem], hdc: HDC, clip_top: i32) -> i32 {
     let gap = d.sc(16);
     let cols = if w >= d.sc(1080) { 4 } else if w >= d.sc(760) { 3 } else { 2 };
@@ -1936,6 +1958,8 @@ fn draw_media_grid(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, items: &
     y - gap
 }
 
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn draw_media_card(st: &mut AppState, d: &Draw, r: &RECT, cw: i32, ch: i32, th: i32, item: &MediaItem, hdc: HDC, clip_top: i32) {
     let x = r.left; let y = r.top;
     let hovered = st.hovered(r);
@@ -2000,8 +2024,11 @@ fn draw_media_card(st: &mut AppState, d: &Draw, r: &RECT, cw: i32, ch: i32, th: 
     st.hit(open_rect, Action::OpenPreview(item.id.clone()));
 }
 
+/// (category, game, slug, icon) -> (clips, screenshots, bytes)
+type GameGroupKey = (String, String, String, String);
+
 fn draw_games(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32, _hdc: HDC) {
-    let mut groups: std::collections::BTreeMap<(String, String, String, String), (usize, usize, u64)> = std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<GameGroupKey, (usize, usize, u64)> = std::collections::BTreeMap::new();
     for it in &st.snapshot.library.items {
         let key = (it.category.clone(), it.game.clone(), it.slug.clone(), match it.category.as_str() { "Games" => "Gamepad", "Browser" => "Globe", "Applications" => "App", _ => "Desktop" }.to_string());
         let e = groups.entry(key).or_insert((0, 0, 0));
@@ -2162,8 +2189,8 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         ly = toggle_row(st, d, cx, ly, col_w - d.sc(10), "Direct capture", "Windows Graphics Capture (recommended)", draft.direct_capture, 1);
         let _ = ly;
         let mut ry = sy;
-        ry = toggle_row(st, d, cx + col_w, ry, col_w - d.sc(4), "Microphone", if !draft.microphone { "Off - your mic is not saved into clips".into() } else { "Included in clips - mixed into the MP4 audio track".into() }, draft.microphone, 2);
-        ry = toggle_row(st, d, cx + col_w, ry, col_w - d.sc(4), "System audio", if draft.system_audio { "Included in clips - game, calls and other playback (loopback)".into() } else { "Off - playback audio is not saved into clips".into() }, draft.system_audio, 3);
+        ry = toggle_row(st, d, cx + col_w, ry, col_w - d.sc(4), "Microphone", if !draft.microphone { "Off - your mic is not saved into clips" } else { "Included in clips - mixed into the MP4 audio track" }, draft.microphone, 2);
+        ry = toggle_row(st, d, cx + col_w, ry, col_w - d.sc(4), "System audio", if draft.system_audio { "Included in clips - game, calls and other playback (loopback)" } else { "Off - playback audio is not saved into clips" }, draft.system_audio, 3);
         let _ = (ry, control_x, control_w);
     }
     y += sec1_h + d.sc(14);
@@ -2267,6 +2294,8 @@ fn draw_scrollbar_at(st: &mut AppState, d: &Draw, x: i32, top: i32, height: i32)
     draw_scrollbar(st, d, x, top, height);
 }
 
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn chips(st: &mut AppState, d: &Draw, x: i32, y: i32, labels: &[&str], active: &[bool], action: impl Fn(usize) -> Action, _extra: impl Fn(usize) -> bool) {
     let mut cx = x;
     let h = d.sc(32);
@@ -2317,6 +2346,8 @@ fn field_box(st: &mut AppState, d: &Draw, key: FieldKey, x: i32, y: i32, w: i32,
     st.hit(r, Action::EditField(key));
 }
 
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn toggle_row(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, label: &str, sub: &str, value: bool, key: u8) -> i32 {
     let h = d.sc(44);
     let r = rect(x, y, w, h);
@@ -2394,7 +2425,7 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
                 d.text_center("\u{25B6}", px - d.sc(26), py - d.sc(29), d.sc(52), d.sc(60), &d.fonts.icon_big, 0x1d1205);
             }
         } else {
-            d.text_center("Decoding clip…", vx, vy, vw, stage_h, &d.fonts.body, MUTED);
+            d.text_center("Decoding clipâ€¦", vx, vy, vw, stage_h, &d.fonts.body, MUTED);
         }
         // Controls strip: play/pause, replay, -5s, +5s, mute, seek bar, time.
         let cy = vy + stage_h + d.sc(8);
@@ -2502,7 +2533,7 @@ fn draw_storage(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32) ->
 
     // Captures on disk, largest first - shows what uses the space.
     let mut sorted: Vec<&MediaItem> = lib.items.iter().filter(|i| i.exists).collect();
-    sorted.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    sorted.sort_by_key(|i| std::cmp::Reverse(i.size_bytes));
     d.text("Largest captures", x, ly, w - d.sc(170), d.sc(22), &d.fonts.h3, TEXT);
     let clear_btn = rect(x + w - d.sc(172), ly - d.sc(2), d.sc(172), d.sc(28));
     let ch_over = st.hovered(&clear_btn);

@@ -7,7 +7,7 @@ use crate::models::*;
 use crate::replay::ReplayBuffer;
 use crate::replay_memory::ReplayMemory;
 use anyhow::{anyhow, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -188,6 +188,8 @@ impl Engine {
         (dir.join(&filename), cat_dir.to_string(), display, slug)
     }
 
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
     fn record_new_item(&self, lib: &mut Library, path: &PathBuf, category: &str, game_name: &str, slug: &str, kind: &str, duration: f64, width: u32, height: u32) -> Result<MediaItem> {
         let id = lib.new_id(if kind == "screenshot" { "shot" } else { "clip" });
         let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -225,7 +227,7 @@ impl Engine {
         let item = self.record_new_item(&mut lib, &out_path, &category, &display, &slug, "screenshot", 0.0, w, h)?;
         let evicted = if lib.settings.auto_delete { lib.enforce_storage(&item.id) } else { Vec::new() };
         drop(lib);
-        self.set_status(if evicted.is_empty() { format!("Screenshot saved to {display}") } else { format!("Screenshot saved to {display} · {} older item(s) cleared to make room", evicted.len()) });
+        self.set_status(if evicted.is_empty() { format!("Screenshot saved to {display}") } else { format!("Screenshot saved to {display} Â· {} older item(s) cleared to make room", evicted.len()) });
         Ok(item)
     }
 
@@ -343,19 +345,19 @@ impl Engine {
         }
         // Check that there is enough footage before draining so a rejected F8 does not discard
         // the live buffer.
-        let frames_ready = { let b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(&buf).frame_count()).unwrap_or(0) };
+        let frames_ready = { let b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(buf).frame_count()).unwrap_or(0) };
         if frames_ready == 0 {
             self.replay_save_gate.release();
             self.set_status("Replay buffer is not ready yet - try again in a moment");
             return false;
         }
         if frames_ready < 2 {
-            let secs = { let b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(&buf).current_seconds()).unwrap_or(0.0) };
+            let secs = { let b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(buf).current_seconds()).unwrap_or(0.0) };
             self.replay_save_gate.release();
             self.set_status(format!("Replay buffer is still filling ({:.1}s of {}s) - try again", secs, self.active_settings().max_clip_seconds));
             return false;
         }
-        let drain = { let b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(&buf).drain()) }
+        let drain = { let b = crate::sync::lock(&self.replay_buffer); b.as_ref().map(|buf| crate::sync::lock(buf).drain()) }
             .expect("replay buffer existed above");
         let s = self.active_settings();
         // Use the target the buffered footage actually came from rather than whatever window is
@@ -368,7 +370,7 @@ impl Engine {
         // keeps running meanwhile, so a fixed per-PID name would collide with the next save.
         let seq = self.replay_save_seq.fetch_add(1, Ordering::Relaxed);
         let out_path = tmp_dir.join(replay_temp_name(std::process::id(), seq));
-        self.set_status("Saving clip from replay buffer…");
+        self.set_status("Saving clip from replay bufferâ€¦");
         let engine = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("clipvault-replay-save".into()).stack_size(48 * 1024 * 1024).spawn(move || {
             let prefer_h264 = s.encoder != "H.265";
@@ -440,13 +442,13 @@ impl Engine {
         *crate::sync::lock(&self.recording_config_ms) = s.max_clip_seconds as u64 * 1000;
         self.recording_elapsed_ms.store(0, Ordering::Relaxed);
         self.capture_ready.store(false, Ordering::Relaxed);
-        self.set_status(format!("Recording {} · up to {}s", target.title, s.max_clip_seconds));
+        self.set_status(format!("Recording {} Â· up to {}s", target.title, s.max_clip_seconds));
         true
     }
 
     pub fn stop_recording(self: &Arc<Self>) -> bool {
         let mut control = match crate::sync::lock(&self.recording).take() { Some(c) => c, None => return false };
-        self.set_status("Finishing clip…");
+        self.set_status("Finishing clipâ€¦");
         let tmp = crate::sync::lock(&self.recording_file).take().map(PathBuf::from);
         let target = crate::sync::lock(&self.recording_target).take().unwrap_or_default();
         let stop_note = crate::sync::lock(&self.recording_stop_note).take();
@@ -493,7 +495,7 @@ impl Engine {
         false
     }
 
-    fn finalize_clip(&self, tmp_path: &PathBuf, target: &CaptureTarget, duration: f64) -> Result<MediaItem> {
+    fn finalize_clip(&self, tmp_path: &Path, target: &CaptureTarget, duration: f64) -> Result<MediaItem> {
         let (out_path, category, display, slug) = { let mut lib = crate::sync::lock(&self.lib); self.destination(target, &mut lib, "clip", "mp4") };
         crate::library::move_or_copy(tmp_path, &out_path)?;
         let (w, h) = probe_mp4_size(&out_path).unwrap_or((target.width as u32, target.height as u32));
@@ -542,7 +544,7 @@ impl Engine {
             if worker_done || elapsed >= limit + 1500 {
                 let mut control = match crate::sync::lock(&self.recording).take() { Some(c) => c, None => return };
                 control.request_stop();
-                self.set_status("Finishing clip…");
+                self.set_status("Finishing clipâ€¦");
                 let tmp = crate::sync::lock(&self.recording_file).take().map(PathBuf::from);
                 let target = crate::sync::lock(&self.recording_target).take().unwrap_or_default();
                 let stop_note = crate::sync::lock(&self.recording_stop_note).take();
@@ -583,7 +585,7 @@ fn browser_fallback(title: &str) -> String {
 }
 
 /// MP4 visual track width/height, parsed from the `moov` box only (no full-file read).
-pub fn probe_mp4_size(path: &PathBuf) -> Option<(u32, u32)> {
+pub fn probe_mp4_size(path: &Path) -> Option<(u32, u32)> {
     crate::library::parse_mp4_metadata(path).and_then(|m| m.size)
 }
 

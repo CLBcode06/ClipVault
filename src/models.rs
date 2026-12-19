@@ -77,7 +77,7 @@ impl Settings {
     pub fn effective_bitrate_bps(&self) -> u32 {
         let factor = match self.quality.as_str() { "Low" => 0.5, "Medium" => 0.75, "Ultra" => 1.5, _ => 1.0 };
         let base = self.bitrate_mbps.max(1) as f64 * 1_000_000.0;
-        (base * factor).max(2_000_000.0).min(150_000_000.0) as u32
+        (base * factor).clamp(2_000_000.0, 150_000_000.0) as u32
     }
 }
 

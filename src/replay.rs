@@ -320,7 +320,7 @@ mod tests {
         let w = 640u32; let h = 480u32;
         let mut bgra = vec![0u8; (w * h * 4) as usize];
         let mut seed = 0x1234_5678u32;
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             px[0] = (seed >> 8) as u8; px[1] = (seed >> 16) as u8; px[2] = (seed >> 24) as u8; px[3] = 255;
         }
@@ -364,7 +364,7 @@ mod tests {
         let w = 640u32; let h = 480u32;
         let mut bgra = vec![0u8; (w * h * 4) as usize];
         let mut seed = 0x9e37_79b9u32;
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             px[0] = (seed >> 8) as u8; px[1] = (seed >> 16) as u8; px[2] = (seed >> 24) as u8; px[3] = 255;
         }
@@ -398,7 +398,7 @@ mod tests {
         let (w, h) = (3840u32, 2160u32);
         let mut bgra = vec![0u8; (w * h * 4) as usize];
         let mut seed = 0x1234_5678u32;
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             px[0] = (seed >> 8) as u8; px[1] = (seed >> 16) as u8; px[2] = (seed >> 24) as u8; px[3] = 255;
         }
