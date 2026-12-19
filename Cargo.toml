@@ -1,8 +1,8 @@
 [package]
 name = "clipvault"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
-description = "A lightweight Windows game detector and capture library"
+description = "A lightweight native Windows capture companion: clips, a rolling replay buffer and screenshots"
 license = "MIT"
 authors = ["ClipVault"]
 

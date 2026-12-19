@@ -2,6 +2,67 @@
 
 All notable changes to ClipVault are documented here.
 
+## [0.1.6] - Quality, CI and documentation
+
+Branch `chore/quality-ci-docs`. Cleanup only: no behaviour changes, no settings changes.
+
+### Changed
+- **Compiler and Clippy warnings at zero** for the binary, tests and benchmark: unused imports
+  and bindings, an unreachable match arm, an unused `icon` variable and overwritten
+  `last_error` assignments were cleared; Clippy fixes are mechanical (else-if chains,
+  redundant casts/conversions, `as_chunks`, `clamp`, `sort_by_key`, `&Path` parameters,
+  in-place struct init). `clippy::too_many_arguments` is allowed with a comment on
+  immediate-mode drawing and recorder/encoder helpers whose parameters are positional.
+- **`cargo fmt`** applied to the whole tree; CI enforces `cargo fmt --check`.
+- **Dead code audit** (provably unused items removed): unused `Engine` methods
+  (`save_running_settings`, `enforce_storage_now`, `set_favorite_item`, `reset_settings`,
+  `pick_root`), the recorder progress channel (`RecorderEvent`, `Mode`), `ReplayCapture::new`,
+  `capture_window_still`, `GraphicsDevice` adapter fields (the adapter name/id is now logged
+  when the D3D11 device is created), unused `Library` helpers (`require_file`, `alive_path`,
+  `rules`, `refresh_media`, `game_rule_by_slug`, `working_path`, `folder_for`, the `Cache`
+  scratch dir), unused `models` (`ActionRequest`, `ApiResponse`, `GameRules`), `ClipPlayer`
+  path/audio-rate getters, `ReplayBuffer::with_budget`/`seconds_capacity`, `ReplayMemory::reset_peak`,
+  and unused UI constants, `Action` variants, paint/text helpers and window toggles. Helpers
+  that are only exercised by unit tests are gated with `#[cfg(test)]`.
+- **PNG encoder cleanup**: removed the obsolete stored-block/streaming encoders,
+  `bgra_to_rgba_in_place` and `encode_placeholder`; only `encode_png_from_bgra_opaque`
+  remains. Tests now decode the produced PNG (chunk CRCs, zlib inflate, unfiltering) and
+  check the pixels, and cover invalid dimensions.
+- **Benchmark** (`benches/replay_memory.rs`): `--runs N` repeats every measurement and reports
+  median and min..max timing (allocs/bytes are deterministic), prints environment details
+  (OS, arch, profile, CPU count, `rustc`, Windows version) and an after-save retention check;
+  the README no longer quotes single runs as precise results.
+- **README rewritten**: 96 MiB replay payload budget (the old 192 MiB figure belonged to the
+  pre-v0.1.3 frames-only budget), payload RAM vs process RAM separated, "tens of MB for 30 s"
+  replaced with the measured payload/window figures, the F8 save time (~31 s software encode
+  on the test machine) stated accurately, stale install path and old "What's new in 0.1.1"
+  section removed, mojibake repaired (UTF-8).
+- **Docs**: `docs/memory-benchmarks.md` benchmark method (repeated runs, median/range,
+  environment), `docs/memory-benchmarks.md` and wiki `Performance.md`/`Troubleshooting.md`
+  touched up where they disagreed with the code.
+
+### Added
+- **CI** (`.github/workflows/rust-tests.yml`): `actions/checkout@v7`, `cargo fmt --check`,
+  `cargo clippy --all-targets --all-features --locked -- -D warnings`, `cargo test --locked`,
+  `cargo build --locked --all-targets`, `cargo audit`, plus an advisory coverage job
+  (`cargo llvm-cov`, non-blocking). `cargo bench` was removed from the push workflow and moved
+  to `.github/workflows/bench.yml` (manual dispatch or weekly schedule).
+- **Tag workflow** (`.github/workflows/release-build.yml`): on `v*` tags, checks the tag
+  against `Cargo.toml`, builds the release exe, packages `ClipVault-<version>-win64.zip` with
+  `SHA256SUMS.txt`, a `.sha256` file and uploads them as workflow artifacts. It does **not**
+  publish a GitHub Release (release publishing stays a manual, approved step).
+- **Tests**: replay eviction keeps each frame paired with its own audio chunk (decoded JPEG
+  tag vs audio tag), two buffers sharing one budget never exceed it and release on drop,
+  concurrent push/drain on a shared budget, and a drained `ReplayDrain` outliving the live
+  buffer while keeping its bytes charged; PNG decode tests (above). 54 tests.
+- **Repo files**: `LICENSE` (MIT), `CONTRIBUTING.md`, `PRIVACY.md`, `.github/ISSUE_TEMPLATE/bug_report.md`
+  (asks for Windows version, GPU, game, ClipVault version and log file), corrected Cargo
+  `description` (no library target).
+
+### Tests (54, `cargo test --offline`)
+The 48 tests from v0.1.5 plus the replay pairing/shared-budget/lifetime tests and the PNG
+decode/validation tests.
+
 ## [0.1.5] - Audio, capture and playback correctness
 
 Branch `fix/audio-capture-correctness`. No new features or settings changes; clip quality,

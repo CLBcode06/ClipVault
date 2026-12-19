@@ -381,7 +381,7 @@ impl Engine {
             format!("Screenshot saved to {display}")
         } else {
             format!(
-                "Screenshot saved to {display} Â· {} older item(s) cleared to make room",
+                "Screenshot saved to {display} · {} older item(s) cleared to make room",
                 evicted.len()
             )
         });
@@ -606,7 +606,7 @@ impl Engine {
         // keeps running meanwhile, so a fixed per-PID name would collide with the next save.
         let seq = self.replay_save_seq.fetch_add(1, Ordering::Relaxed);
         let out_path = tmp_dir.join(replay_temp_name(std::process::id(), seq));
-        self.set_status("Saving clip from replay bufferâ€¦");
+        self.set_status("Saving clip from replay buffer…");
         let engine = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("clipvault-replay-save".into())
@@ -717,7 +717,7 @@ impl Engine {
         self.recording_elapsed_ms.store(0, Ordering::Relaxed);
         self.capture_ready.store(false, Ordering::Relaxed);
         self.set_status(format!(
-            "Recording {} Â· up to {}s",
+            "Recording {} · up to {}s",
             target.title, s.max_clip_seconds
         ));
         true
@@ -728,7 +728,7 @@ impl Engine {
             Some(c) => c,
             None => return false,
         };
-        self.set_status("Finishing clipâ€¦");
+        self.set_status("Finishing clip…");
         let tmp = crate::sync::lock(&self.recording_file)
             .take()
             .map(PathBuf::from);
@@ -902,7 +902,7 @@ impl Engine {
                     None => return,
                 };
                 control.request_stop();
-                self.set_status("Finishing clipâ€¦");
+                self.set_status("Finishing clip…");
                 let tmp = crate::sync::lock(&self.recording_file)
                     .take()
                     .map(PathBuf::from);
