@@ -29,7 +29,8 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
-    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC_UNLOCK,
+    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA,
+    MF_TRANSFORM_ASYNC_UNLOCK,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 
@@ -173,6 +174,11 @@ pub fn h264_is_keyframe(data: &[u8]) -> bool {
 }
 
 /// Long-lived H.264 encoder MFT.
+// The encoders are owned by a single replay worker thread; the COM interface is never shared
+// concurrently, so moving the value across threads is sound.
+unsafe impl Send for VideoEncoder {}
+unsafe impl Send for AudioEncoder {}
+
 pub struct VideoEncoder {
     transform: IMFTransform,
     width: u32,
@@ -487,6 +493,23 @@ impl AudioEncoder {
         &self.output_type
     }
 
+    /// AAC AudioSpecificConfig (MF_MT_USER_DATA) needed to remux the encoded audio.
+    pub fn user_data(&self) -> Vec<u8> {
+        unsafe {
+            let Ok(size) = self.output_type.GetBlobSize(&MF_MT_USER_DATA) else {
+                return Vec::new();
+            };
+            if size == 0 {
+                return Vec::new();
+            }
+            let mut buf = vec![0u8; size as usize];
+            match self.output_type.GetBlob(&MF_MT_USER_DATA, &mut buf, None) {
+                Ok(()) => buf,
+                Err(_) => Vec::new(),
+            }
+        }
+    }
+
     fn drain(&mut self) -> Result<Vec<EncodedAudio>> {
         let mut samples = Vec::new();
         loop {
@@ -599,6 +622,60 @@ unsafe fn read_audio_sample(sample: &IMFSample) -> Result<Option<EncodedAudio>> 
         data,
         pts_100ns: pts,
     }))
+}
+
+/// Remux a drained encoded ring into an MP4 without re-encoding. Builds the compressed media
+/// types from the drain (SPS/PPS and AAC config captured by the live encoder) and delegates to
+/// [`mux_encoded_to_mp4`].
+pub fn mux_drain_to_mp4(
+    out_path: &std::path::Path,
+    drain: &crate::replay_encoded::EncodedDrain,
+    bitrate: u32,
+    fps: u32,
+) -> Result<()> {
+    use windows::Win32::Media::MediaFoundation::{
+        IMFMediaType, MFAudioFormat_AAC, MFCreateMediaType, MFMediaType_Audio, MFMediaType_Video,
+        MFVideoFormat_H264, MFVideoInterlace_Progressive, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+        MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
+        MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+        MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
+        MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA,
+    };
+    if drain.sequence_header.is_empty() {
+        return Err(anyhow!("Replay buffer has no H.264 sequence header"));
+    }
+    let fps = fps.max(1);
+    unsafe {
+        let video: IMFMediaType = MFCreateMediaType()?;
+        video.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        video.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+        video.SetUINT32(&MF_MT_AVG_BITRATE, bitrate.max(1))?;
+        video.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        video.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(drain.width, drain.height))?;
+        video.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(fps, 1))?;
+        video.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
+        let _ = video.SetUINT32(&MF_MT_MPEG2_PROFILE, 77);
+        let _ = video.SetUINT32(&MF_MT_MPEG2_LEVEL, 42);
+        video.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &drain.sequence_header)?;
+
+        let audio: Option<IMFMediaType> =
+            if !drain.audio.is_empty() && !drain.audio_user_data.is_empty() {
+                let a: IMFMediaType = MFCreateMediaType()?;
+                a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                a.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+                a.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                a.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::audio::SAMPLE_RATE)?;
+                a.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                a.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+                a.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+                a.SetBlob(&MF_MT_USER_DATA, &drain.audio_user_data)?;
+                Some(a)
+            } else {
+                None
+            };
+        mux_encoded_to_mp4(out_path, drain, &video, audio.as_ref(), fps)?;
+    }
+    Ok(())
 }
 
 /// Remux a drained encoded ring into an MP4 without re-encoding: the MPEG-4 sink accepts the
@@ -844,6 +921,62 @@ mod mux_tests {
         let player = crate::player::ClipPlayer::open(&out).expect("open muxed clip");
         assert!(
             (player.duration - 1.0).abs() < 0.3,
+            "duration {}",
+            player.duration
+        );
+        assert_eq!((player.width, player.height), (w, h));
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod ring_mux_tests {
+    use super::*;
+    use crate::replay_encoded::EncodedReplayBuffer;
+    use crate::replay_memory::ReplayMemory;
+
+    fn solid_bgra(w: u32, h: u32, c: [u8; 3]) -> Vec<u8> {
+        let mut v = vec![0u8; (w * h * 4) as usize];
+        for px in v.as_chunks_mut::<4>().0 {
+            px[0] = c[0];
+            px[1] = c[1];
+            px[2] = c[2];
+            px[3] = 255;
+        }
+        v
+    }
+
+    #[test]
+    fn encoded_ring_drain_remuxes_into_playable_mp4() {
+        let w = 320u32;
+        let h = 240u32;
+        let fps = 30u32;
+        let mut enc = VideoEncoder::new(w, h, fps, 4_000_000, true).expect("h264 encoder");
+        let mut ring =
+            EncodedReplayBuffer::new(10.0, fps, w, h, "H.264", ReplayMemory::new(8 * 1024 * 1024));
+        for i in 0..30 {
+            let f = solid_bgra(w, h, [(i * 8) as u8, 100, 200]);
+            for s in enc.encode(&f, (w * 4) as usize).expect("encode") {
+                ring.push_video(s);
+            }
+        }
+        for s in enc.finish().expect("flush") {
+            ring.push_video(s);
+        }
+        ring.set_codec_config(enc.sequence_header(), &[]);
+        assert!(ring.has_keyframe());
+        let drain = ring.drain();
+        assert!(!drain.video.is_empty());
+        assert_eq!(drain.video[0].pts_100ns, 0);
+
+        let dir = std::env::temp_dir().join(format!("cv-ring-mux-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("ring.mp4");
+        mux_drain_to_mp4(&out, &drain, 4_000_000, fps).expect("mux drain");
+        let player = crate::player::ClipPlayer::open(&out).expect("open remuxed clip");
+        assert!(
+            (player.duration - 1.0).abs() < 0.35,
             "duration {}",
             player.duration
         );
