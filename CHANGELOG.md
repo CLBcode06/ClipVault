@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to ClipVault are documented here.
-## [Unreleased] - Replay memory efficiency
+## [0.1.2] - Replay allocation efficiency
 
 ### Changed
 - Replay-buffer draining transfers ownership of the existing frame/audio `VecDeque` allocations into the save job instead of collecting their contents into new `Vec`s. This avoids retaining old queue backing allocations in the live replay worker while a clip is encoded, and avoids copying queue elements during F8.
@@ -12,10 +12,11 @@ All notable changes to ClipVault are documented here.
 - Replay remains at 15 fps; JPEG encoding quality, captured dimensions, video bitrate, audio sample rate, PCM values, and Media Foundation encoder configuration are unchanged.
 - The 192 MiB compressed-frame budget is unchanged. No shorter replay duration or lower-quality capture settings were introduced.
 
-### Tests
-- Added replay-drain unit tests for queue ownership transfer, retained data, frame/audio pairing, and duration/FPS metadata.
-- Windows CI runs `cargo test --locked` on pushes and pull requests.
-- Tests have been added but have not yet been executed in this editing environment.
+### Benchmarks and tests
+- Added a reproducible release-mode allocation benchmark (`cargo bench --bench replay_memory`) for queue draining and PCM chunk preparation, using the same helpers as production code.
+- Added unit tests for queue ownership transfer, audio sample preservation/zero-padding, frame/audio pairing, and duration/FPS metadata.
+- Windows CI runs `cargo test --locked` and the replay allocation benchmark on pushes and pull requests.
+- The benchmark isolates allocator traffic; it does not claim lower baseline process RAM or RSS.
 
 
 ## [0.1.1] - Capture and storage reliability
