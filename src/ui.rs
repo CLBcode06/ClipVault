@@ -1712,10 +1712,12 @@ fn create_clip(st: &mut AppState) {
     st.refresh();
     st.selected = None;
     if started {
-        st.toast(format!(
+        let message = format!(
             "Saving the previous {}s of gameplay to your library…",
             st.snapshot.settings.max_clip_seconds
-        ));
+        );
+        st.toast(message.clone());
+        notify_capture("ClipVault · saving clip", &message);
         st.invalidate();
     } else {
         st.error(st.snapshot.status.clone());
@@ -2677,6 +2679,15 @@ fn tray_notify(hwnd: HWND, icon: isize, title: &str, body: &str) {
         }
         d.dwInfoFlags = NIIF_INFO;
         let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+    }
+}
+
+/// Show a Windows notification even when the main ClipVault window is minimized to the tray.
+pub(crate) fn notify_capture(title: &str, body: &str) {
+    let hwnd = *TRAY_HWND.lock().unwrap_or_else(|e| e.into_inner());
+    let icon = *TRAY_ICON.lock().unwrap_or_else(|e| e.into_inner());
+    if hwnd != 0 && icon != 0 {
+        tray_notify(HWND(hwnd as *mut _), icon, title, body);
     }
 }
 
