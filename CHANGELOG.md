@@ -2,6 +2,28 @@
 
 All notable changes to ClipVault are documented here.
 
+## [0.3.2] - Audio and playback reliability follow-up
+
+Re-audit of the v0.1.5 audio capture, screen capture and playback correctness work against the
+current encoded-replay codebase.
+
+### Fixed
+- **Audio error-state poisoning** (`src/audio.rs`): capture error/status storage now uses the
+  poison-safe lock helper, so a previously poisoned error mutex cannot hide microphone or system
+  audio failures from status reports and diagnostics.
+- **WASAPI mix-format lifetime** (`src/audio.rs`): the `GetMixFormat` allocation is owned by an
+  RAII wrapper and freed on every error path (unsupported format, client initialization, service
+  lookup or start failure), not only when a capture stream is created successfully.
+- **Silent audio packet-read failures** (`src/audio.rs`): failed `GetBuffer` calls are now logged
+  once per distinct HRESULT in the diagnostic log instead of stopping audio capture silently.
+- **Disk-guard stop-note poisoning** (`src/encoder.rs`): an early disk-space stop reason is
+  stored through the poison-safe lock helper so it cannot be silently lost on a poisoned lock.
+- **Playback error visibility** (`src/player.rs`): video and audio `ReadSample` failures during
+  playback are stored in `ClipPlayer::last_error` and shown in the player UI instead of being
+  dropped silently.
+- **Lock diagnostics** (`src/sync.rs`): removed leftover debug trace output from the poison-safe
+  lock helper; poison reports go to the diagnostic log only.
+
 ## [0.3.1] - Hardware encoder detection and capture stability
 
 Compatible fixes for the encoded H.264/AAC replay buffer introduced in 0.3.0.

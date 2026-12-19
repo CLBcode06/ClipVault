@@ -545,18 +545,15 @@ impl ClipPlayer {
                 let mut flags = 0u32;
                 let mut ts = 0i64;
                 let mut sample: Option<IMFSample> = None;
-                if self
-                    .video
-                    .ReadSample(
-                        VIDEO_STREAM,
-                        0,
-                        None,
-                        Some(&mut flags),
-                        Some(&mut ts),
-                        Some(&mut sample),
-                    )
-                    .is_err()
-                {
+                if let Err(e) = self.video.ReadSample(
+                    VIDEO_STREAM,
+                    0,
+                    None,
+                    Some(&mut flags),
+                    Some(&mut ts),
+                    Some(&mut sample),
+                ) {
+                    self.last_error = Some(format!("Playback read failed: {e}"));
                     break;
                 }
                 if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
@@ -634,18 +631,16 @@ impl ClipPlayer {
         unsafe {
             let mut flags = 0u32;
             let mut sample: Option<IMFSample> = None;
-            if audio
-                .ReadSample(
-                    AUDIO_STREAM,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    None,
-                    Some(&mut sample),
-                )
-                .is_err()
-            {
+            if let Err(e) = audio.ReadSample(
+                AUDIO_STREAM,
+                0,
+                None,
+                Some(&mut flags),
+                None,
+                Some(&mut sample),
+            ) {
                 self.audio_eof = true;
+                self.last_error = Some(format!("Audio decode failed: {e}"));
                 return;
             }
             if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {

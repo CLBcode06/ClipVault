@@ -68,6 +68,7 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--version] [--help
   library folder.
 - A rolling diagnostic log at `<library>\logs\clipvault.log` (about 1 MB, one `.1` backup)
   records capture, encoder, audio and settings errors, capture-mode fallbacks and panics.
+  Playback read/decode failures are shown in the player overlay rather than silently ignored.
 - Interrupted recordings left in `Temp\` after a crash are imported as a "Recovered recording"
   clip when readable (otherwise kept and reported), never silently deleted.
 

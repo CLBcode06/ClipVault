@@ -13,12 +13,10 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            eprintln!("trace: report_poison");
             crate::log::report_poison(
                 mutex as *const Mutex<T> as usize,
                 std::any::type_name::<T>(),
             );
-            eprintln!("trace: after report");
             poisoned.into_inner()
         }
     }

@@ -257,14 +257,31 @@ pub fn classify_packet(get_ok: bool, frames: u32, flags: u32, data_is_null: bool
     PacketAction::Convert(frames)
 }
 
+/// Owns the CoTaskMem buffer returned by `IAudioClient::GetMixFormat` so every error path in
+/// `open_stream` frees it (including unsupported formats and initialization failures).
+struct MixFormatPtr(*mut WAVEFORMATEX);
+
+impl Drop for MixFormatPtr {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CoTaskMemFree(Some(self.0 as *const _));
+            }
+        }
+    }
+}
+
 /// A single WASAPI shared-mode stream with its endpoint mix format.
 struct Stream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
-    format: *mut WAVEFORMATEX,
+    /// Kept alive for the lifetime of the initialized client; freed on drop.
+    _format: MixFormatPtr,
     layout: SampleLayout,
     sample_rate: u32,
     started: bool,
+    /// Last HRESULT logged for a failed `GetBuffer` call, to avoid spamming the log every poll.
+    last_pump_error: Option<i32>,
 }
 
 unsafe impl Send for Stream {}
@@ -274,9 +291,6 @@ impl Drop for Stream {
         unsafe {
             if self.started {
                 let _ = self.client.Stop();
-            }
-            if !self.format.is_null() {
-                CoTaskMemFree(Some(self.format as *const _));
             }
         }
     }
@@ -319,13 +333,14 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
         let client: IAudioClient = device
             .Activate(CLSCTX_ALL, None)
             .context("IAudioClient unavailable")?;
-        let format = client
+        let format_raw = client
             .GetMixFormat()
             .context("Audio mix format unavailable")?;
-        if format.is_null() {
+        if format_raw.is_null() {
             return Err(anyhow!("Audio endpoint returned no format"));
         }
-        let f = &*format;
+        let format = MixFormatPtr(format_raw);
+        let f = &*format.0;
         let channels = (f.nChannels as usize).max(1);
         let sample_rate = f.nSamplesPerSec.max(8_000);
         let block_align = (f.nBlockAlign as usize).max(1);
@@ -337,7 +352,7 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
         // dwChannelMask (4) and SubFormat (16): SubFormat starts at byte offset 24.
         let subformat: Option<[u8; 16]> = if format_tag == 0xFFFE && cb_size >= 22 {
             let mut g = [0u8; 16];
-            std::ptr::copy_nonoverlapping((format as *const u8).add(24), g.as_mut_ptr(), 16);
+            std::ptr::copy_nonoverlapping((format.0 as *const u8).add(24), g.as_mut_ptr(), 16);
             Some(g)
         } else {
             None
@@ -357,7 +372,14 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
         };
         // 200 ms shared buffer; enough cushion for the polling capture loop.
         client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, format, None)
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                flags,
+                2_000_000,
+                0,
+                format.0,
+                None,
+            )
             .context("Audio endpoint initialization failed")?;
         let capture: IAudioCaptureClient = client
             .GetService()
@@ -366,10 +388,11 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
         Ok(Stream {
             client,
             capture,
-            format,
+            _format: format,
             layout,
             sample_rate,
             started: true,
+            last_pump_error: None,
         })
     }
 }
@@ -386,6 +409,18 @@ impl Stream {
                 self.capture
                     .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
             };
+            if let Err(e) = &res {
+                let code = e.code().0;
+                if self.last_pump_error != Some(code) {
+                    self.last_pump_error = Some(code);
+                    crate::log::warn(format!(
+                        "Audio capture GetBuffer failed ({} Hz): {e:?}",
+                        self.sample_rate
+                    ));
+                }
+            } else {
+                self.last_pump_error = None;
+            }
             match classify_packet(res.is_ok(), frames, flags, data.is_null()) {
                 PacketAction::Stop => {
                     // Nothing queued right now: wait a few times for a packet to arrive.
@@ -460,18 +495,9 @@ impl Resampler {
     /// Push endpoint-native stereo frames; canonicalize immediately if the endpoint runs at 48 kHz.
     fn push_stereo(&mut self, frames: &[(f32, f32)], rate: u32, _channels: usize) {
         self.src_rate = rate;
-        if rate == SAMPLE_RATE {
-            for (l, r) in frames {
-                self.src.push_back(*l);
-                self.src.push_back(*r);
-            }
-        } else {
-            for (_, _) in frames { /* source frames are already stereo, so they go to src for phase stepping */
-            }
-            for (l, r) in frames {
-                self.src.push_back(*l);
-                self.src.push_back(*r);
-            }
+        for (l, r) in frames {
+            self.src.push_back(*l);
+            self.src.push_back(*r);
         }
         self.bound();
     }
@@ -598,9 +624,7 @@ impl AudioPipe {
             for e in &errors {
                 crate::log::warn(format!("Audio capture: {e}"));
             }
-            if let Ok(mut slot) = self.error.lock() {
-                *slot = Some(errors.join("; "));
-            }
+            self.store_error(errors.join("; "));
         }
         self.mic.is_some() || self.system.is_some()
     }
@@ -674,8 +698,12 @@ impl AudioPipe {
     pub fn available(&self) -> bool {
         self.mic.is_some() || self.system.is_some()
     }
+    fn store_error(&self, message: String) {
+        // Poison-safe: a poisoned error slot must not silently hide capture failures.
+        *crate::sync::lock_named(&self.error, "audio error state") = Some(message);
+    }
     pub fn error_text(&self) -> Option<String> {
-        self.error.lock().ok().and_then(|x| x.clone())
+        crate::sync::lock_named(&self.error, "audio error state").clone()
     }
 }
 
@@ -844,5 +872,25 @@ mod tests {
         );
         rs.canonicalize();
         assert!(rs.fifo.len() <= (rs.max_src_frames + 8) * CHANNELS);
+    }
+
+    #[test]
+    fn audio_error_state_recovers_from_a_poisoned_lock() {
+        let pipe = AudioPipe::new(false, "", false);
+        let error_lock = &pipe.error;
+        let joined = std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    let _guard = error_lock.lock().unwrap();
+                    panic!("poison the audio error lock on purpose");
+                })
+                .join()
+        });
+        assert!(joined.is_err(), "the error lock should be poisoned");
+        pipe.store_error("Microphone: device unavailable".into());
+        assert_eq!(
+            pipe.error_text().as_deref(),
+            Some("Microphone: device unavailable")
+        );
     }
 }

@@ -417,9 +417,7 @@ where
                 last_disk_check = Instant::now();
                 if let Some(note) = crate::disk::should_stop(crate::disk::free_bytes(out_volume)) {
                     crate::log::error(format!("Recording stopped early: {note}"));
-                    if let Ok(mut g) = stop_note.lock() {
-                        *g = Some(note);
-                    }
+                    *crate::sync::lock_named(stop_note, "recording stop note") = Some(note);
                     break;
                 }
             }
