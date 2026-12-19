@@ -2,6 +2,57 @@
 
 All notable changes to ClipVault are documented here.
 
+## [0.1.4] - Data safety fixes
+
+Branch `fix/data-safety`. No new features or UI changes.
+
+### Fixed
+- **Startup crash on non-ASCII filenames**: `parse_timestamp_ms` sliced the filename at fixed
+  byte offsets and panicked (aborting release builds) on multi-byte names during the startup
+  index rebuild. It now uses char-boundary-safe `get()` and validates separators and ranges.
+- **Index rebuild corrupted library entries**: rebuilt items lost the `Captures/` prefix
+  (`working_dir.join(item.file)` no longer pointed at the file, so delete/cleanup/duration
+  failed), sidecar metadata (favorites, game display name, duration, dimensions) was not
+  matched because it keyed on a legacy id prefix, and `rename_game_dir` never rewrote relative
+  `item.file` paths. Rebuilds now keep the relative path, match sidecar entries by path (legacy
+  id-prefix fallback kept), restore metadata, and `rename_game_dir` rewrites relative paths.
+- **Two F8 saves could collide**: every save used and deleted the same `Temp/replay_<pid>.mp4`.
+  Each save now gets a unique `replay_<pid>_<seq>.mp4`, and a single-save gate rejects a second
+  F8 with a status message while one is running. A rejected F8 no longer drains the live buffer.
+- **Whole-file reads for MP4 metadata**: `media_duration` read the file twice (JSON attempt +
+  byte scan) and `probe_mp4_size` read it whole for `tkhd`. Both now share a box walker that
+  reads top-level headers, skips `mdat` by seeking and loads only `moov`; supports 64-bit box
+  sizes and `mvhd`/`tkhd` v0 and v1 (v1 `tkhd` width/height offsets were off by 4 bytes). The
+  JSON shortcut is removed. `find_item` reloads `library.json` on a miss instead of rebuilding
+  the whole index from disk.
+- **Atomic writes and corrupt settings**: `atomic_write` now writes a temp file and relies on
+  Rust's replacing `fs::rename` (no window where the file is missing). A corrupt
+  `settings.json` or `games.json` is preserved as `<name>.corrupt`, the defaults are restored
+  and the startup status tells the user instead of silently resetting.
+- **Replay A/V desync (issue #6)**: frames that failed to decode or were smaller than the
+  encoder surface were skipped and audio was selected by written-frame count. Each frame slot
+  now keeps its original timestamp, a bad slot repeats the previous good frame, and audio
+  chunk `i` is always paired with slot `i`.
+- **Hard replay memory budget (issue #2)**: `ReplayMemory::charge` was unconditional. It is
+  replaced by `try_reserve` (atomic CAS that only succeeds when `accounted + bytes <= budget`);
+  `ReplayBuffer::push` evicts the oldest frame+audio pairs until a new pair fits and drops the
+  new pair if it cannot. The account can no longer exceed the 96 MiB budget, including while
+  an F8 save job holds drained data. The budget covers replay payload only (frames + audio PCM),
+  not temporary encode buffers, capture frames or the encoder.
+
+### Documentation
+- Corrected the replay memory claims (issues #26, #17): the 96 MiB limit is a replay payload
+  budget, not a process RAM cap; only the `pcm_f32` scratch buffer is reused (the i16 chunk is
+  moved into the buffer); capture output buffers are still per-frame; F8 save time is
+  encoder-bound and can take tens of seconds; the stale 192 MiB line was removed.
+
+### Tests
+- Added unit tests for timestamp parsing, index rebuild/favorites/game name/delete, game-dir
+  rename, MP4 metadata (v0/v1, truncation, large `mdat`, JSON rejection), `find_item` reload,
+  atomic write, JSON read states, corrupt settings copy/warning, F8 save gate and temp names,
+  replay encode with corrupt/small frames, and hard budget reservation (limits, concurrency,
+  over-budget pushes, oversized frame).
+
 ## [0.1.3] - Comprehensive memory optimisation
 
 Branch `perf/comprehensive-memory-optimisation`. See `docs/memory-optimisation.md` (Phase 0
