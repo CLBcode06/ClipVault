@@ -74,6 +74,8 @@ impl ReplayMemory {
     pub fn accounted(&self) -> usize { self.accounted.load(Ordering::Relaxed) }
     pub fn peak(&self) -> usize { self.peak.load(Ordering::Relaxed) }
     pub fn evicted(&self) -> usize { self.evicted.load(Ordering::Relaxed) }
+    // Used by unit tests only.
+    #[cfg(test)]
     pub fn over_budget(&self) -> bool { self.accounted() > self.budget() }
 
     /// Try to reserve `bytes` from the shared budget atomically. Returns true and adds the
@@ -116,12 +118,15 @@ impl ReplayMemory {
     }
 
     pub fn note_evicted(&self, bytes: usize) { self.evicted.fetch_add(bytes, Ordering::Relaxed); }
-    pub fn reset_peak(&self) { self.peak.store(self.accounted(), Ordering::Relaxed); }
 }
 
+// This file is also included by benches/replay_memory.rs (which builds with cfg(test) but
+// never runs these tests), so the imports below are not always "used" in that build.
 #[cfg(test)]
+#[allow(unused_imports)]
 mod tests {
-    use super::*;
+    use super::{audio_bytes, frame_bytes, reuse_audio_chunk, take_replay_queues, ReplayMemory};
+    use std::collections::VecDeque;
 
     #[test]
     fn queue_transfer_moves_capacity_and_values() {

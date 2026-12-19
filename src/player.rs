@@ -157,7 +157,6 @@ pub struct ClipPlayer {
     pcm_pos: usize,
     audio_thread: Option<AudioThread>,
     audio_eof: bool,
-    path: String,
     diag: String,
     /// Real display size from the container (crop target for NV12's padded height).
     display_size: (u32, u32),
@@ -241,7 +240,6 @@ impl ClipPlayer {
             video, audio, audio_rate, audio_channels, duration, current_time: 0.0, width: 0, height: 0,
             playing: false, ended: false, frame: None, muted: false, has_audio, audio_error, last_error: None,
             clock_started: None, clock_offset: 0.0, pcm: Vec::new(), pcm_pos: 0, audio_thread: None, audio_eof: false,
-            path: path.to_string_lossy().to_string(),
             diag: format!("video_rgb32_err={:?} display={}x{}", video_mt_err, display_size.0, display_size.1),
             display_size,
         };
@@ -251,9 +249,6 @@ impl ClipPlayer {
         }
         Ok(player)
     }
-
-    pub fn path(&self) -> &str { &self.path }
-    pub fn audio_rate(&self) -> u32 { self.audio_rate }
 
     /// Decode enough video samples to reach `target` seconds (or one frame if `force`).
     fn decode_until(&mut self, target: f64, force: bool) -> Result<()> {

@@ -321,59 +321,7 @@ where
     if std::fs::metadata(out_path).map(|m| m.len() > 32).unwrap_or(false) { Ok(()) } else { Err(anyhow!("Encoder produced no output")) }
 }
 
-/// Encode pre-captured frames (rolling replay buffer) with their paired audio chunks to MP4.
-/// All frames share the first frame's dimensions; frames are written at a fixed fps so the clip
-/// duration equals frames / fps and audio stays aligned.
-pub fn encode_frames_to_mp4(
-    out_path: &Path,
-    frames: &[Frame],
-    audio_chunks: &[Vec<f32>],
-    fps: u32,
-    bitrate_bps: u32,
-    prefer_h264: bool,
-) -> Result<()> {
-    init_media()?;
-    if frames.is_empty() { return Err(anyhow!("Replay buffer has no frames")); }
-    if let Some(parent) = out_path.parent() { std::fs::create_dir_all(parent)?; }
-    let first = &frames[0];
-    let (width, height) = enc_size(first.width, first.height, 0, 0);
-    let fps = fps.max(1);
-    let chunk_frames = (crate::audio::SAMPLE_RATE / fps).max(1) as usize;
-    let has_audio = !audio_chunks.is_empty();
-    unsafe {
-        let mut attrs: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attrs, 3)?;
-        let attrs = attrs.ok_or_else(|| anyhow!("Media attributes unavailable"))?;
-        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-        let _ = attrs.SetGUID(&MFTranscodeContainerType_MPEG4, &MFTranscodeContainerType_MPEG4);
-        let wide: Vec<u16> = out_path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
-        let writer: IMFSinkWriter = MFCreateSinkWriterFromURL(windows::core::PCWSTR(wide.as_ptr()), None, &attrs)
-            .context("MFCreateSinkWriterFromURL")?;
-        let (stream, _is_h264) = configure_output(&writer, width, height, fps, bitrate_bps, prefer_h264)?;
-        let audio_stream = if has_audio { configure_audio(&writer)? } else { None };
-        writer.BeginWriting()?;
-        let frame_dur = 10_000_000i64 / fps as i64;
-        let mut written_frames: i64 = 0;
-        for frame in frames.iter() {
-            // Frames of a different size (e.g. the target window was resized) cannot share one
-            // encoder stream; skip them and keep the timeline at the proper fps.
-            if frame.width < width || frame.height < height { continue; }
-            let ts = written_frames * frame_dur;
-            write_nv12_sample(&writer, stream, width, height, &frame.bgra, frame.stride, ts, frame_dur)?;
-            written_frames += 1;
-        }
-        if let Some(astream) = audio_stream {
-            let audio_dur = 10_000_000i64 * chunk_frames as i64 / crate::audio::SAMPLE_RATE as i64;
-            // Write audio for the timeline of the written video frames (not beyond the clip end).
-            for (i, chunk) in audio_chunks.iter().take(written_frames.max(0) as usize).enumerate() {
-                let pcm: Vec<f32> = if chunk.len() >= chunk_frames * 2 { chunk.clone() } else { let mut v = chunk.clone(); v.resize(chunk_frames * 2, 0.0); v };
-                write_audio_sample(&writer, astream, &pcm, i as i64 * audio_dur, audio_dur)?;
-            }
-        }
-        if let Err(e) = writer.Finalize() { return Err(e.into()); }
-    }
-    if std::fs::metadata(out_path).map(|m| m.len() > 32).unwrap_or(false) { Ok(()) } else { Err(anyhow!("Encoder produced no output")) }
-}
+
 
 /// Encode replay-buffer frames that were stored JPEG-compressed (plus i16 stereo PCM audio
 /// chunks) into an MP4. Frames are decoded back to BGRA one at a time so only a single

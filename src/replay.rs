@@ -35,7 +35,10 @@ pub struct ReplayDrain {
     pub audio: VecDeque<Vec<i16>>,
     pub seconds: f64,
     pub fps: u32,
+    // Read by unit tests only (drain diagnostics).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub bytes: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub audio_bytes: usize,
     memory: Option<Arc<ReplayMemory>>,
     charged: usize,
@@ -43,6 +46,7 @@ pub struct ReplayDrain {
 
 impl ReplayDrain {
     /// Total bytes (frames + audio) held by this drain, still charged to the shared budget.
+    #[cfg(test)]
     pub fn accounted_bytes(&self) -> usize { self.frames.iter().map(|f| frame_bytes(&f.jpeg)).sum::<usize>() + self.audio.iter().map(|c| audio_bytes(c)).sum::<usize>() }
 }
 
@@ -78,6 +82,8 @@ pub struct ReplayBuffer {
 }
 
 impl ReplayBuffer {
+    // Used by unit tests (and other test modules) only.
+    #[cfg(test)]
     pub fn new(seconds: f64, fps: u32, width: u32, height: u32) -> Self {
         Self::with_memory(seconds, fps, width, height, ReplayMemory::new(DEFAULT_MEMORY_BUDGET_BYTES))
     }
@@ -100,11 +106,7 @@ impl ReplayBuffer {
         }
     }
 
-    /// Give this buffer its own budget (kept for compatibility with existing callers/tests).
-    pub fn with_budget(self, bytes: usize) -> Self {
-        Self::with_memory(self.max_seconds, self.fps, self.width, self.height, ReplayMemory::new(bytes))
-    }
-
+    #[cfg(test)]
     pub fn memory(&self) -> &Arc<ReplayMemory> { &self.memory }
 
     fn capacity(&self) -> usize { ((self.max_seconds * self.fps as f64).ceil() as usize).max(2) }
@@ -172,14 +174,13 @@ impl ReplayBuffer {
 
     pub fn current_seconds(&self) -> f64 { self.frames.len() as f64 / self.fps as f64 }
     pub fn frame_count(&self) -> usize { self.frames.len() }
-    pub fn seconds_capacity(&self) -> f64 { self.max_seconds }
     pub fn fps(&self) -> u32 { self.fps }
     /// Bytes held by this buffer (frames + audio).
     pub fn buffered_bytes(&self) -> usize { self.buffered_bytes }
+    #[cfg(test)]
     pub fn frame_bytes(&self) -> usize { self.frame_bytes }
+    #[cfg(test)]
     pub fn audio_bytes(&self) -> usize { self.audio_bytes }
-    /// Bytes across the live buffer and any in-flight save jobs.
-    pub fn shared_accounted_bytes(&self) -> usize { self.memory.accounted() }
 
     /// Drain the whole buffer for encoding. The audio chunks and frames are paired 1:1.
     /// The drained bytes remain charged to the shared budget until the returned `ReplayDrain`

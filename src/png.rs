@@ -25,147 +25,7 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
-pub fn encode_png_from_bgra(width: u32, height: u32, bgra: &[u8], stride: usize, out_path: &Path) -> Result<()> {
-    if width == 0 || height == 0 || stride < width as usize * 4 || bgra.len() < stride * height as usize {
-        return Err(anyhow!("Invalid frame dimensions for PNG"));
-    }
-    let mut out = Vec::with_capacity((width as usize * height as usize * 3 / 2).max(1024));
-    out.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-    chunk(&mut out, b"IHDR", &ihdr);
-
-    // Store pixel data in zlib's deflate "stored" blocks: fast, lossless, no dependencies.
-    // Splitting by scanline groups keeps memory bounded for 4K frames.
-    let rows_per_block = 16usize;
-    let raw_len = (width as usize * 3 + 1) * height as usize;
-    let mut z = Vec::with_capacity(raw_len + 16);
-    z.extend_from_slice(&[0x78, 0x01]);
-    let mut adler_a: u32 = 1;
-    let mut adler_b: u32 = 0;
-    let mut update_adler = |bytes: &[u8]| {
-        for &b in bytes {
-            adler_a = (adler_a + b as u32) % 65521;
-            adler_b = (adler_b + adler_a) % 65521;
-        }
-    };
-    let mut row = 0usize;
-    while row < height as usize {
-        let rows = (height as usize - row).min(rows_per_block);
-        let block_len = rows * (width as usize * 3 + 1);
-        let final_block = row + rows >= height as usize;
-        z.push(if final_block { 1 } else { 0 });
-        z.extend_from_slice(&(block_len as u16).to_le_bytes());
-        z.extend_from_slice(&(!(block_len as u16)).to_le_bytes());
-        let block_start = z.len();
-        for r in 0..rows {
-            z.push(0); // filter: None
-            let off = (row + r) * stride;
-            for x in 0..width as usize {
-                let px = off + x * 4;
-                z.push(bgra[px + 2]);
-                z.push(bgra[px + 1]);
-                z.push(bgra[px]);
-            }
-        }
-        update_adler(&z[block_start..]);
-        row += rows;
-    }
-    let adler = (adler_b << 16) | adler_a;
-    z.extend_from_slice(&adler.to_be_bytes());
-    // Stored deflate blocks are capped at 65535 bytes; compress split above uses up to
-    // (width*3+1)*16 bytes, so split oversized blocks into 4K-friendly sub-blocks.
-    if width as usize * 3 + 1 > 4094 {
-        // Fall back to a streaming writer that guarantees legal stored blocks.
-        return encode_png_streaming(width, height, bgra, stride, out_path);
-    }
-    chunk(&mut out, b"IDAT", &z);
-    chunk(&mut out, b"IEND", &[]);
-    let file = File::create(out_path)?;
-    let mut w = BufWriter::new(file);
-    w.write_all(&out)?;
-    w.flush()?;
-    Ok(())
-}
-
-fn write_stored_block<W: Write>(w: &mut W, data: &[u8], final_block: bool, a: &mut u32, b: &mut u32) -> std::io::Result<()> {
-    for &byte in data {
-        *a = (*a + byte as u32) % 65521;
-        *b = (*b + *a) % 65521;
-    }
-    let len = data.len() as u16;
-    let header = [if final_block { 1 } else { 0 }];
-    w.write_all(&header)?;
-    w.write_all(&len.to_le_bytes())?;
-    w.write_all(&(!len).to_le_bytes())?;
-    w.write_all(data)?;
-    Ok(())
-}
-
-fn encode_png_streaming(width: u32, height: u32, bgra: &[u8], stride: usize, out_path: &Path) -> Result<()> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-    chunk(&mut out, b"IHDR", &ihdr);
-
-    let row_bytes = width as usize * 3 + 1;
-    let mut z = Vec::with_capacity(row_bytes * height as usize + 16);
-    z.extend_from_slice(&[0x78, 0x01]);
-    let mut a = 1u32;
-    let mut b = 0u32;
-    let mut pending: Vec<u8> = Vec::with_capacity(65535);
-    let mut line: Vec<u8> = vec![0u8; row_bytes];
-    for y in 0..height as usize {
-        line[0] = 0;
-        let off = y * stride;
-        for x in 0..width as usize {
-            let px = off + x * 4;
-            let dst = 1 + x * 3;
-            line[dst] = bgra[px + 2];
-            line[dst + 1] = bgra[px + 1];
-            line[dst + 2] = bgra[px];
-        }
-        let mut start = 0usize;
-        while start < line.len() {
-            let room = 65535 - pending.len();
-            let take = room.min(line.len() - start);
-            pending.extend_from_slice(&line[start..start + take]);
-            start += take;
-            if pending.len() == 65535 {
-                write_stored_block(&mut z, &pending, false, &mut a, &mut b)?;
-                pending.clear();
-            }
-        }
-    }
-    if pending.is_empty() {
-        // Empty image is impossible, but make sure a final block always exists.
-        write_stored_block(&mut z, &[], true, &mut a, &mut b)?;
-    } else {
-        write_stored_block(&mut z, &pending, true, &mut a, &mut b)?;
-    }
-    let adler = (b << 16) | a;
-    z.extend_from_slice(&adler.to_be_bytes());
-    chunk(&mut out, b"IDAT", &z);
-    chunk(&mut out, b"IEND", &[]);
-    let file = File::create(out_path)?;
-    let mut w = BufWriter::new(file);
-    w.write_all(&out)?;
-    w.flush()?;
-    Ok(())
-}
-
-pub fn bgra_to_rgba_in_place(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
-        px.swap(0, 2);
-        px[3] = 255;
-    }
-}
-
+/// Write an opaque RGB8 PNG from a top-down BGRA frame (alpha is ignored; every pixel is opaque).
 pub fn encode_png_from_bgra_opaque(width: u32, height: u32, bgra: &[u8], stride: usize, out_path: &Path) -> Result<()> {
     if width == 0 || height == 0 || stride < width as usize * 4 || bgra.len() < stride * height as usize {
         return Err(anyhow!("Invalid frame dimensions for PNG"));
@@ -243,18 +103,6 @@ pub fn encode_png_from_bgra_opaque(width: u32, height: u32, bgra: &[u8], stride:
     Ok(())
 }
 
-pub fn encode_placeholder(width: u32, height: u32, out_path: &Path) -> Result<()> {
-    let n = width.max(1) as usize * height.max(1) as usize * 4;
-    let mut px = vec![0u8; n];
-    for i in 0..width.max(1) as usize * height.max(1) as usize {
-        px[i * 4] = 30;
-        px[i * 4 + 1] = 20;
-        px[i * 4 + 2] = 12;
-        px[i * 4 + 3] = 255;
-    }
-    encode_png_from_bgra_opaque(width, height, &px, width.max(1) as usize * 4, out_path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +110,69 @@ mod tests {
     fn crc_known_value() {
         assert_eq!(crc32(b"123456789"), 0xcbf43926);
     }
+
+    /// Minimal PNG reader used only by the tests: validates chunk CRCs, inflates the IDAT
+    /// zlib stream and reverses the PNG row filters, returning RGB8 pixels.
+    fn decode_png_rgb8(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let mut pos = 8usize;
+        let mut width = 0u32;
+        let mut height = 0u32;
+        let mut idat = Vec::new();
+        let mut saw_iend = false;
+        while pos < bytes.len() {
+            let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+            let kind = &bytes[pos + 4..pos + 8];
+            let data = &bytes[pos + 8..pos + 8 + len];
+            let crc = u32::from_be_bytes([
+                bytes[pos + 8 + len], bytes[pos + 9 + len], bytes[pos + 10 + len], bytes[pos + 11 + len],
+            ]);
+            let mut check = Vec::with_capacity(4 + len);
+            check.extend_from_slice(kind);
+            check.extend_from_slice(data);
+            assert_eq!(crc32(&check), crc, "chunk CRC mismatch for {:?}", kind);
+            match kind {
+                b"IHDR" => {
+                    width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+                    height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+                    assert_eq!(&data[8..13], &[8, 2, 0, 0, 0], "expected RGB8, no interlace");
+                }
+                b"IDAT" => idat.extend_from_slice(data),
+                b"IEND" => { saw_iend = true; break; }
+                _ => {}
+            }
+            pos += 12 + len;
+        }
+        assert!(saw_iend, "missing IEND");
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat).expect("IDAT zlib stream must inflate");
+        let row_len = width as usize * 3;
+        assert_eq!(raw.len(), (row_len + 1) * height as usize);
+        let mut out = vec![0u8; row_len * height as usize];
+        for y in 0..height as usize {
+            let filter = raw[y * (row_len + 1)];
+            let src = &raw[y * (row_len + 1) + 1..y * (row_len + 1) + 1 + row_len];
+            for i in 0..row_len {
+                let a = if i >= 3 { out[y * row_len + i - 3] as i16 } else { 0 };
+                let b = if y > 0 { out[(y - 1) * row_len + i] as i16 } else { 0 };
+                let c = if i >= 3 && y > 0 { out[(y - 1) * row_len + i - 3] as i16 } else { 0 };
+                let pred: u8 = match filter {
+                    0 => 0,
+                    1 => a as u8,
+                    2 => b as u8,
+                    3 => ((a + b) / 2) as u8,
+                    4 => {
+                        let p = a + b - c;
+                        let pa = (p - a).abs(); let pb = (p - b).abs(); let pc = (p - c).abs();
+                        (if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }) as u8
+                    }
+                    other => panic!("unexpected PNG filter {other}"),
+                };
+                out[y * row_len + i] = src[i].wrapping_add(pred);
+            }
+        }
+        (width, height, out)
+    }
+
     #[test]
     fn png_signature_and_chunks() {
         let dir = std::env::temp_dir().join("clipvault-png-test");
@@ -274,5 +185,48 @@ mod tests {
         assert_eq!(&bytes[12..16], b"IHDR");
         assert_eq!(u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]), 2);
         assert!(bytes.windows(4).any(|w| w == b"IDAT"));
+    }
+
+    #[test]
+    fn png_output_is_a_valid_decodable_image() {
+        // 5x3 image with a gradient and distinct pixels, padded stride (extra bytes per row).
+        let (w, h, stride) = (5u32, 3u32, 5usize * 4 + 8);
+        let mut bgra = vec![0u8; stride * h as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let p = y * stride + x * 4;
+                bgra[p] = (x * 17) as u8;               // B
+                bgra[p + 1] = (y * 40 + 3) as u8;       // G
+                bgra[p + 2] = (200 - x * 30 + y) as u8; // R
+                bgra[p + 3] = (x as u8).wrapping_mul(9).wrapping_add(y as u8); // alpha must be ignored
+            }
+        }
+        let dir = std::env::temp_dir().join("clipvault-png-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("valid.png");
+        encode_png_from_bgra_opaque(w, h, &bgra, stride, &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let (dw, dh, rgb) = decode_png_rgb8(&bytes);
+        assert_eq!((dw, dh), (5, 3));
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let p = y * stride + x * 4;
+                let q = (y * w as usize + x) * 3;
+                assert_eq!(rgb[q], bgra[p + 2], "R at {x},{y}");
+                assert_eq!(rgb[q + 1], bgra[p + 1], "G at {x},{y}");
+                assert_eq!(rgb[q + 2], bgra[p], "B at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn png_rejects_invalid_dimensions() {
+        let dir = std::env::temp_dir().join("clipvault-png-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("bad.png");
+        assert!(encode_png_from_bgra_opaque(0, 4, &[], 0, &path).is_err());
+        assert!(encode_png_from_bgra_opaque(4, 0, &[0u8; 16], 16, &path).is_err());
+        assert!(encode_png_from_bgra_opaque(4, 4, &[0u8; 16], 16, &path).is_err());
+        assert!(encode_png_from_bgra_opaque(4, 4, &[0u8; 64], 8, &path).is_err());
     }
 }

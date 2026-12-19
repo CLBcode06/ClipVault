@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -170,35 +169,6 @@ pub struct Snapshot {
     pub started_at: i64,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
-pub struct ActionRequest {
-    pub action: String,
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub query: Option<String>,
-    #[serde(default)]
-    pub favorite: Option<bool>,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub value: Option<String>,
-    #[serde(default)]
-    pub settings: Option<Settings>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct ApiResponse {
-    pub ok: bool,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<Snapshot>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub new_id: Option<String>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct RootConfig {
     pub root: String,
@@ -211,8 +181,6 @@ pub struct HotkeyState {
     pub screenshot: bool,
     pub show: bool,
 }
-
-pub type GameRules = BTreeMap<String, GameRule>;
 
 pub fn root_config_path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
