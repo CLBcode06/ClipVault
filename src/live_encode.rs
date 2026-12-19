@@ -233,9 +233,7 @@ pub fn h264_is_keyframe(data: &[u8]) -> bool {
 
 /// Convert elapsed capture-clock microseconds into Media Foundation's 100-nanosecond units.
 pub fn elapsed_us_to_100ns(elapsed_us: u64) -> i64 {
-    elapsed_us
-        .saturating_mul(10)
-        .min(i64::MAX as u64) as i64
+    elapsed_us.saturating_mul(10).min(i64::MAX as u64) as i64
 }
 
 /// Long-lived H.264 encoder MFT.
