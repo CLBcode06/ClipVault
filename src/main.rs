@@ -2,6 +2,7 @@
 
 mod audio;
 mod capture;
+mod capture_mode;
 mod catalog;
 mod disk;
 mod encoder;
@@ -186,7 +187,11 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     let mut settings = engine.active_settings();
     settings.max_clip_seconds = 2;
     settings.bitrate_mbps = 4;
-    settings.fps = 30;
+    settings.record_fps = "30".into();
+    settings.replay_fps = "15".into();
+    settings.record_resolution = "native".into();
+    settings.replay_resolution = "native".into();
+    settings.resolution_scaling = "native".into();
     engine.save_settings(settings)?;
     engine.start_or_stop_recording(None);
     let start = std::time::Instant::now();
@@ -264,7 +269,8 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     {
         let mut settings = engine.active_settings();
         settings.max_clip_seconds = 5;
-        settings.fps = 30;
+        settings.record_fps = "30".into();
+        settings.replay_fps = "15".into();
         settings.bitrate_mbps = 4;
         settings.microphone = false;
         settings.system_audio = true;

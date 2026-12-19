@@ -2,6 +2,41 @@
 
 All notable changes to ClipVault are documented here.
 
+## [0.2.0] - Independent capture settings
+
+Branch `feat/independent-capture-settings`. F8 (replay clip) and F9 (live recording) can now be
+configured separately.
+
+### Added
+- **Per-mode capture settings**: `record_fps`, `replay_fps`, `record_resolution`,
+  `replay_resolution`, `resolution_scaling` and `bitrate_mode` in `settings.json`, with
+  `schema_version` 2. Existing files (no version) are migrated: the old shared `fps` becomes the
+  recording rate, the replay keeps its historical 15 fps, resolutions stay native and the old
+  `bitrate_mbps` is treated as a custom bitrate.
+- **Frame-rate model** (`src/capture_mode.rs`): 24/30/60/120/144 presets, a custom value from
+  1 to 512 (validated and clamped), or Unlimited. Unlimited captures as fast as the pipeline
+  allows and writes genuine variable-frame-rate MP4 (per-frame timestamps and durations).
+- **Resolution presets** 720p/1080p/1440p/4K preserving the source aspect ratio, with
+  letterboxing/pillarboxing, plus a **Keep native size** default and a **Fit** option. Scaling
+  only happens when Fit and a preset are both chosen; native keeps the capture untouched.
+- **Recommended bitrate** derived from resolution, frame rate and the quality preset, with a
+  **Custom** option: values outside half..double the recommendation show an amber warning in
+  Settings and are still accepted.
+- Replay window warning in Settings when the 96 MiB payload budget cannot hold the configured
+  clip length at the chosen F8 frame rate and resolution.
+- Tests for FPS parsing/boundaries, preset round-trips, recommendation scaling, aspect-ratio
+  fitting, frame-output selection, settings migration and defaults, variable-timestamp replay
+  timing and the settings round-trip.
+
+### Changed
+- The replay buffer window is now `clip length x F8 fps` frames (previously 15 fps), so the
+  chosen clip length is honoured regardless of quality; the shared 96 MiB budget remains a hard
+  cap and evicts oldest pairs only when it would be exceeded.
+- The Settings Capture card is laid out per mode (F8 and F9 rows) instead of one shared FPS row;
+  the hero chips show the recording mode's frame rate and the effective bitrate.
+- Saved clips and recordings use each mode's own bitrate, resolution and frame rate; the
+  replay save path uses the F8 settings and the encoder uses the F8 frame rate for pacing.
+
 ## [0.1.6] - Quality, CI and documentation
 
 Branch `chore/quality-ci-docs`. Cleanup only: no behaviour changes, no settings changes.

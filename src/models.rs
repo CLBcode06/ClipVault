@@ -4,9 +4,34 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Settings schema version. 1 (implicit) is the v0.1.x single-fps format; 2 adds the
+    /// independent F8/F9 frame rate and resolution settings, the bitrate mode and the scaling
+    /// choice. A file without the key deserializes as 0 (legacy) and is migrated by
+    /// `sanitized()`; files written by v0.2.0+ always contain `"schema_version": 2`.
+    #[serde(default)]
+    pub schema_version: u32,
     pub storage_limit_gb: u64,
     pub max_clip_seconds: u32,
+    /// Legacy single frame rate (v0.1.x). Kept so an old settings.json migrates: it becomes
+    /// the F9 live-recording frame rate when `record_fps` is absent. New files mirror the F9
+    /// value here for older viewers.
     pub fps: u32,
+    /// F9 live-recording frame rate: "24"/"30"/"60"/"120"/"144", "custom:<1-512>" or "unlimited".
+    /// Empty means "use `fps`" (migrated v0.1.x file).
+    pub record_fps: String,
+    /// F8 replay-clip frame rate, same format as `record_fps`.
+    pub replay_fps: String,
+    /// F9 live-recording output resolution: "native" (default), "720p", "1080p", "1440p", "4K".
+    pub record_resolution: String,
+    /// F8 replay-clip output resolution, same format as `record_resolution`.
+    pub replay_resolution: String,
+    /// "native" (default): a resolution preset never changes the captured size - the native
+    /// size is kept. "fit": scale the frame into the chosen resolution with black bars,
+    /// preserving the aspect ratio.
+    pub resolution_scaling: String,
+    /// "recommended" (default) or "custom" (use `bitrate_mbps` for both modes).
+    pub bitrate_mode: String,
+    /// User bitrate in Mbps when `bitrate_mode` is "custom".
     pub bitrate_mbps: u32,
     pub quality: String,
     pub encoder: String,
@@ -28,9 +53,16 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            schema_version: 2,
             storage_limit_gb: 40,
             max_clip_seconds: 30,
             fps: 60,
+            record_fps: String::new(),
+            replay_fps: String::new(),
+            record_resolution: "native".into(),
+            replay_resolution: "native".into(),
+            resolution_scaling: "native".into(),
+            bitrate_mode: "recommended".into(),
             bitrate_mbps: 12,
             quality: "High".into(),
             encoder: "Auto".into(),
@@ -55,11 +87,52 @@ impl Settings {
     pub fn sanitized(mut self) -> Self {
         self.storage_limit_gb = self.storage_limit_gb.clamp(1, 2048);
         self.max_clip_seconds = self.max_clip_seconds.clamp(5, 300);
-        self.fps = match self.fps {
-            30 | 60 | 120 => self.fps,
-            _ => 60,
-        };
-        self.bitrate_mbps = self.bitrate_mbps.clamp(2, 100);
+        self.bitrate_mbps = self.bitrate_mbps.clamp(2, 200);
+        // --- schema v2: independent F8/F9 frame rate + resolution, bitrate mode, scaling ---
+        // Migration from a v0.1.x file (no schema_version key => 0): F9 keeps the old `fps`
+        // value, F8 keeps the legacy 15 fps replay rate, both at native resolution, and the
+        // old single `bitrate_mbps` stays in effect (bitrate_mode = custom) so upgrading does
+        // not change the bitrate the user already had. New installs default to "recommended".
+        let legacy = self.schema_version < 2;
+        if legacy {
+            self.bitrate_mode = "custom".into();
+        }
+        if self.record_fps.trim().is_empty() {
+            self.record_fps = match self.fps {
+                30 | 60 | 120 => self.fps.to_string(),
+                _ => "60".into(),
+            };
+        } else {
+            let parsed = crate::capture_mode::parse_fps(&self.record_fps, 60);
+            self.record_fps = crate::capture_mode::fps_to_string(parsed);
+        }
+        if self.replay_fps.trim().is_empty() {
+            self.replay_fps = crate::capture_mode::LEGACY_REPLAY_FPS.to_string();
+        } else {
+            let parsed = crate::capture_mode::parse_fps(
+                &self.replay_fps,
+                crate::capture_mode::LEGACY_REPLAY_FPS,
+            );
+            self.replay_fps = crate::capture_mode::fps_to_string(parsed);
+        }
+        // Legacy mirror of the F9 frame rate for older viewers of settings.json. Unlimited has no
+        // fixed rate; keep the mirror at a sane value.
+        self.fps = crate::capture_mode::parse_fps(&self.record_fps, 60)
+            .nominal()
+            .unwrap_or(60);
+        self.record_resolution = crate::capture_mode::resolution_to_string(
+            crate::capture_mode::parse_resolution(&self.record_resolution),
+        );
+        self.replay_resolution = crate::capture_mode::resolution_to_string(
+            crate::capture_mode::parse_resolution(&self.replay_resolution),
+        );
+        self.resolution_scaling = crate::capture_mode::parse_scaling(&self.resolution_scaling)
+            .key()
+            .into();
+        self.bitrate_mode = crate::capture_mode::parse_bitrate_mode(&self.bitrate_mode)
+            .key()
+            .into();
+        self.schema_version = 2;
         if !matches!(self.quality.as_str(), "Low" | "Medium" | "High" | "Ultra") {
             self.quality = "High".into();
         }
@@ -93,17 +166,93 @@ impl Settings {
         self
     }
 
-    /// Encoder bitrate in bits per second, scaled by the chosen quality preset. Lower quality
-    /// presets spend fewer bits and produce correspondingly smaller clips.
-    pub fn effective_bitrate_bps(&self) -> u32 {
-        let factor = match self.quality.as_str() {
+    /// Quality-preset factor applied to a bitrate: Low 0.5x, Medium 0.75x, High 1x, Ultra 1.5x.
+    pub fn quality_factor(&self) -> f64 {
+        match self.quality.as_str() {
             "Low" => 0.5,
             "Medium" => 0.75,
             "Ultra" => 1.5,
             _ => 1.0,
+        }
+    }
+
+    /// Encoder bitrate in bits per second for one mode. With `bitrate_mode == "recommended"`
+    /// the recommended bitrate for the mode's resolution and frame rate (× quality factor) is
+    /// used; with `"custom"` the user's own `bitrate_mbps` (× quality factor).
+    pub fn mode_bitrate_bps(&self, mode: &crate::capture_mode::ModeConfig) -> u32 {
+        let base_mbps = match mode.bitrate_mode {
+            crate::capture_mode::BitrateMode::Recommended => {
+                crate::capture_mode::recommended_bitrate_mbps(mode.resolution, mode.fps)
+            }
+            crate::capture_mode::BitrateMode::Custom => mode.custom_bitrate_mbps.max(1),
         };
-        let base = self.bitrate_mbps.max(1) as f64 * 1_000_000.0;
-        (base * factor).clamp(2_000_000.0, 150_000_000.0) as u32
+        let bps = base_mbps as f64 * 1_000_000.0 * self.quality_factor();
+        (bps.clamp(2_000_000.0, 150_000_000.0)) as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture_mode::ResolutionPreset;
+
+    #[test]
+    fn mode_bitrate_uses_recommended_or_custom_times_quality() {
+        let mut s = Settings::default();
+        // Default: Recommended, High quality. F9 default native 60 fps -> 12 Mbps.
+        let m = s.record_mode();
+        assert_eq!(
+            m.bitrate_mode,
+            crate::capture_mode::BitrateMode::Recommended
+        );
+        assert_eq!(s.mode_bitrate_bps(&m), 12_000_000);
+        s.quality = "Ultra".into();
+        assert_eq!(s.mode_bitrate_bps(&m), 18_000_000);
+        s.quality = "Low".into();
+        assert_eq!(s.mode_bitrate_bps(&m), 6_000_000);
+        s.quality = "High".into();
+        // Custom: the user's bitrate applies to both modes regardless of resolution/fps.
+        s.bitrate_mode = "custom".into();
+        s.bitrate_mbps = 7;
+        s.replay_resolution = "4K".into();
+        s.resolution_scaling = "fit".into();
+        s.replay_fps = "144".into();
+        let r = s.replay_mode();
+        assert_eq!(
+            r.resolution,
+            crate::capture_mode::Resolution::Preset(ResolutionPreset::K4)
+        );
+        assert_eq!(s.mode_bitrate_bps(&r), 7_000_000);
+        // Recommended at 4K 144 fps is far higher than at native 60 fps.
+        s.bitrate_mode = "recommended".into();
+        let r = s.replay_mode();
+        assert!(s.mode_bitrate_bps(&r) > s.mode_bitrate_bps(&m));
+        // The user's own bitrate is clamped to 2..200 Mbps by sanitized().
+        s.bitrate_mode = "custom".into();
+        s.bitrate_mbps = 1000;
+        assert_eq!(s.sanitized().bitrate_mbps, 200);
+    }
+
+    #[test]
+    fn default_settings_keep_previous_recording_defaults() {
+        // Regression: a fresh install records F9 at the old defaults (native size, 60 fps,
+        // High quality -> 12 Mbps recommended, which equals the old 12 Mbps base bitrate).
+        let s = Settings::default().sanitized();
+        let m = s.record_mode();
+        assert_eq!(m.fps, crate::capture_mode::FpsSetting::Fixed(60));
+        assert_eq!(m.resolution, crate::capture_mode::Resolution::Native);
+        assert_eq!(m.scaling, crate::capture_mode::Scaling::Native);
+        assert_eq!(
+            m.bitrate_mode,
+            crate::capture_mode::BitrateMode::Recommended
+        );
+        assert_eq!(s.mode_bitrate_bps(&m), 12_000_000);
+        assert_eq!(s.encoder, "Auto");
+        assert_eq!(s.fps, 60);
+        // F8 keeps the legacy 15 fps replay rate at native resolution.
+        let r = s.replay_mode();
+        assert_eq!(r.fps, crate::capture_mode::FpsSetting::Fixed(15));
+        assert_eq!(r.resolution, crate::capture_mode::Resolution::Native);
     }
 }
 

@@ -44,6 +44,28 @@ pub struct Frame {
     pub stride: usize,
 }
 
+/// Optional output scaling applied right after a frame is mapped to the CPU: the frame is
+/// resized into the chosen output size (`render_frame`, aspect-preserving letterbox or a native
+/// copy when the output is the native size) before anything else sees it. `None` keeps the
+/// capture untouched (default: native size).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameOutput {
+    pub width: u32,
+    pub height: u32,
+    pub mode: crate::capture_mode::ModeConfig,
+}
+
+impl FrameOutput {
+    pub fn apply(&self, frame: Frame) -> Frame {
+        if matches!(self.mode.scaling, crate::capture_mode::Scaling::Native)
+            && self.mode.resolution == crate::capture_mode::Resolution::Native
+        {
+            return frame;
+        }
+        crate::capture_mode::render_frame(&frame, &self.mode, self.width, self.height)
+    }
+}
+
 pub struct GraphicsDevice {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
@@ -248,6 +270,8 @@ pub struct WgcCapture {
     pool_size: (u32, u32),
     pub width: u32,
     pub height: u32,
+    /// Optional output size/scaling applied to every grabbed frame.
+    pub output: Option<FrameOutput>,
 }
 
 impl WgcCapture {
@@ -286,8 +310,14 @@ impl WgcCapture {
                 pool_size: (w, h),
                 width: w,
                 height: h,
+                output: None,
             })
         }
+    }
+
+    /// Choose an output size/scaling; `None` keeps the native captured size.
+    pub fn set_output(&mut self, output: Option<FrameOutput>) {
+        self.output = output;
     }
 
     /// Recreate the frame pool for a new window content size. Without this the pool keeps its
@@ -354,7 +384,10 @@ impl WgcCapture {
             // the new content size instead of the old pool size. Errors here are reported and the
             // old pool keeps working until the next grab.
             self.resize_pool(w, h)?;
-            Ok(frame_out)
+            Ok(match self.output {
+                Some(out) => out.apply(frame_out),
+                None => frame_out,
+            })
         }
     }
 
@@ -810,6 +843,8 @@ pub struct ReplayCapture {
     /// Origin of the monitor duplicated by `dup` (for cropping full-desktop frames).
     dup_origin: (i32, i32),
     use_gdi: bool,
+    /// Optional output size/scaling applied to every grabbed frame.
+    output: Option<FrameOutput>,
 }
 
 impl ReplayCapture {
@@ -840,6 +875,7 @@ impl ReplayCapture {
             dup,
             dup_origin,
             use_gdi: false,
+            output: None,
         }
     }
     pub fn start(&mut self) -> Result<()> {
@@ -849,7 +885,21 @@ impl ReplayCapture {
         self.use_gdi = true;
         Ok(())
     }
+    /// Choose an output size/scaling; `None` keeps the native captured size.
+    pub fn set_output(&mut self, output: Option<FrameOutput>) {
+        self.output = output;
+        if let Some(w) = self.wgc.as_mut() {
+            w.set_output(output);
+        }
+    }
+    fn scaled(&self, frame: Frame) -> Frame {
+        match self.output {
+            Some(out) => out.apply(frame),
+            None => frame,
+        }
+    }
     pub fn grab(&mut self) -> Result<Frame> {
+        // WGC applies the output scaling itself (set_output was forwarded above).
         if let Some(c) = self.wgc.as_mut() {
             if let Ok(f) = c.grab() {
                 return Ok(f);
@@ -865,10 +915,11 @@ impl ReplayCapture {
                 self.h,
             );
             if let Ok(frame) = d.grab_cropped(Some(crop)) {
-                return Ok(frame);
+                return Ok(self.scaled(frame));
             }
         }
-        gdi_capture(self.w as i32, self.h as i32, self.rect.left, self.rect.top)
+        let frame = gdi_capture(self.w as i32, self.h as i32, self.rect.left, self.rect.top)?;
+        Ok(self.scaled(frame))
     }
 }
 
@@ -928,8 +979,12 @@ pub struct RecorderConfig {
     pub rect: RECT,
     pub out_path: std::path::PathBuf,
     pub duration: f64,
-    pub fps: u32,
+    /// Frame rate setting. `Unlimited` captures back to back and lets the encoder time
+    /// frames from the capture clock (no fixed pacing).
+    pub fps: crate::capture_mode::FpsSetting,
     pub bitrate_bps: u32,
+    /// Output size/scaling applied to every captured frame (None: native, no scaling).
+    pub output: Option<FrameOutput>,
     pub gpu: String,
     pub cursor: bool,
     pub prefer_wgc: bool,
@@ -959,12 +1014,17 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
     let mut last_error: Option<String> = None;
     let w = (cfg.rect.right - cfg.rect.left).max(2);
     let h = (cfg.rect.bottom - cfg.rect.top).max(2);
+    let fps_label = match cfg.fps {
+        crate::capture_mode::FpsSetting::Fixed(n) => format!("{n} fps"),
+        crate::capture_mode::FpsSetting::Unlimited => "Unlimited fps".to_string(),
+    };
     if cfg.prefer_wgc && cfg.hwnd != 0 {
         match WgcCapture::new(cfg.hwnd, w as u32, h as u32, &cfg.gpu, cfg.cursor) {
             Ok(mut cap) => {
+                cap.set_output(cfg.output);
                 crate::log::info(format!(
-                    "Recording started with Windows Graphics Capture ({}x{}, {} fps, {} bps)",
-                    w, h, cfg.fps, cfg.bitrate_bps
+                    "Recording started with Windows Graphics Capture ({}x{}, {}, {} bps)",
+                    w, h, fps_label, cfg.bitrate_bps
                 ));
                 match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || {
                     cap.grab()
@@ -1000,8 +1060,13 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
                 w.max(2) as u32,
                 h.max(2) as u32,
             );
+            let output = cfg.output;
             match run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || {
-                dup.grab_cropped(Some(crop))
+                let frame = dup.grab_cropped(Some(crop))?;
+                Ok(match output {
+                    Some(out) => out.apply(frame),
+                    None => frame,
+                })
             }) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
@@ -1025,9 +1090,15 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
         ));
     }
     crate::log::warn("Recording started with the GDI fallback capture");
+    let output = cfg.output;
     let gdi_result = run_encoder(&cfg, stop.clone(), w, h, cfg.prefer_h264, &mut || {
-        gdi_capture(w, h, cfg.rect.left, cfg.rect.top)
+        let frame = gdi_capture(w, h, cfg.rect.left, cfg.rect.top)?;
+        Ok(match output {
+            Some(out) => out.apply(frame),
+            None => frame,
+        })
     });
+
     match gdi_result {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -1052,7 +1123,7 @@ where
     crate::encoder::record_to_mp4(
         &cfg.out_path,
         cfg.duration,
-        cfg.fps.max(1),
+        cfg.fps,
         cfg.bitrate_bps.max(1_000_000),
         prefer_h264,
         stop,

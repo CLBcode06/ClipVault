@@ -14,8 +14,12 @@ Open **Settings** in the dashboard sidebar. Changes apply when you press **Save 
 | Setting | Default | Description |
 | --- | --- | --- |
 | Clip length | 30 s (5–300) | Length of the replay buffer (previous N seconds saved on F8) and maximum length of a live F9 recording. |
-| FPS | 60 (30/60/120) | Target frame rate for live recording. The replay buffer uses 15 fps. |
-| Bitrate | 12 Mbps (2–100) | Base encoder bitrate. |
+| Replay frame rate (F8) | 15 fps | Frame rate of the rolling replay buffer: 24/30/60/120/144, a custom 1–512 value, or Unlimited. |
+| Recording frame rate (F9) | 60 fps | Frame rate for live recording: same presets, custom range and Unlimited. |
+| Replay resolution (F8) | Native | 720p/1080p/1440p/4K (aspect ratio preserved) or Native. |
+| Recording resolution (F9) | Native | Same presets, applied to live recordings. |
+| Resolution scaling | Keep native size | **Keep native size** never scales. **Fit** scales to the chosen preset's box, letterboxing/pillarboxing to preserve the source aspect ratio. A preset without Fit is ignored. |
+| Bitrate | Recommended | **Recommended** is derived from resolution, frame rate and quality. **Custom** lets you type a value (2–200 Mbps); an amber warning appears when it is far outside the recommended range. |
 | Quality | High (Low/Medium/High/Ultra) | Scales the encoder bitrate: Low 0.5×, Medium 0.75×, High 1×, Ultra 1.5×. |
 | Encoder | Auto (Auto/H.264/H.265) | Preferred video codec. H.264 is tried first when Auto; falls back to the other codec if unavailable. |
 | GPU | Auto | Preferred DXGI adapter for capture. |

@@ -12,7 +12,7 @@ Measured on the release build (Windows 11 x64, 1920×1072 capture target, replay
 
 ## Why the numbers look like this
 
-- **Replay buffer memory**: buffered frames are JPEG-encoded (WIC) on capture at 15 fps and
+- **Replay buffer memory**: buffered frames are JPEG-encoded (WIC) on capture at the configured replay frame rate (15 fps by default) and
   decoded one frame at a time while encoding a clip. Audio is kept as 16-bit PCM. A hard
   **96 MiB payload budget** (shared by the live buffer and F8 save jobs, counting both frames
   and audio, enforced by atomic reservation) evicts the oldest frame+audio pairs if clip

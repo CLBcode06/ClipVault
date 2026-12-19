@@ -102,6 +102,8 @@ const ACCENT_LIGHT: u32 = 0xffc066;
 const ACCENT_DARK: u32 = 0x8a5015;
 const GREEN: u32 = 0x53d28a;
 const RED: u32 = 0xed6070;
+/// Yellowish amber used for "this custom value may not do what you expect" warnings.
+const AMBER: u32 = 0xffb74d;
 const PURPLE: u32 = 0xa08cff;
 const TEAL: u32 = 0x3ec8b7;
 
@@ -151,10 +153,19 @@ enum Action {
     PickRoot,
     ResetGames,
     SetEncoder(String),
-    SetFps(u32),
+    /// Frame rate for F8 (false) or F9 (true) from the preset / unlimited chips.
+    SetModeFps(bool, crate::capture_mode::FpsSetting),
+    /// Resolution for F8 (false) or F9 (true): "native", "720p", "1080p", "1440p", "4K".
+    SetModeResolution(bool, crate::capture_mode::Resolution),
+    /// Scaling choice for resolution presets: "native" (keep native size) or "fit".
+    SetScaling(crate::capture_mode::Scaling),
+    /// Bitrate choice: "recommended" or "custom".
+    SetBitrateMode(crate::capture_mode::BitrateMode),
     SetQuality(String),
     SetToggle(u8, bool),
     EditField(FieldKey),
+    /// Commit the text field being edited (same as pressing Enter).
+    CommitField,
     OpenPreview(String),
     ClosePreview,
     OpenGpuMenu(RECT),
@@ -174,6 +185,8 @@ enum FieldKey {
     Limit,
     MaxSeconds,
     Bitrate,
+    CustomFpsRecord,
+    CustomFpsReplay,
     ClipKey,
     RecordKey,
     ShotKey,
@@ -727,6 +740,14 @@ impl AppState {
             (FieldKey::Limit, s.storage_limit_gb.to_string()),
             (FieldKey::MaxSeconds, s.max_clip_seconds.to_string()),
             (FieldKey::Bitrate, s.bitrate_mbps.to_string()),
+            (
+                FieldKey::CustomFpsRecord,
+                custom_fps_text(s.record_mode().fps),
+            ),
+            (
+                FieldKey::CustomFpsReplay,
+                custom_fps_text(s.replay_mode().fps),
+            ),
             (FieldKey::ClipKey, s.shortcut_clip.clone()),
             (FieldKey::RecordKey, s.shortcut_record.clone()),
             (FieldKey::ShotKey, s.shortcut_screenshot.clone()),
@@ -759,6 +780,8 @@ impl AppState {
         self.fields.remove(&FieldKey::Limit);
         self.fields.remove(&FieldKey::MaxSeconds);
         self.fields.remove(&FieldKey::Bitrate);
+        self.fields.remove(&FieldKey::CustomFpsRecord);
+        self.fields.remove(&FieldKey::CustomFpsReplay);
         self.fields.remove(&FieldKey::ClipKey);
         self.fields.remove(&FieldKey::RecordKey);
         self.fields.remove(&FieldKey::ShotKey);
@@ -1335,6 +1358,18 @@ mod tests {
     }
 }
 
+/// Text shown in the custom-FPS box: the number for a non-preset fixed rate, empty otherwise.
+fn custom_fps_text(fps: crate::capture_mode::FpsSetting) -> String {
+    match fps {
+        crate::capture_mode::FpsSetting::Fixed(n)
+            if !crate::capture_mode::FPS_PRESETS.contains(&n) =>
+        {
+            n.to_string()
+        }
+        _ => String::new(),
+    }
+}
+
 fn commit_field(st: &mut AppState, keep_focus: bool) {
     let Some(key) = st.editing_key else { return };
     let text = st
@@ -1373,7 +1408,7 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
         }
         FieldKey::Bitrate => {
             let old = st.draft().bitrate_mbps;
-            let v = text.parse::<u32>().ok().map(|x| x.clamp(2, 100));
+            let v = text.parse::<u32>().ok().map(|x| x.clamp(2, 200));
             if let Some(v) = v {
                 st.draft_mut().bitrate_mbps = v;
                 if v != old {
@@ -1383,6 +1418,39 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
             let shown = st.draft().bitrate_mbps.to_string();
             if let Some(f) = st.fields.get_mut(&key) {
                 f.buffer = shown;
+            }
+        }
+        FieldKey::CustomFpsRecord | FieldKey::CustomFpsReplay => {
+            let record = key == FieldKey::CustomFpsRecord;
+            let old = if record {
+                st.draft().record_mode().fps
+            } else {
+                st.draft().replay_mode().fps
+            };
+            match crate::capture_mode::validate_custom_fps(&text) {
+                Ok(n) => {
+                    let fps = crate::capture_mode::FpsSetting::Fixed(n);
+                    if fps != old {
+                        let s = crate::capture_mode::fps_to_string(fps);
+                        let d = st.draft_mut();
+                        if record {
+                            d.record_fps = s;
+                            d.fps = n;
+                        } else {
+                            d.replay_fps = s;
+                        }
+                        st.settings_dirty = true;
+                    }
+                    if let Some(f) = st.fields.get_mut(&key) {
+                        f.buffer = n.to_string();
+                    }
+                }
+                Err(msg) => {
+                    st.error(msg);
+                    if let Some(f) = st.fields.get_mut(&key) {
+                        f.buffer = custom_fps_text(old);
+                    }
+                }
             }
         }
         FieldKey::ClipKey | FieldKey::RecordKey | FieldKey::ShotKey | FieldKey::ShowKey => {
@@ -1445,11 +1513,18 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
         FieldKey::Search => {}
     }
     if keep_focus && !matches!(key, FieldKey::LibraryRoot) {
-        if key == FieldKey::Limit || key == FieldKey::MaxSeconds || key == FieldKey::Bitrate {
+        if key == FieldKey::Limit
+            || key == FieldKey::MaxSeconds
+            || key == FieldKey::Bitrate
+            || key == FieldKey::CustomFpsRecord
+            || key == FieldKey::CustomFpsReplay
+        {
             let shown = match key {
                 FieldKey::Limit => st.draft().storage_limit_gb.to_string(),
                 FieldKey::MaxSeconds => st.draft().max_clip_seconds.to_string(),
-                _ => st.draft().bitrate_mbps.to_string(),
+                FieldKey::Bitrate => st.draft().bitrate_mbps.to_string(),
+                FieldKey::CustomFpsRecord => custom_fps_text(st.draft().record_mode().fps),
+                _ => custom_fps_text(st.draft().replay_mode().fps),
             };
             if let Some(f) = st.fields.get_mut(&key) {
                 f.buffer = shown;
@@ -1473,6 +1548,8 @@ fn discard_edit(st: &mut AppState) {
         FieldKey::Limit => s.storage_limit_gb.to_string(),
         FieldKey::MaxSeconds => s.max_clip_seconds.to_string(),
         FieldKey::Bitrate => s.bitrate_mbps.to_string(),
+        FieldKey::CustomFpsRecord => custom_fps_text(s.record_mode().fps),
+        FieldKey::CustomFpsReplay => custom_fps_text(s.replay_mode().fps),
         FieldKey::ClipKey => s.shortcut_clip,
         FieldKey::RecordKey => s.shortcut_record,
         FieldKey::ShotKey => s.shortcut_screenshot,
@@ -1831,9 +1908,82 @@ fn run_action(st: &mut AppState, action: Action) {
                 st.settings_dirty = true;
             }
         }
-        Action::SetFps(v) => {
-            if st.draft().fps != v {
-                st.draft_mut().fps = v;
+        Action::SetModeFps(record, fps) => {
+            let d = st.draft();
+            let cur = if record {
+                d.record_mode().fps
+            } else {
+                d.replay_mode().fps
+            };
+            if cur != fps {
+                let s = crate::capture_mode::fps_to_string(fps);
+                let d = st.draft_mut();
+                if record {
+                    d.record_fps = s.clone();
+                    if let Some(n) = fps.nominal() {
+                        d.fps = n;
+                    }
+                } else {
+                    d.replay_fps = s;
+                }
+                st.settings_dirty = true;
+            }
+            // Refresh the custom-FPS text box for this mode.
+            let key = if record {
+                FieldKey::CustomFpsRecord
+            } else {
+                FieldKey::CustomFpsReplay
+            };
+            let shown = match fps {
+                crate::capture_mode::FpsSetting::Fixed(n)
+                    if !crate::capture_mode::FPS_PRESETS.contains(&n) =>
+                {
+                    n.to_string()
+                }
+                _ => String::new(),
+            };
+            if let Some(f) = st.fields.get_mut(&key) {
+                f.buffer = shown;
+            }
+        }
+        Action::SetModeResolution(record, res) => {
+            let d = st.draft();
+            let cur = if record {
+                d.record_mode().resolution
+            } else {
+                d.replay_mode().resolution
+            };
+            if cur != res {
+                let s = crate::capture_mode::resolution_to_string(res);
+                let d = st.draft_mut();
+                if record {
+                    d.record_resolution = s;
+                } else {
+                    d.replay_resolution = s;
+                }
+                st.settings_dirty = true;
+            }
+        }
+        Action::SetScaling(scaling) => {
+            let d = st.draft();
+            if d.resolution_scaling != scaling.key() {
+                st.draft_mut().resolution_scaling = scaling.key().into();
+                st.settings_dirty = true;
+            }
+        }
+        Action::SetBitrateMode(mode) => {
+            let d = st.draft();
+            if d.bitrate_mode != mode.key() {
+                let prev = d.bitrate_mode.clone();
+                let d = st.draft_mut();
+                d.bitrate_mode = mode.key().into();
+                // Switching to custom starts from the recommended value so the field is sensible.
+                if prev != "custom" && mode == crate::capture_mode::BitrateMode::Custom {
+                    d.bitrate_mbps = crate::capture_mode::recommended_bitrate_mbps(
+                        d.replay_mode().resolution,
+                        d.replay_mode().fps,
+                    );
+                }
                 st.settings_dirty = true;
             }
         }
@@ -1923,6 +2073,10 @@ fn run_action(st: &mut AppState, action: Action) {
             if let Some(f) = st.fields.get_mut(&key) {
                 st.original_edit = f.buffer.clone();
             }
+        }
+        Action::CommitField => {
+            commit_field(st, false);
+            st.invalidate();
         }
         Action::OpenGpuMenu(anchor) => {
             gpu_menu(st, anchor);
@@ -2780,6 +2934,8 @@ unsafe extern "system" fn wnd_proc(
                             FieldKey::Limit
                                 | FieldKey::MaxSeconds
                                 | FieldKey::Bitrate
+                                | FieldKey::CustomFpsRecord
+                                | FieldKey::CustomFpsReplay
                                 | FieldKey::LibraryRoot
                         )
                     )
@@ -4051,10 +4207,7 @@ fn draw_home(
         ),
         (
             "Take screenshot",
-            format!(
-                "PNG ? {:.0} Mbps encoder ready",
-                st.snapshot.settings.bitrate_mbps
-            ),
+            "Lossless PNG · instant capture".to_string(),
             "?",
             TEAL,
             Action::Screenshot,
@@ -4368,9 +4521,13 @@ fn draw_hero(
 
     let chip_y = y + h - d.sc(62);
     let mut cx = tx;
+    let rec_mode = st.snapshot.settings.record_mode();
     let chips = [
-        format!("{} fps", st.snapshot.settings.fps),
-        format!("{} Mbps", st.snapshot.settings.bitrate_mbps),
+        crate::capture_mode::fps_label(rec_mode.fps),
+        format!(
+            "{} Mbps",
+            st.snapshot.settings.mode_bitrate_bps(&rec_mode) / 1_000_000
+        ),
         st.snapshot.settings.quality.clone(),
         st.snapshot.settings.encoder.clone(),
     ];
@@ -5164,7 +5321,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
     let control_w = cw - label_w;
 
     // --- Capture ---
-    let sec1_h = d.sc(486);
+    let sec1_h = d.sc(capture_section_height(&draft, &st.snapshot));
     if y + sec1_h > body_top && y < body_top + body_h {
         d.card(x, y, w, sec1_h, PANEL, BORDER, 13);
         let mut sy = y + d.sc(16);
@@ -5219,7 +5376,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             MUTED,
         );
         sy += d.sc(52);
-        // Frame rate
+        // Frame rate (per mode)
         d.text(
             "Frame rate",
             cx,
@@ -5230,25 +5387,94 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             TEXT,
         );
         d.text(
-            "Higher is smoother but uses more CPU",
+            "F8 clips and F9 recordings each have their own rate and size",
             cx,
             sy + d.sc(19),
             label_w,
-            d.sc(18),
+            d.sc(36),
             &d.fonts.tiny,
             MUTED,
         );
+        sy += d.sc(50);
+        let rec = draft.record_mode();
+        let rep = draft.replay_mode();
+        sy = fps_mode_row(st, d, cx, sy, label_w, control_x, control_w, false, rep.fps);
+        sy = fps_mode_row(st, d, cx, sy, label_w, control_x, control_w, true, rec.fps);
+        sy += d.sc(10);
+        // Resolution (per mode)
+        d.text(
+            "Resolution",
+            cx,
+            sy,
+            label_w,
+            d.sc(20),
+            &d.fonts.body_bold,
+            TEXT,
+        );
+        d.text(
+            "Native keeps what the game or window renders",
+            cx,
+            sy + d.sc(19),
+            label_w,
+            d.sc(36),
+            &d.fonts.tiny,
+            MUTED,
+        );
+        sy += d.sc(50);
+        sy = res_mode_row(st, d, cx, sy, label_w, control_x, false, rep.resolution);
+        sy = res_mode_row(st, d, cx, sy, label_w, control_x, true, rec.resolution);
+        let scaling = crate::capture_mode::parse_scaling(&draft.resolution_scaling);
+        d.text(
+            "When a preset is chosen",
+            cx,
+            sy,
+            label_w,
+            d.sc(20),
+            &d.fonts.body_bold,
+            TEXT,
+        );
+        d.text(
+            "Keep native size ignores the preset and captures at native size; Fit scales and letterboxes (no stretch, no crop)",
+            cx,
+            sy + d.sc(19),
+            label_w,
+            d.sc(36),
+            &d.fonts.tiny,
+            MUTED,
+        );
+        let keep = scaling == crate::capture_mode::Scaling::Native;
         chips(
             st,
             d,
             control_x,
             sy - d.sc(2),
-            &["30", "60", "120"],
-            &[draft.fps == 30, draft.fps == 60, draft.fps == 120],
-            |i| Action::SetFps([30, 60, 120][i]),
+            &["Keep native size", "Fit with letterbox"],
+            &[keep, !keep],
+            |i| {
+                Action::SetScaling(if i == 0 {
+                    crate::capture_mode::Scaling::Native
+                } else {
+                    crate::capture_mode::Scaling::Fit
+                })
+            },
             |_| false,
         );
-        sy += d.sc(52);
+        // Explain what the current choice does when the source is smaller than the preset.
+        let note = if keep {
+            "Keep native size (default): the capture is not scaled; a preset only applies when Fit is selected."
+        } else {
+            "Fit: scales the captured frame into the chosen resolution, preserving aspect ratio with black bars; a smaller source is scaled up."
+        };
+        d.text(
+            note,
+            control_x,
+            sy + d.sc(30),
+            control_w - d.sc(12),
+            d.sc(18),
+            &d.fonts.tiny,
+            MUTED_2,
+        );
+        sy += d.sc(62);
         // Bitrate
         d.text(
             "Bitrate",
@@ -5260,33 +5486,150 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             TEXT,
         );
         d.text(
-            "Video quality budget for Media Foundation",
+            "Recommended follows resolution and FPS; custom lets you choose",
             cx,
             sy + d.sc(19),
             label_w,
-            d.sc(18),
+            d.sc(36),
             &d.fonts.tiny,
             MUTED,
         );
-        field_box(
+        let bitrate_custom = crate::capture_mode::parse_bitrate_mode(&draft.bitrate_mode)
+            == crate::capture_mode::BitrateMode::Custom;
+        let rec_bitrate = crate::capture_mode::recommended_bitrate_mbps(rec.resolution, rec.fps);
+        let rep_bitrate = crate::capture_mode::recommended_bitrate_mbps(rep.resolution, rep.fps);
+        chips(
             st,
             d,
-            FieldKey::Bitrate,
             control_x,
-            sy - d.sc(4),
-            d.sc(76),
-            true,
+            sy - d.sc(2),
+            &["Recommended", "Custom"],
+            &[!bitrate_custom, bitrate_custom],
+            |i| {
+                Action::SetBitrateMode(if i == 0 {
+                    crate::capture_mode::BitrateMode::Recommended
+                } else {
+                    crate::capture_mode::BitrateMode::Custom
+                })
+            },
+            |_| false,
         );
-        d.text(
-            "Mbps",
-            control_x + d.sc(86),
-            sy - d.sc(4),
-            d.sc(80),
-            d.sc(36),
-            &d.fonts.small,
-            MUTED,
-        );
-        sy += d.sc(52);
+        let rec_label = crate::capture_mode::fps_label(rec.fps);
+        let rep_label = crate::capture_mode::fps_label(rep.fps);
+        let rec_res = crate::capture_mode::resolution_label(rec.resolution);
+        let rep_res = crate::capture_mode::resolution_label(rep.resolution);
+        if !bitrate_custom {
+            d.text(
+                &format!("Recommended: F9 {rec_bitrate} Mbps ({rec_res}, {rec_label}) · F8 {rep_bitrate} Mbps ({rep_res}, {rep_label})"),
+                control_x + d.sc(230),
+                sy - d.sc(2),
+                (control_w - d.sc(240)).max(120),
+                d.sc(32),
+                &d.fonts.tiny,
+                ACCENT_LIGHT,
+            );
+            sy += d.sc(52);
+        } else {
+            field_box(
+                st,
+                d,
+                FieldKey::Bitrate,
+                control_x,
+                sy - d.sc(4),
+                d.sc(76),
+                true,
+            );
+            d.text(
+                "Mbps",
+                control_x + d.sc(86),
+                sy - d.sc(4),
+                d.sc(60),
+                d.sc(36),
+                &d.fonts.small,
+                MUTED,
+            );
+            d.text(
+                &format!("Recommended: F9 {rec_bitrate} Mbps · F8 {rep_bitrate} Mbps"),
+                control_x + d.sc(150),
+                sy - d.sc(4),
+                (control_w - d.sc(160)).max(120),
+                d.sc(36),
+                &d.fonts.tiny,
+                MUTED,
+            );
+            sy += d.sc(46);
+            // Amber warnings for custom values far from the recommendation.
+            let mut warned = false;
+            for wmsg in crate::capture_mode::custom_bitrate_warnings(
+                rec.resolution,
+                rec.fps,
+                draft.bitrate_mbps,
+            ) {
+                d.text(
+                    &format!("F9 recording: {wmsg}"),
+                    control_x,
+                    sy,
+                    control_w - d.sc(12),
+                    d.sc(18),
+                    &d.fonts.tiny,
+                    AMBER,
+                );
+                sy += d.sc(18);
+                warned = true;
+            }
+            for wmsg in crate::capture_mode::custom_bitrate_warnings(
+                rep.resolution,
+                rep.fps,
+                draft.bitrate_mbps,
+            ) {
+                d.text(
+                    &format!("F8 clips: {wmsg}"),
+                    control_x,
+                    sy,
+                    control_w - d.sc(12),
+                    d.sc(18),
+                    &d.fonts.tiny,
+                    AMBER,
+                );
+                sy += d.sc(18);
+                warned = true;
+            }
+            if !warned {
+                d.text(
+                    "Within the recommended range (half to double) - no warnings.",
+                    control_x,
+                    sy,
+                    control_w - d.sc(12),
+                    d.sc(18),
+                    &d.fonts.tiny,
+                    MUTED_2,
+                );
+                sy += d.sc(18);
+            }
+            sy += d.sc(8);
+        }
+        // Replay-window warning: amber when the 96 MiB payload budget holds less than the clip
+        // length at the chosen F8 frame rate and effective resolution.
+        let target = &st.snapshot.target;
+        let src = (target.width.max(2) as u32, target.height.max(2) as u32);
+        let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
+        if let Some(wmsg) = crate::capture_mode::replay_budget_warning(
+            draft.max_clip_seconds as f64,
+            &rep,
+            src,
+            st.engine.replay_memory.budget(),
+        ) {
+            d.text(
+                &wmsg,
+                control_x,
+                sy,
+                control_w - d.sc(12),
+                d.sc(36),
+                &d.fonts.tiny,
+                AMBER,
+            );
+            sy += d.sc(38);
+        }
         // Encoder
         d.text(
             "Encoder",
@@ -5831,6 +6174,252 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
 
 fn draw_scrollbar_at(st: &mut AppState, d: &Draw, x: i32, top: i32, height: i32) {
     draw_scrollbar(st, d, x, top, height);
+}
+
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
+fn fps_mode_row(
+    st: &mut AppState,
+    d: &Draw,
+    cx: i32,
+    sy: i32,
+    label_w: i32,
+    control_x: i32,
+    control_w: i32,
+    record: bool,
+    fps: crate::capture_mode::FpsSetting,
+) -> i32 {
+    use crate::capture_mode::{FpsSetting, FPS_PRESETS};
+    let title = if record {
+        "F9 recording FPS"
+    } else {
+        "F8 clip FPS"
+    };
+    let sub = if record {
+        "Live recording (F9). Independent of F8 clips."
+    } else {
+        "Replay buffer saved by F8. Independent of F9 recordings."
+    };
+    d.text(title, cx, sy, label_w, d.sc(20), &d.fonts.body_bold, TEXT);
+    d.text(
+        sub,
+        cx,
+        sy + d.sc(19),
+        label_w,
+        d.sc(30),
+        &d.fonts.tiny,
+        MUTED,
+    );
+    let presets: Vec<u32> = if record {
+        FPS_PRESETS.to_vec()
+    } else {
+        let mut v = vec![crate::capture_mode::LEGACY_REPLAY_FPS];
+        v.extend_from_slice(&FPS_PRESETS);
+        v
+    };
+    let labels: Vec<String> = presets
+        .iter()
+        .map(|n| {
+            if *n == crate::capture_mode::LEGACY_REPLAY_FPS && !record {
+                "15".to_string()
+            } else {
+                n.to_string()
+            }
+        })
+        .collect();
+    let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+    let active: Vec<bool> = presets
+        .iter()
+        .map(|n| fps == FpsSetting::Fixed(*n))
+        .collect();
+    chips(
+        st,
+        d,
+        control_x,
+        sy - d.sc(2),
+        &label_refs,
+        &active,
+        |i| Action::SetModeFps(record, FpsSetting::Fixed(presets[i])),
+        |_| false,
+    );
+    let row2 = sy + d.sc(36);
+    let key = if record {
+        FieldKey::CustomFpsRecord
+    } else {
+        FieldKey::CustomFpsReplay
+    };
+    d.text(
+        "Custom (1-512)",
+        control_x,
+        row2,
+        d.sc(104),
+        d.sc(32),
+        &d.fonts.tiny,
+        MUTED,
+    );
+    field_box(
+        st,
+        d,
+        key,
+        control_x + d.sc(104),
+        row2 - d.sc(2),
+        d.sc(76),
+        true,
+    );
+    button(
+        st,
+        d,
+        control_x + d.sc(186),
+        row2 - d.sc(2),
+        d.sc(56),
+        d.sc(36),
+        "Use",
+        Action::CommitField,
+        BtnStyle::Ghost,
+        true,
+    );
+    let unlimited = fps == FpsSetting::Unlimited;
+    chips(
+        st,
+        d,
+        control_x + d.sc(250),
+        row2 - d.sc(2),
+        &["Unlimited"],
+        &[unlimited],
+        |_| Action::SetModeFps(record, FpsSetting::Unlimited),
+        |_| false,
+    );
+    let note = if unlimited {
+        "Unlimited: captures as fast as the capture system and encoder allow (no cap). Frames are timestamped from the capture clock with variable durations; the MP4 duration still equals wall time and audio stays in sync."
+    } else if let FpsSetting::Fixed(n) = fps {
+        if FPS_PRESETS.contains(&n) || (n == 15 && !record) {
+            "Higher is smoother but uses more CPU and disk."
+        } else {
+            "Custom fixed rate (1 to 512). Values outside that range are rejected."
+        }
+    } else {
+        "Higher is smoother but uses more CPU and disk."
+    };
+    d.text(
+        note,
+        control_x,
+        row2 + d.sc(34),
+        control_w - d.sc(12),
+        d.sc(18),
+        &d.fonts.tiny,
+        MUTED_2,
+    );
+    row2 + d.sc(62)
+}
+
+#[allow(clippy::too_many_arguments)]
+// Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
+fn res_mode_row(
+    st: &mut AppState,
+    d: &Draw,
+    cx: i32,
+    sy: i32,
+    label_w: i32,
+    control_x: i32,
+    record: bool,
+    res: crate::capture_mode::Resolution,
+) -> i32 {
+    use crate::capture_mode::{Resolution, ResolutionPreset};
+    let title = if record {
+        "F9 recording resolution"
+    } else {
+        "F8 clip resolution"
+    };
+    let sub = if record {
+        "Live recording (F9). Independent of F8 clips."
+    } else {
+        "Replay buffer saved by F8. Independent of F9 recordings."
+    };
+    d.text(title, cx, sy, label_w, d.sc(20), &d.fonts.body_bold, TEXT);
+    d.text(
+        sub,
+        cx,
+        sy + d.sc(19),
+        label_w,
+        d.sc(18),
+        &d.fonts.tiny,
+        MUTED,
+    );
+    let items: [(&str, Resolution); 5] = [
+        ("Native", Resolution::Native),
+        ("720p", Resolution::Preset(ResolutionPreset::P720)),
+        ("1080p", Resolution::Preset(ResolutionPreset::P1080)),
+        ("1440p", Resolution::Preset(ResolutionPreset::P1440)),
+        ("4K", Resolution::Preset(ResolutionPreset::K4)),
+    ];
+    let labels: Vec<&str> = items.iter().map(|(l, _)| *l).collect();
+    let active: Vec<bool> = items.iter().map(|(_, r)| res == *r).collect();
+    chips(
+        st,
+        d,
+        control_x,
+        sy - d.sc(2),
+        &labels,
+        &active,
+        |i| Action::SetModeResolution(record, items[i].1),
+        |_| false,
+    );
+    sy + d.sc(48)
+}
+
+/// Layout height (in 96-dpi units) of the Capture card in Settings, mirroring the increments
+/// used by `draw_settings` so the card always fits its rows, warnings included.
+fn capture_section_height(draft: &Settings, snap: &Snapshot) -> i32 {
+    use crate::capture_mode::{parse_bitrate_mode, BitrateMode};
+    let rec = draft.record_mode();
+    let rep = draft.replay_mode();
+    let mut h = 16 + 52; // top padding + title
+    h += 52; // clip length
+    h += 50 + 62 + 62 + 10; // fps header + F8 row + F9 row + gap
+    h += 50 + 48 + 48; // resolution header + F8 row + F9 row
+    h += 62; // scaling row + note
+    let bitrate_custom = parse_bitrate_mode(&draft.bitrate_mode) == BitrateMode::Custom;
+    h += if bitrate_custom {
+        let mut n = 0;
+        n += crate::capture_mode::custom_bitrate_warnings(
+            rec.resolution,
+            rec.fps,
+            draft.bitrate_mbps,
+        )
+        .len() as i32;
+        n += crate::capture_mode::custom_bitrate_warnings(
+            rep.resolution,
+            rep.fps,
+            draft.bitrate_mbps,
+        )
+        .len() as i32;
+        if n == 0 {
+            n = 1;
+        }
+        46 + 18 * n + 8
+    } else {
+        52
+    };
+    let src = (
+        snap.target.width.max(2) as u32,
+        snap.target.height.max(2) as u32,
+    );
+    let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
+    if crate::capture_mode::replay_budget_warning(
+        draft.max_clip_seconds as f64,
+        &rep,
+        src,
+        crate::replay::DEFAULT_MEMORY_BUDGET_BYTES,
+    )
+    .is_some()
+    {
+        h += 38;
+    }
+    h += 52 + 52 + 50; // encoder, quality, GPU
+    h += 13 + 12; // divider
+    h += 88; // two toggle rows
+    h += 16; // bottom padding
+    h
 }
 
 #[allow(clippy::too_many_arguments)]
