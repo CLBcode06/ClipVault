@@ -90,6 +90,31 @@ memory, so process working set and peak private bytes are higher (see
 
 Replay saving avoids temporary queue copies and reuses an audio PCM scratch buffer. This reduces allocation churn during F8 saves; it does not materially reduce the replay buffer's baseline working set or process RSS. Capture cadence, image dimensions, JPEG quality, bitrate and audio format are unchanged (the replay payload budget introduced in v0.1.3 is 96 MiB, not 192 MiB - see above). Run `cargo bench --bench replay_memory` to reproduce the isolated allocation benchmark. See [CHANGELOG.md](CHANGELOG.md) and [Building and Testing](wiki/Building-and-Testing.md) for details.
 
+## What's new in 0.1.5
+
+Branch `fix/audio-capture-correctness`. See [CHANGELOG.md](CHANGELOG.md) for full details.
+
+- **Audio capture correctness** - WASAPI silent loopback packets (null data pointer) are now
+  released instead of stalling capture; 24-bit PCM is decoded little-endian signed; 32-bit
+  `WAVE_FORMAT_EXTENSIBLE` streams use the SubFormat GUID (PCM vs IEEE float) instead of being
+  assumed float; unsupported formats are reported instead of guessed.
+- **Capture correctness** - Desktop Duplication always releases its acquired frame, retries only
+  timeouts and recreates the duplication after `ACCESS_LOST` (desktop switch, lock screen/UAC);
+  the WGC frame pool is recreated when the captured window is resized; negative-origin
+  (multi-monitor) crops intersect the source rectangle correctly; a capture thread that cannot be
+  created is reported in the status bar instead of panicking.
+- **Playback** - a decode failure after seeking is shown instead of ignored.
+- **Diagnostics** - ClipVault now writes a rolling log to `<library>\logs\clipvault.log`
+  (~1 MB, one `.1` backup) with capture, encoder, audio and settings errors, and a panic hook
+  writes panic messages and backtraces there before the process aborts.
+- **Interrupted recordings** - a recording left in `Temp\` after a crash is no longer deleted: if
+  it can be read it is imported as a "Recovered recording" clip, otherwise it is kept and its
+  path is reported in the status bar and the log.
+- **Disk-space guard** - recording will not start with less than 250 MB free on the library
+  volume and stops cleanly (saving what was recorded) below 64 MB.
+- **Named shortcut failures** - the sidebar and Settings now name the shortcut that could not be
+  registered and why (already in use by another app, blocked by an elevated window, invalid).
+
 ## What's new in 0.1.1
 
 See [CHANGELOG.md](CHANGELOG.md) for full details. Highlights from the
@@ -131,7 +156,8 @@ target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 
 The self-test performs a real screenshot, a short real MP4 recording with audio, a replay clip
 from the rolling buffer and an in-app player playback/seek check, then prints the diagnostics.
-`cargo test --offline` runs the PNG and JPEG unit tests.
+`cargo test --offline` runs the unit tests (48 tests: library/MP4 parsing, replay memory, audio
+format conversion, crop bounds, logging, locking, hotkeys, PNG/JPEG).
 
 ## Source layout
 
@@ -144,6 +170,9 @@ from the rolling buffer and an in-app player playback/seek check, then prints th
 - `src/replay.rs`: rolling pre-roll replay buffer (compressed frames + PCM audio)
 - `src/jpeg.rs`: WIC JPEG encode/decode for the replay buffer
 - `src/player.rs`: Media Foundation + WinMM in-app clip player
+- `src/log.rs`: rolling diagnostic log and panic hook
+- `src/sync.rs`: poison-safe mutex locking helper
+- `src/disk.rs`: disk-space guard for recordings
 - `src/game.rs` and `src/catalog.rs`: foreground detection and game rules
 - `src/library.rs`: library index, capture folders, metadata, auto-cleanup
 - `src/png.rs`: lossless PNG writer

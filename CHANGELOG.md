@@ -2,6 +2,82 @@
 
 All notable changes to ClipVault are documented here.
 
+## [0.1.5] - Audio, capture and playback correctness
+
+Branch `fix/audio-capture-correctness`. No new features or settings changes; clip quality,
+bitrate, 48 kHz audio and encoder settings are unchanged.
+
+### Fixed
+- **WASAPI silent packets stalled audio capture (issue #3)**: a silent loopback packet can have
+  a null `pData` with a valid frame count; the old code exited the pump before
+  `ReleaseBuffer(frames)`, so the capture queue could stall. Packet handling is now a pure
+  `classify_packet`; silent packets push silence and are always released (as is every packet
+  with `frames > 0`, including data-less ones that are skipped).
+- **24-bit PCM decoded with the wrong byte order (issue #4)**: the sample was built as
+  `[0, b0, b1, b2]` (shifted, never negative). It is now little-endian signed with sign
+  extension (`((b2 as i8) << 16) | b1 << 8 | b0`, / 8 388 608).
+- **WAVE_FORMAT_EXTENSIBLE ignored the SubFormat GUID (issue #5)**: every 32-bit extensible
+  stream was treated as IEEE float. `classify_format` now reads the `SubFormat` GUID
+  (`KSDATAFORMAT_SUBTYPE_PCM` / `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`) and rejects unsupported
+  formats with a clear error instead of guessing; `decode_sample` handles 8/16/24/32-bit int
+  and 32/64-bit float, clamping to [-1, 1] and mapping NaN to silence. The
+  `PropVariantToStringAlloc` buffer for device names is now freed.
+- **Poisoned audio mutex silently dropped the audio track (issue #11)**: the encoder used
+  `lock().map(..).unwrap_or(false)` and `if let Ok(pipe)` for the audio pipe, producing a
+  video-only clip with no warning. A new `sync::lock` helper recovers poisoned mutexes and logs
+  the poison once; the encoder, the replay loop and engine state on the touched paths use it.
+- **`crop_bounds` mis-intersected negative origins (issue #8)**: clamping the origin to 0 kept
+  the full requested width, so a window partly off the left/top of a negative-origin monitor
+  (or spanning monitors) was cropped wider than intended and included wrong pixels. The
+  intersection `[cx, cx+cw) x [cy, cy+ch)` is now computed in `i64` (overflow-safe) and rounded
+  down to even. The old unit test that encoded the bug was updated.
+- **Desktop Duplication frame leaked on cast failure (issue #9)**: `AcquireNextFrame` was
+  followed by `ReleaseFrame()` only on the happy path. A `FrameGuard` now releases the acquired
+  frame on every exit path (success, error, early return, panic).
+- **Panic when the capture thread could not be created (issue #10)**: `start_recording` used
+  `.expect("capture thread")`; it now returns `Result<RecorderControl>` and the engine shows
+  "Could not start recording: …" in the status bar.
+- **WGC frame pool fixed at creation size (issue #12)**: resizing the captured window left the
+  pool at the old size. The pool is now recreated (`Direct3D11CaptureFramePool::Recreate`) when
+  the frame's content size changes (`pool_size_for` rounds up to even).
+- **Desktop Duplication treated every `AcquireNextFrame` error as a timeout (issue #13)**: only
+  `DXGI_ERROR_WAIT_TIMEOUT` is retried now; `DXGI_ERROR_ACCESS_LOST` recreates the duplication
+  once and retries (desktop switch, mode change, lock screen/UAC); any other error is reported
+  immediately with its message.
+- **`ClipPlayer::seek_to` ignored `decode_until` errors (issue #7)**: the error is stored in
+  `last_error` and drawn over the player; cleared on the next successful seek.
+
+### Added (from the review; no settings changes)
+- **Rolling diagnostic log**: `<library>\logs\clipvault.log` (~1 MB, rotated once to
+  `clipvault.log.1`). The release build has no console; capture/encoder/audio/settings errors
+  and capture-mode fallbacks are now logged by `log::info/warn/error`. Messages are sanitised
+  (newlines collapsed, truncated) and contain no audio data or file contents.
+- **Panic hook**: writes the panic message, source location and backtrace to the log before
+  the `panic = "abort"` runtime terminates the process. Under `--self-test` the log is written
+  to `<root>\logs\clipvault.log` as well.
+- **Poison-safe lock helper** (`sync::lock` / `sync::lock_named`): applied to the engine and
+  encoder paths touched by this branch, not the whole codebase.
+- **Interrupted recording recovery**: `Temp\partial_<pid>.mp4` left by a crash is no longer
+  deleted. At startup a readable (finalized) file is imported into the library as a
+  "Recovered recording" clip and reported; an unfinalized file is kept where it is and its path
+  is reported in the startup status and log. Files with no data are removed. (Fragmented-MP4
+  containers, which would make a truncated file always playable, were not adopted; that remains
+  a design question.)
+- **Disk-space guard**: recording refuses to start below 250 MB free on the library volume, and
+  stops cleanly (finalizing the clip and saying why in the status bar) below 64 MB while
+  recording.
+- **Named hotkey failures**: the sidebar warning and the Settings shortcut rows now name the
+  shortcut and the reason ("already in use by another app", "blocked by an elevated window",
+  "not a valid shortcut") instead of a generic message; failures are logged.
+
+### Tests (48, `cargo test --offline`)
+`audio::tests` (24-bit signed LE, 16/32/float decode, extensible SubFormat GUIDs, silent packet
+classification, frame layout, resampler source bound), `capture::tests` (crop_bounds negative
+origins/overflow, acquire error classification, WGC pool size), `disk::tests` (guard thresholds,
+free space query), `ui::tests` (hotkey failure naming), `log::tests` (sanitise, rotate, append,
+panic report), `sync::tests` (poison recovery), `library::tests` (partial name round trip,
+interrupted recording recovery).
+
 ## [0.1.4] - Data safety fixes
 
 Branch `fix/data-safety`. No new features or UI changes.
