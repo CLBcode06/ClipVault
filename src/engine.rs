@@ -577,26 +577,9 @@ fn browser_fallback(title: &str) -> String {
     if first.is_empty() || first.eq_ignore_ascii_case("new tab") { "Browser".into() } else { first.chars().take(60).collect() }
 }
 
-/// Minimal MP4 parser for the visual track's width and height (tkhd box).
+/// MP4 visual track width/height, parsed from the `moov` box only (no full-file read).
 pub fn probe_mp4_size(path: &PathBuf) -> Option<(u32, u32)> {
-    let bytes = std::fs::read(path).ok()?;
-    let mut i = 0usize;
-    while i + 92 <= bytes.len() {
-        if &bytes[i..i + 4] == b"tkhd" {
-            // 'tkhd' is the 4-byte box type that follows the 4-byte box size, so the version byte
-            // sits 8 bytes after the matched type. Sizes for v0: offset 76 from box start (= i+4).
-            let version = bytes[i + 4];
-            let (w_off, h_off) = if version == 1 { (i + 88, i + 92) } else { (i + 80, i + 84) };
-            if h_off + 4 <= bytes.len() {
-                let w = u32::from_be_bytes([bytes[w_off], bytes[w_off + 1], bytes[w_off + 2], bytes[w_off + 3]]) >> 16;
-                let h = u32::from_be_bytes([bytes[h_off], bytes[h_off + 1], bytes[h_off + 2], bytes[h_off + 3]]) >> 16;
-                // Guard against odd MP4 files: a plausible display dimension pairs width and height.
-                if w >= 32 && h >= 32 && w <= 32768 && h <= 32768 { return Some((w, h)); }
-            }
-        }
-        i += 1;
-    }
-    None
+    crate::library::parse_mp4_metadata(path).and_then(|m| m.size)
 }
 
 // Recording timer is polled by the UI message loop via Engine::tick().

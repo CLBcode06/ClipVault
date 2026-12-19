@@ -328,8 +328,16 @@ impl Library {
     }
 
     pub fn find_item(&mut self, id: &str) -> Option<&mut MediaItem> {
-        // Refresh from disk if not indexed yet.
-        if !self.index.contains_key(id) { let _ = self.rebuild_index(); }
+        // A cache miss reloads the persisted index once instead of scanning every capture
+        // folder on disk (`rebuild_index` reads file metadata and MP4 headers for the whole
+        // library, which is costly for libraries of hundreds of clips).
+        if !self.index.contains_key(id) {
+            if let Some(persisted) = read_json::<BTreeMap<String, MediaItem>>(&self.index_path()) {
+                for (k, v) in persisted {
+                    self.index.entry(k).or_insert(v);
+                }
+            }
+        }
         self.index.get_mut(id)
     }
 
@@ -614,27 +622,143 @@ pub fn stamp_now() -> String {
 }
 
 pub fn media_duration(path: &Path) -> f64 {
-    if let Ok(bytes) = fs::read(path) {
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-            if let Some(d) = v.get("duration_seconds").and_then(|x| x.as_f64()) { return d; }
-            if let Some(d) = v.get("duration").and_then(|x| x.as_f64()) { return d; }
+    parse_mp4_metadata(path).map(|m| m.duration).unwrap_or(0.0)
+}
+
+/// Metadata parsed from the `moov` box of an MP4, without reading the (potentially multi-GB)
+/// media data: only box headers are read at the top level, and only the `moov` payload is
+/// loaded. Supports 64-bit box sizes and 32/64-bit (`mvhd`/`tkhd` v0 and v1) fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Mp4Metadata {
+    pub duration: f64,
+    pub size: Option<(u32, u32)>,
+}
+
+/// Upper bound on the `moov` payload we are willing to load (a few MB even for long clips).
+const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
+
+pub fn parse_mp4_metadata(path: &Path) -> Option<Mp4Metadata> {
+    let file = fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut reader = std::io::BufReader::new(file);
+    let mut pos = 0u64;
+    let mut moov: Option<Vec<u8>> = None;
+    while pos + 8 <= file_len {
+        let header = read_box_header(&mut reader, file_len - pos)?;
+        let payload_start = pos + header.header_len;
+        if header.payload_len > file_len.saturating_sub(payload_start) {
+            // Truncated file: the box claims more data than exists.
+            return None;
         }
+        if &header.kind == b"moov" {
+            if header.payload_len > MAX_MOOV_BYTES { return None; }
+            let mut buf = vec![0u8; header.payload_len as usize];
+            reader.read_exact(&mut buf).ok()?;
+            moov = Some(buf);
+            break;
+        }
+        let next = payload_start.checked_add(header.payload_len)?;
+        if next <= pos { break; }
+        use std::io::Seek;
+        reader.seek(std::io::SeekFrom::Start(next)).ok()?;
+        pos = next;
     }
-    // Fallback: scan MP4 'mvhd' for a timescale/duration pair.
-    let Ok(bytes) = fs::read(path) else { return 0.0; };
-    let mut i = 0usize;
-    while i + 32 <= bytes.len() {
-        if &bytes[i..i + 4] == b"mvhd" {
-            let v = bytes[i + 4];
-            if v == 0 && i + 24 <= bytes.len() {
-                let scale = u32::from_be_bytes([bytes[i + 16], bytes[i + 17], bytes[i + 18], bytes[i + 19]]) as f64;
-                let dur = u32::from_be_bytes([bytes[i + 20], bytes[i + 21], bytes[i + 22], bytes[i + 23]]) as f64;
-                if scale > 0.0 { return (dur / scale).max(0.0); }
+    let moov = moov?;
+    Some(parse_moov(&moov))
+}
+
+struct BoxHeader {
+    kind: [u8; 4],
+    header_len: u64,
+    payload_len: u64,
+}
+
+fn read_box_header<R: Read>(r: &mut R, remaining: u64) -> Option<BoxHeader> {
+    if remaining < 8 { return None; }
+    let mut head = [0u8; 8];
+    r.read_exact(&mut head).ok()?;
+    let size32 = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+    let kind = [head[4], head[5], head[6], head[7]];
+    let (header_len, payload_len) = match size32 {
+        0 => (8u64, remaining - 8),
+        1 => {
+            if remaining < 16 { return None; }
+            let mut ext = [0u8; 8];
+            r.read_exact(&mut ext).ok()?;
+            let size64 = u64::from_be_bytes(ext);
+            if size64 < 16 { return None; }
+            (16u64, size64 - 16)
+        }
+        8..=u32::MAX => (8u64, size32 as u64 - 8),
+        _ => return None,
+    };
+    Some(BoxHeader { kind, header_len, payload_len })
+}
+
+/// Iterate boxes inside an in-memory payload: yields `(kind, payload slice)`.
+fn child_boxes(mut data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    std::iter::from_fn(move || {
+        if data.len() < 8 { return None; }
+        let size32 = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+        let kind = [data[4], data[5], data[6], data[7]];
+        let (hdr, size) = match size32 {
+            0 => (8usize, data.len()),
+            1 => {
+                if data.len() < 16 { return None; }
+                let size64 = u64::from_be_bytes([data[8], data[9], data[10], data[11], data[12], data[13], data[14], data[15]]);
+                if size64 < 16 || size64 > data.len() as u64 { return None; }
+                (16usize, size64 as usize)
             }
+            8..=u32::MAX => (8usize, size32 as usize),
+            _ => return None,
+        };
+        if size < hdr || size > data.len() { return None; }
+        let payload = &data[hdr..size];
+        data = &data[size..];
+        Some((kind, payload))
+    })
+}
+
+fn parse_moov(moov: &[u8]) -> Mp4Metadata {
+    let mut meta = Mp4Metadata::default();
+    for (kind, payload) in child_boxes(moov) {
+        match &kind {
+            b"mvhd" => {
+                let v = payload.first().copied().unwrap_or(0);
+                let (timescale, duration) = if v == 1 {
+                    if payload.len() < 32 { continue; }
+                    (u32::from_be_bytes(payload[20..24].try_into().unwrap()) as f64,
+                     u64::from_be_bytes(payload[24..32].try_into().unwrap()) as f64)
+                } else {
+                    if payload.len() < 20 { continue; }
+                    (u32::from_be_bytes(payload[12..16].try_into().unwrap()) as f64,
+                     u32::from_be_bytes(payload[16..20].try_into().unwrap()) as f64)
+                };
+                if timescale > 0.0 { meta.duration = (duration / timescale).max(0.0); }
+            }
+            b"trak" => {
+                for (tk, tp) in child_boxes(payload) {
+                    if &tk != b"tkhd" { continue; }
+                    if let Some(sz) = parse_tkhd_size(tp) {
+                        if meta.size.is_none() { meta.size = Some(sz); }
+                        break;
+                    }
+                }
+            }
+            _ => {}
         }
-        i += 1;
     }
-    0.0
+    meta
+}
+
+fn parse_tkhd_size(payload: &[u8]) -> Option<(u32, u32)> {
+    let v = payload.first().copied()?;
+    let (w_off, h_off) = if v == 1 { (88usize, 92usize) } else { (76usize, 80usize) };
+    if payload.len() < h_off + 4 { return None; }
+    let w = u32::from_be_bytes(payload[w_off..w_off + 4].try_into().ok()?) >> 16;
+    let h = u32::from_be_bytes(payload[h_off..h_off + 4].try_into().ok()?) >> 16;
+    // Guard against odd MP4 files: a plausible display dimension pairs width and height.
+    if (32..=32768).contains(&w) && (32..=32768).contains(&h) { Some((w, h)) } else { None }
 }
 
 pub fn copy_file_locked(src: &Path, dst: &Path) -> Result<()> {
@@ -745,6 +869,113 @@ mod tests {
         lib.rename_game_dir(&old_dir, &new_dir).unwrap();
         assert_eq!(lib.index["clip-0001"].file, "Captures/Games/new-slug/a.mp4");
         assert!(lib.working_dir.join(&lib.index["clip-0001"].file).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(8 + payload.len());
+        v.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        v.extend_from_slice(kind);
+        v.extend_from_slice(payload);
+        v
+    }
+
+    fn mvhd_payload(version: u8, timescale: u32, duration: u64) -> Vec<u8> {
+        let mut p = vec![0u8; if version == 1 { 108 } else { 100 }];
+        p[0] = version;
+        if version == 1 {
+            p[20..24].copy_from_slice(&timescale.to_be_bytes());
+            p[24..32].copy_from_slice(&duration.to_be_bytes());
+        } else {
+            p[12..16].copy_from_slice(&timescale.to_be_bytes());
+            p[16..20].copy_from_slice(&(duration as u32).to_be_bytes());
+        }
+        p
+    }
+
+    fn tkhd_payload(version: u8, w: u32, h: u32) -> Vec<u8> {
+        let mut p = vec![0u8; if version == 1 { 96 } else { 84 }];
+        p[0] = version;
+        let (wo, ho) = if version == 1 { (88, 92) } else { (76, 80) };
+        p[wo..wo + 4].copy_from_slice(&(w << 16).to_be_bytes());
+        p[ho..ho + 4].copy_from_slice(&(h << 16).to_be_bytes());
+        p
+    }
+
+    fn synth_mp4(mvhd: Vec<u8>, tkhd: Vec<u8>, mdat_payload: usize) -> Vec<u8> {
+        let mut f = Vec::new();
+        f.extend(mp4_box(b"ftyp", b"isom\0\0\0\0isom"));
+        f.extend(mp4_box(b"mdat", &vec![0u8; mdat_payload]));
+        let mut moov = Vec::new();
+        moov.extend(mp4_box(b"mvhd", &mvhd));
+        let mut trak = Vec::new();
+        trak.extend(mp4_box(b"tkhd", &tkhd));
+        moov.extend(mp4_box(b"trak", &trak));
+        f.extend(mp4_box(b"moov", &moov));
+        f
+    }
+
+    #[test]
+    fn mp4_metadata_reads_duration_and_size_for_v0_and_v1() {
+        let root = temp_root("mp4meta");
+        let v0 = root.join("v0.mp4");
+        fs::write(&v0, synth_mp4(mvhd_payload(0, 1000, 12_345), tkhd_payload(0, 1920, 1080), 4096)).unwrap();
+        assert_eq!(media_duration(&v0), 12.345);
+        assert_eq!(parse_mp4_metadata(&v0).unwrap().size, Some((1920, 1080)));
+
+        let v1 = root.join("v1.mp4");
+        fs::write(&v1, synth_mp4(mvhd_payload(1, 600, 600 * 100_000), tkhd_payload(1, 3840, 2160), 4096)).unwrap();
+        assert_eq!(media_duration(&v1), 100_000.0);
+        assert_eq!(parse_mp4_metadata(&v1).unwrap().size, Some((3840, 2160)));
+
+        // The old JSON shortcut must no longer be used to fake durations.
+        let json = root.join("not-really.mp4");
+        fs::write(&json, b"{\"duration_seconds\": 5.0}").unwrap();
+        assert_eq!(media_duration(&json), 0.0);
+        assert_eq!(parse_mp4_metadata(&json), None);
+        // Truncated file (mdat claims more bytes than exist) returns no metadata.
+        let trunc = root.join("trunc.mp4");
+        let mut bytes = mp4_box(b"ftyp", b"isom\0\0\0\0isom");
+        bytes.extend_from_slice(&(10_000_000u32).to_be_bytes());
+        bytes.extend_from_slice(b"mdat");
+        fs::write(&trunc, bytes).unwrap();
+        assert_eq!(parse_mp4_metadata(&trunc), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mp4_metadata_skips_media_data_without_reading_it() {
+        // A 4 MiB mdat before moov: the walker must seek over it (it does not read the whole
+        // file into memory) and still find duration/size after it.
+        let root = temp_root("mp4big");
+        let big = root.join("big.mp4");
+        fs::write(&big, synth_mp4(mvhd_payload(0, 1000, 42_000), tkhd_payload(0, 1280, 720), 4 * 1024 * 1024)).unwrap();
+        assert_eq!(media_duration(&big), 42.0);
+        assert_eq!(parse_mp4_metadata(&big).unwrap().size, Some((1280, 720)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_item_reloads_persisted_index_without_a_full_disk_rebuild() {
+        let root = temp_root("finditem");
+        let mut lib = Library::open(root.clone()).unwrap();
+        let item = MediaItem {
+            id: "clip-0001".into(), title: "a.mp4".into(), game: "Game".into(), slug: "game".into(),
+            category: "Games".into(), kind: "clip".into(), file: "Captures/Games/game/a.mp4".into(),
+            created_at: 1, created_label: String::new(), size_bytes: 1, duration_seconds: 3.0, width: 1, height: 1, favorite: false, exists: true,
+        };
+        lib.index.insert(item.id.clone(), item.clone());
+        lib.persist_index().unwrap();
+        // Simulate an in-memory miss (index cleared) while library.json still has the item.
+        lib.index.clear();
+        assert!(lib.find_item("clip-0001").is_some());
+        // A file dropped on disk without being indexed is not discovered by find_item (that is
+        // what the explicit rebuild_index is for), so a miss stays cheap.
+        let dir = lib.captures_parent().join("Games").join("game");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("unindexed.mp4"), b"x").unwrap();
+        assert!(lib.find_item("clip-9999").is_none());
+        assert_eq!(lib.index.len(), 1);
         let _ = fs::remove_dir_all(&root);
     }
 
