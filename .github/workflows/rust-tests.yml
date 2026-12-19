@@ -15,3 +15,5 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Run unit tests
         run: cargo test --locked
+      - name: Run replay allocation benchmark
+        run: cargo bench --bench replay_memory
