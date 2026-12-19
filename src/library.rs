@@ -71,9 +71,9 @@ fn parse_timestamp_ms(value: &str) -> Option<i64> {
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) { fs::create_dir_all(parent)?; }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("clipvault-data");
     let suffix = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), suffix));
     let backup = parent.join(format!(".{name}.{}.{}.bak", std::process::id(), suffix));
@@ -104,7 +104,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(err).with_context(|| format!("replace {}", path.display()));
     }
-    if had_original { fs::remove_file(&backup).with_context(|| format!("remove backup {}", backup.display()))?; }
+    if had_original { let _ = fs::remove_file(&backup); }
     Ok(())
 }
 
