@@ -1257,10 +1257,20 @@ mod tests {
         let mut samples = Vec::new();
         for i in 0..12 {
             let f = solid_bgra(320, 240, [(i * 15) as u8, 120, 200]);
-            samples.extend(enc.encode(&f, 320 * 4).expect("encode frame"));
+            let pts = match i {
+                0 => 0,
+                1 => 333_333,
+                2 => 1_000_000,
+                _ => 1_000_000 + (i as i64 - 2) * 333_333,
+            };
+            samples.extend(enc.encode_at(&f, 320 * 4, pts).expect("encode frame"));
         }
         samples.extend(enc.finish().expect("flush"));
         assert!(!samples.is_empty(), "encoder produced no samples");
+        assert!(
+            samples.iter().any(|s| s.pts_100ns == 1_000_000),
+            "capture-clock PTS gap was not preserved"
+        );
         assert!(samples.iter().any(|s| s.keyframe), "no keyframe in output");
         assert!(
             !enc.sequence_header().is_empty(),
