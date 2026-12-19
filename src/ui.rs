@@ -1557,7 +1557,7 @@ fn create_clip(st: &mut AppState) {
     st.selected = None;
     if started {
         st.toast(format!(
-            "Saving the previous {}s of gameplay to your libraryâ€¦",
+            "Saving the previous {}s of gameplay to your library…",
             st.snapshot.settings.max_clip_seconds
         ));
         st.invalidate();
@@ -6254,15 +6254,7 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
                 );
             }
         } else {
-            d.text_center(
-                "Decoding clipâ€¦",
-                vx,
-                vy,
-                vw,
-                stage_h,
-                &d.fonts.body,
-                MUTED,
-            );
+            d.text_center("Decoding clip…", vx, vy, vw, stage_h, &d.fonts.body, MUTED);
         }
         // Controls strip: play/pause, replay, -5s, +5s, mute, seek bar, time.
         let cy = vy + stage_h + d.sc(8);
