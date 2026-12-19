@@ -1102,14 +1102,20 @@ impl Engine {
                             crate::log::error(format!("Could not save clip: {e:#}"));
                             let _ = std::fs::remove_file(&out_path);
                             engine.set_status(format!("Could not save clip: {e}"));
-                            crate::ui::notify_capture("ClipVault · clip failed", &format!("Could not save clip: {e}"));
+                            crate::ui::notify_capture(
+                                "ClipVault · clip failed",
+                                &format!("Could not save clip: {e}"),
+                            );
                         }
                     },
                     Err(e) => {
                         crate::log::error(format!("Replay remux failed: {e:#}"));
                         let _ = std::fs::remove_file(&out_path);
                         engine.set_status(format!("Clip encoding failed: {e}"));
-                        crate::ui::notify_capture("ClipVault · clip failed", &format!("Clip encoding failed: {e}"));
+                        crate::ui::notify_capture(
+                            "ClipVault · clip failed",
+                            &format!("Clip encoding failed: {e}"),
+                        );
                     }
                 }
                 engine.replay_save_gate.release();
