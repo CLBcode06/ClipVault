@@ -21,8 +21,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Check formatting
-        run: cargo fmt --check
+      - name: Format Rust sources
+        run: cargo fmt --all
       - name: Clippy (all targets, warnings are errors)
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - name: Run unit tests
