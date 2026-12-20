@@ -800,7 +800,7 @@ impl Engine {
                     // identical dimensions. Recreate BOTH encoders unconditionally so delayed
                     // samples, timestamps and codec state from the previous target cannot leak
                     // into the next clip.
-                    match (
+                    let reset_ok = match (
                         VideoEncoder::new(nw, nh, nominal_fps, bitrate, true),
                         AudioEncoder::new(24_000 * 8),
                     ) {
@@ -814,23 +814,35 @@ impl Engine {
                                 video_enc.sequence_header(),
                                 &audio_enc.user_data(),
                             );
+                            true
                         }
                         (Ok(ve), Ok(_)) => {
                             crate::log::error(format!(
                                 "Replay target changed, but replacement encoder '{}' is not hardware accelerated",
                                 ve.name()
                             ));
+                            false
                         }
                         (Err(e), _) => {
                             crate::log::error(format!(
                                 "Could not recreate video encoder after replay target change: {e:#}"
                             ));
+                            false
                         }
                         (_, Err(e)) => {
                             crate::log::error(format!(
                                 "Could not recreate audio encoder after replay target change: {e:#}"
                             ));
+                            false
                         }
+                    };
+                    if !reset_ok {
+                        crate::sync::lock(&buffer).clear();
+                        *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                        self.set_status(
+                            "Replay stopped because its encoder could not be restarted for the new target",
+                        );
+                        return;
                     }
                     capture = Self::open_replay_capture(&current_target, &s, &mode);
                     *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
@@ -880,18 +892,32 @@ impl Engine {
                 // clear the ring so a stream never mixes dimensions.
                 let (ew, eh) = crate::encoder::enc_size(f.width, f.height, 0, 0);
                 if ew != video_enc.width() || eh != video_enc.height() {
-                    if let Ok(ve) = VideoEncoder::new(ew, eh, nominal_fps, bitrate, true) {
-                        if ve.is_hardware() {
+                    match VideoEncoder::new(ew, eh, nominal_fps, bitrate, true) {
+                        Ok(ve) if ve.is_hardware() => {
                             video_enc = ve;
                             sequence_header = video_enc.sequence_header().to_vec();
                             let mut b = crate::sync::lock(&buffer);
                             b.clear();
                             b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
-                        } else {
-                            crate::log::warn(format!(
-                                "Replay buffer: ignoring software H.264 encoder '{}' on size change; a hardware encoder is required",
+                        }
+                        Ok(ve) => {
+                            crate::log::error(format!(
+                                "Replay stopped: replacement encoder '{}' is not hardware accelerated",
                                 ve.name()
                             ));
+                            crate::sync::lock(&buffer).clear();
+                            *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                            self.set_status("Replay stopped because the resized target has no supported hardware encoder");
+                            return;
+                        }
+                        Err(e) => {
+                            crate::log::error(format!(
+                                "Replay stopped: could not recreate encoder for resized target: {e:#}"
+                            ));
+                            crate::sync::lock(&buffer).clear();
+                            *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                            self.set_status("Replay stopped because its encoder could not be restarted after a resolution change");
+                            return;
                         }
                     }
                 }
