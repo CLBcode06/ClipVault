@@ -2452,10 +2452,12 @@ fn ensure_thumb(st: &mut AppState, item: &MediaItem) -> Option<Thumb> {
     if let Some(entry) = st.thumbs.get(&item.id) {
         return entry.as_ref().cloned();
     }
+    // Video decoding happens on the thumbnail worker, never during a paint callback.
+    if item.kind == "clip" {
+        return None;
+    }
     let loaded = if item.kind == "screenshot" {
         load_image_wic(&st.item_path(item), 520, 300, false)
-    } else if item.kind == "clip" {
-        load_video_thumb(&st.item_path(item))
     } else { None };
     st.thumbs.insert(item.id.clone(), loaded.clone());
     loaded
@@ -3027,7 +3029,7 @@ unsafe extern "system" fn wnd_proc(
                 let prev = st.hover;
                 st.hover = Some((x, y));
                 // Start exactly one muted preview for the clip card under the pointer.
-                let wanted = match find_hit(st, x, y) { Some(Action::HoverPreview(id)) => Some(id), _ => None };
+                let wanted = st.hits.iter().rev().find(|h| matches!(h.action, Action::HoverPreview(_)) && inside(&h.rect, x, y)).and_then(|h| match &h.action { Action::HoverPreview(id) => Some(id.clone()), _ => None });
                 let current = st.hover_player.as_ref().map(|(id, _)| id.clone());
                 if wanted != current {
                     st.hover_player = None;
