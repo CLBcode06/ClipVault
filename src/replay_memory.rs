@@ -36,7 +36,7 @@ pub fn recommended_budget_bytes() -> usize {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX::default();
     status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-    let ok = unsafe { GlobalMemoryStatusEx(&mut status).as_bool() };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status).is_ok() };
     if !ok {
         return DEFAULT_MEMORY_BUDGET_BYTES;
     }
