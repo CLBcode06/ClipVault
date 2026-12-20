@@ -1322,6 +1322,20 @@ mod tests {
     }
 
     #[test]
+    fn new_media_roots_are_separate_and_keep_legacy_captures_path() {
+        let root = temp_root("media-roots");
+        let lib = Library::open(root.clone()).unwrap();
+        assert_eq!(lib.videos_parent(), root.join("Videos"));
+        assert_eq!(lib.screenshots_parent(), root.join("Screenshots"));
+        assert_eq!(lib.captures_parent(), root.join("Captures"));
+        fs::create_dir_all(lib.videos_parent().join("Games").join("test-game")).unwrap();
+        fs::create_dir_all(lib.screenshots_parent().join("Other").join("desktop")).unwrap();
+        assert!(lib.videos_parent().join("Games").join("test-game").is_dir());
+        assert!(lib.screenshots_parent().join("Other").join("desktop").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn rename_game_dir_rewrites_relative_item_paths() {
         let root = temp_root("rename");
         let mut lib = Library::open(root.clone()).unwrap();
