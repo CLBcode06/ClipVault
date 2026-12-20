@@ -19,6 +19,7 @@ mod replay;
 mod replay_encoded;
 mod replay_memory;
 mod sync;
+mod startup;
 mod ui;
 mod winrt;
 
