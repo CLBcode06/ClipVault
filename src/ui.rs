@@ -250,6 +250,8 @@ pub struct AppState {
     filter_game: Option<String>,
     toast: Option<(String, std::time::Instant, bool)>,
     thumbs: HashMap<String, Option<Thumb>>,
+    /// Larger, viewer-sized screenshot decodes; never reuse the small gallery thumbnails here.
+    preview_images: HashMap<String, Option<Thumb>>,
     render: Option<RenderState>,
     last_size: (i32, i32),
     hotkeys: [bool; 4],
@@ -790,6 +792,7 @@ impl AppState {
             filter_game: None,
             toast: None,
             thumbs: HashMap::new(),
+            preview_images: HashMap::new(),
             render: None,
             last_size: (0, 0),
             hotkeys: [false; 4],
@@ -6959,19 +6962,19 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
             RED,
         );
     } else if item.kind == "screenshot" {
-        let loaded = if let Some(Some(t)) = st.thumbs.get(&item.id) {
-            Some(t.clone())
+        let loaded = if let Some(cached) = st.preview_images.get(&item.id) {
+            cached.clone()
         } else {
-            let t = load_image_wic(
+            // Decode specifically for the large preview surface. Gallery thumbnails are capped
+            // at 520x300 and are intentionally not suitable for full-size viewing.
+            let decoded = load_image_wic(
                 &path,
                 (vw - d.sc(8)).max(1) as u32,
                 (viewer_h - d.sc(8)).max(1) as u32,
                 false,
             );
-            if let Some(t) = &t {
-                st.thumbs.insert(item.id.clone(), Some(t.clone()));
-            }
-            t
+            st.preview_images.insert(item.id.clone(), decoded.clone());
+            decoded
         };
         if let Some(t) = loaded {
             let (iw, ih) = fit_size(
