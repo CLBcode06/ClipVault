@@ -18,13 +18,19 @@ pub fn apply(enabled: bool) -> Result<()> {
             return Err(anyhow!("Windows refused to register ClipVault in the current user's startup"));
         }
     } else {
-        let status = Command::new("reg.exe")
-            .args(["delete", KEY, "/v", VALUE, "/f"])
+        // Query first so an absent value is a successful no-op on every Windows locale.
+        let query = Command::new("reg.exe")
+            .args(["query", KEY, "/v", VALUE])
             .output()
-            .context("run reg.exe to disable startup")?;
-        // Deleting an already-absent value is an acceptable disabled state.
-        if !status.status.success() && !String::from_utf8_lossy(&status.stderr).contains("unable to find") {
-            return Err(anyhow!("Windows could not remove ClipVault from startup"));
+            .context("query ClipVault startup registration")?;
+        if query.status.success() {
+            let status = Command::new("reg.exe")
+                .args(["delete", KEY, "/v", VALUE, "/f"])
+                .status()
+                .context("run reg.exe to disable startup")?;
+            if !status.success() {
+                return Err(anyhow!("Windows could not remove ClipVault from startup"));
+            }
         }
     }
     Ok(())
