@@ -660,7 +660,8 @@ impl AudioPipe {
                         if rs.fifo.len() > max_resampler_samples {
                             let excess = rs.fifo.len() - max_resampler_samples;
                             let drop = excess + (excess % CHANNELS);
-                            rs.fifo.drain(..drop.min(rs.fifo.len()));
+                            let len = rs.fifo.len();
+                            rs.fifo.drain(..drop.min(len));
                         }
                     }
 
@@ -795,7 +796,6 @@ impl Drop for AudioPipe {
     }
 }
 
-use std::time::Duration;
 
 /// Probe microphone + system-loopback availability without keeping streams open.
 pub fn probe_capture(mic_name: &str) -> (bool, bool) {
