@@ -753,6 +753,23 @@ impl DuplicationCapture {
         )?;
         Ok((frame.width, frame.height))
     }
+
+    /// Save only the requested window rectangle from this duplicated output.
+    pub fn capture_png_cropped(
+        &mut self,
+        path: &Path,
+        crop: (i32, i32, u32, u32),
+    ) -> Result<(u32, u32)> {
+        let frame = self.grab_cropped(Some(crop))?;
+        crate::png::encode_png_from_bgra_opaque(
+            frame.width,
+            frame.height,
+            &frame.bgra,
+            frame.stride,
+            path,
+        )?;
+        Ok((frame.width, frame.height))
+    }
 }
 
 fn point_in_rect(x: i32, y: i32, r: &RECT) -> bool {
@@ -1186,12 +1203,20 @@ pub fn write_screenshot(
         }
     }
     match DuplicationCapture::new(rect.left, rect.top, gpu) {
-        Ok(mut dup) => match dup.capture_png(out_path) {
-            Ok((a, b)) => return Ok((a, b, "DXGI Desktop Duplication")),
-            Err(e) => crate::log::warn(format!(
-                "Screenshot: Desktop Duplication failed, falling back to GDI: {e:#}"
-            )),
-        },
+        Ok(mut dup) => {
+            let crop = (
+                rect.left - dup.desktop_origin.0,
+                rect.top - dup.desktop_origin.1,
+                w,
+                h,
+            );
+            match dup.capture_png_cropped(out_path, crop) {
+                Ok((a, b)) => return Ok((a, b, "DXGI Desktop Duplication")),
+                Err(e) => crate::log::warn(format!(
+                    "Screenshot: Desktop Duplication failed, falling back to GDI: {e:#}"
+                )),
+            }
+        }
         Err(e) => crate::log::warn(format!(
             "Screenshot: Desktop Duplication unavailable, falling back to GDI: {e:#}"
         )),
