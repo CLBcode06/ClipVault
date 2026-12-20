@@ -3029,7 +3029,7 @@ unsafe extern "system" fn wnd_proc(
                 let prev = st.hover;
                 st.hover = Some((x, y));
                 // Start exactly one muted preview for the clip card under the pointer.
-                let wanted = st.hits.iter().rev().find(|h| matches!(h.action, Action::HoverPreview(_)) && inside(&h.rect, x, y)).and_then(|h| match &h.action { Action::HoverPreview(id) => Some(id.clone()), _ => None });
+                let wanted = st.hits.iter().rev().find(|h| matches!(&h.action, Action::HoverPreview(_)) && inside(&h.rect, x, y)).and_then(|h| match &h.action { Action::HoverPreview(id) => Some(id.clone()), _ => None });
                 let current = st.hover_player.as_ref().map(|(id, _)| id.clone());
                 if wanted != current {
                     st.hover_player = None;
