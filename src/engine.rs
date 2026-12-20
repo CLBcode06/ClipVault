@@ -840,14 +840,16 @@ impl Engine {
                 }
             }
             let now_us = clock_start.elapsed().as_micros() as u64;
-            let want_frames = if unlimited {
-                (((now_us.saturating_sub(last_pts_us)) as usize
-                    * crate::audio::SAMPLE_RATE as usize
-                    / 1_000_000)
+            // Keep audio consumption tied to elapsed capture time, not the requested
+            // video rate. If capture/encoding overruns a frame deadline, the next audio
+            // packet grows to cover that interval instead of silently shortening the clip.
+            let elapsed_us = now_us.saturating_sub(last_pts_us);
+            let want_frames = if last_pts_us == 0 {
+                chunk_frames
+            } else {
+                ((elapsed_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000)
                     .max(1))
                 .min(crate::audio::SAMPLE_RATE as usize)
-            } else {
-                chunk_frames
             };
             pcm_f32.clear();
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
@@ -947,7 +949,13 @@ impl Engine {
                 }
                 // Encode audio with its own timeline so A/V stay paired. Never silently discard
                 // an encoder error: clear the ring because it can no longer guarantee continuity.
-                match audio_enc.encode_at(&pcm16, pts_100ns) {
+                // The PCM packet covers the interval ending at this video timestamp.
+                // Stamp its start so the AAC timeline reflects the actual captured sample count.
+                let audio_frames = pcm16.len() / crate::audio::CHANNELS;
+                let audio_duration_us = audio_frames as u64 * 1_000_000
+                    / crate::audio::SAMPLE_RATE as u64;
+                let audio_pts_100ns = now_us.saturating_sub(audio_duration_us) as i64 * 10;
+                match audio_enc.encode_at(&pcm16, audio_pts_100ns) {
                     Ok(aud_samples) => {
                         let mut b = crate::sync::lock(&buffer);
                         for sample in aud_samples {
@@ -975,9 +983,9 @@ impl Engine {
                         }
                     }
                 }
-                if unlimited {
-                    last_pts_us = now_us;
-                }
+                // Advance the audio clock only after this frame/audio interval was
+                // submitted, so a dropped capture frame is included in the next interval.
+                last_pts_us = now_us;
             }
             // Pace against the start of the capture/encode cycle. Sleeping a full frame
             // interval after the work made the real cadence slower than the configured FPS
