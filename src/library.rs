@@ -208,10 +208,7 @@ pub fn default_library_root() -> PathBuf {
     if let Some(v) = std::env::var_os("CLIPVAULT_LIBRARY").filter(|v| !v.is_empty()) {
         return PathBuf::from(v);
     }
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("clipvault"));
-    local.join("ClipVault").join("Library")
+    crate::storage::default_media_root()
 }
 
 pub fn load_root_pointer() -> Option<PathBuf> {
@@ -292,8 +289,17 @@ impl Library {
     pub fn temp_dir(&self) -> PathBuf {
         self.root.join("Temp")
     }
+    /// Legacy capture folder retained for existing v0.4.x recordings.
     pub fn captures_parent(&self) -> PathBuf {
         self.working_dir.join("Captures")
+    }
+    /// New video clips are stored separately from screenshots.
+    pub fn videos_parent(&self) -> PathBuf {
+        self.working_dir.join("Videos")
+    }
+    /// New screenshots are stored separately from video clips.
+    pub fn screenshots_parent(&self) -> PathBuf {
+        self.working_dir.join("Screenshots")
     }
 
     fn load_rules(&mut self) {
@@ -470,7 +476,12 @@ impl Library {
         let mut found: BTreeMap<String, MediaItem> = BTreeMap::new();
         // Captures live under CaptureLibrary/Captures/<Category>/<Game>/ (older builds wrote
         // them directly under CaptureLibrary); scan both roots.
-        for scan_root in [self.captures_parent(), self.working_dir.clone()] {
+        for scan_root in [
+            self.videos_parent(),
+            self.screenshots_parent(),
+            self.captures_parent(),
+            self.working_dir.clone(),
+        ] {
             if let Ok(categories) = fs::read_dir(&scan_root) {
                 for cat in categories.flatten() {
                     let cat_path = cat.path();
