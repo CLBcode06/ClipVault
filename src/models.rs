@@ -294,18 +294,22 @@ mod tests {
 
     #[test]
     fn preview_fps_and_f8_custom_rate_are_sanitized() {
-        let mut settings = Settings::default();
-        settings.preview_fps = 12;
-        settings.replay_fps = "custom:512".into();
-        let settings = settings.sanitized();
+        let settings = Settings {
+            preview_fps: 12,
+            replay_fps: "custom:512".into(),
+            ..Settings::default()
+        }
+        .sanitized();
         assert_eq!(settings.preview_fps, 15);
         assert_eq!(
             settings.replay_mode().fps,
             crate::capture_mode::FpsSetting::Fixed(512)
         );
 
-        let mut settings = Settings::default();
-        settings.preview_fps = 30;
+        let settings = Settings {
+            preview_fps: 30,
+            ..Settings::default()
+        };
         assert_eq!(settings.sanitized().preview_fps, 30);
     }
 }
