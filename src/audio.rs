@@ -541,20 +541,25 @@ fn source_needs_pump(active: bool, ready_samples: usize, wanted_samples: usize) 
     active && ready_samples < wanted_samples
 }
 
-/// Shared between capture thread and encoder: both microphone and system audio are mixed here.
-/// The encoder calls `next_chunk` in lockstep with frames it writes so audio/video stay aligned.
+/// Audio captured independently of video. The worker owns its WASAPI clients and
+/// continuously drains endpoint packets; consumers only read already-captured PCM.
+struct AudioQueue {
+    samples: std::collections::VecDeque<f32>,
+}
+
+const AUDIO_QUEUE_SECONDS: usize = 3;
+const AUDIO_PRIME_FRAMES: usize = SAMPLE_RATE as usize / 10;
+
 pub struct AudioPipe {
     mic_name: String,
     mic_wanted: bool,
     system_wanted: bool,
-    mic: Option<Stream>,
-    system: Option<Stream>,
-    mic_resampler: Resampler,
-    sys_resampler: Resampler,
+    queue: std::sync::Arc<std::sync::Mutex<AudioQueue>>,
+    stop: std::sync::Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
     pub microphone_ok: AtomicBool,
     pub system_ok: AtomicBool,
     pub error: std::sync::Mutex<Option<String>>,
-    last_emit: Option<std::time::Instant>,
 }
 
 impl AudioPipe {
@@ -563,144 +568,203 @@ impl AudioPipe {
             mic_name: mic_name.to_string(),
             mic_wanted,
             system_wanted,
-            mic: None,
-            system: None,
-            mic_resampler: Resampler::new(),
-            sys_resampler: Resampler::new(),
+            queue: std::sync::Arc::new(std::sync::Mutex::new(AudioQueue {
+                samples: std::collections::VecDeque::new(),
+            })),
+            stop: std::sync::Arc::new(AtomicBool::new(false)),
+            worker: None,
             microphone_ok: AtomicBool::new(false),
             system_ok: AtomicBool::new(false),
             error: std::sync::Mutex::new(None),
-            last_emit: None,
         }
     }
 
-    /// Open endpoints. Returns false when neither requested and available source is usable.
+    /// Start a dedicated MTA worker. WASAPI objects are created, used and dropped on
+    /// that worker; neither the UI nor the video thread polls endpoint buffers.
     pub fn start(&mut self) -> bool {
-        let mut errors = Vec::new();
-        if self.mic_wanted {
-            match open_stream(false, &self.mic_name) {
-                Ok(s) => {
-                    self.mic = Some(s);
-                    self.microphone_ok.store(true, Ordering::Relaxed);
+        if self.worker.is_some() {
+            return self.available();
+        }
+        let mic_name = self.mic_name.clone();
+        let mic_wanted = self.mic_wanted;
+        let system_wanted = self.system_wanted;
+        let queue = self.queue.clone();
+        let stop = self.stop.clone();
+        let mic_ok = std::sync::Arc::new(AtomicBool::new(false));
+        let sys_ok = std::sync::Arc::new(AtomicBool::new(false));
+        let error = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let worker_mic_ok = mic_ok.clone();
+        let worker_sys_ok = sys_ok.clone();
+        let worker_error = error.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+
+        let worker = match std::thread::Builder::new()
+            .name("clipvault-audio-capture".into())
+            .spawn(move || {
+                let mut errors = Vec::new();
+                let mut mic = if mic_wanted {
+                    match open_stream(false, &mic_name) {
+                        Ok(s) => {
+                            worker_mic_ok.store(true, Ordering::Release);
+                            Some(s)
+                        }
+                        Err(e) => {
+                            errors.push(format!("Microphone: {e}"));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let mut system = if system_wanted {
+                    match open_stream(true, "") {
+                        Ok(s) => {
+                            worker_sys_ok.store(true, Ordering::Release);
+                            Some(s)
+                        }
+                        Err(e) => {
+                            errors.push(format!("System audio: {e}"));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                if !errors.is_empty() {
+                    if let Ok(mut slot) = worker_error.lock() {
+                        *slot = Some(errors.join("; "));
+                    }
                 }
-                Err(e) => errors.push(format!("Microphone: {e}")),
-            }
-        }
-        if self.system_wanted {
-            match open_stream(true, "") {
-                Ok(s) => {
-                    self.system = Some(s);
-                    self.system_ok.store(true, Ordering::Relaxed);
+                let active = mic.is_some() || system.is_some();
+                let _ = ready_tx.send(active);
+                if !active {
+                    return;
                 }
-                Err(e) => errors.push(format!("System audio: {e}")),
+
+                let mut mic_rs = Resampler::new();
+                let mut sys_rs = Resampler::new();
+                let max_samples = SAMPLE_RATE as usize * AUDIO_QUEUE_SECONDS * CHANNELS;
+                while !stop.load(Ordering::Acquire) {
+                    if let Some(stream) = mic.as_mut() {
+                        stream.pump(&mut mic_rs, None);
+                        mic_rs.canonicalize();
+                    }
+                    if let Some(stream) = system.as_mut() {
+                        stream.pump(&mut sys_rs, None);
+                        sys_rs.canonicalize();
+                    }
+
+                    // Only mix samples for which every enabled endpoint has data. This
+                    // avoids inserting a block of silence just because one endpoint's
+                    // next WASAPI packet has not arrived yet.
+                    let ready_frames = match (mic.is_some(), system.is_some()) {
+                        (true, true) => (mic_rs.fifo.len().min(sys_rs.fifo.len())) / CHANNELS,
+                        (true, false) => mic_rs.fifo.len() / CHANNELS,
+                        (false, true) => sys_rs.fifo.len() / CHANNELS,
+                        (false, false) => 0,
+                    };
+                    if ready_frames > 0 {
+                        let mut mixed = Vec::with_capacity(ready_frames * CHANNELS);
+                        for _ in 0..ready_frames {
+                            let (ml, mr) = if mic.is_some() {
+                                (mic_rs.fifo.pop_front().unwrap_or(0.0),
+                                 mic_rs.fifo.pop_front().unwrap_or(0.0))
+                            } else { (0.0, 0.0) };
+                            let (sl, sr) = if system.is_some() {
+                                (sys_rs.fifo.pop_front().unwrap_or(0.0),
+                                 sys_rs.fifo.pop_front().unwrap_or(0.0))
+                            } else { (0.0, 0.0) };
+                            mixed.push((ml + sl).clamp(-1.0, 1.0));
+                            mixed.push((mr + sr).clamp(-1.0, 1.0));
+                        }
+                        if let Ok(mut q) = queue.lock() {
+                            q.samples.extend(mixed);
+                            if q.samples.len() > max_samples {
+                                let excess = q.samples.len() - max_samples;
+                                // Keep stereo frame alignment when trimming old backlog.
+                                let drop = excess + (excess % CHANNELS);
+                                q.samples.drain(..drop.min(q.samples.len()));
+                            }
+                        }
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                }
+                // Drop WASAPI clients on the same worker that created and used them.
+                drop(mic.take());
+                drop(system.take());
+            }) {
+            Ok(handle) => handle,
+            Err(e) => {
+                if let Ok(mut slot) = self.error.lock() {
+                    *slot = Some(format!("Audio worker could not start: {e}"));
+                }
+                return false;
             }
+        };
+
+        self.worker = Some(worker);
+        let active = ready_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false);
+        self.microphone_ok.store(mic_ok.load(Ordering::Acquire), Ordering::Release);
+        self.system_ok.store(sys_ok.load(Ordering::Acquire), Ordering::Release);
+        if let Ok(mut own) = self.error.lock() {
+            *own = error.lock().ok().and_then(|e| e.clone());
         }
-        // Prime the resamplers so the first video samples are not silence.
-        // Bounded priming: up to ~60 ms worth of audio.
-        if self.mic.is_some() || self.system.is_some() {
-            self.pump(Some(Duration::from_millis(30)));
-        }
-        if !errors.is_empty() {
-            for e in &errors {
-                crate::log::warn(format!("Audio capture: {e}"));
+        if !active {
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
             }
-            if let Ok(mut slot) = self.error.lock() {
-                *slot = Some(errors.join("; "));
-            }
+            return false;
         }
-        self.mic.is_some() || self.system.is_some()
+
+        // Give endpoints a short opportunity to prime the queue before the first video tick.
+        let prime_deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < prime_deadline {
+            let ready = self.queue.lock().map(|q| q.samples.len() / CHANNELS).unwrap_or(0);
+            if ready >= AUDIO_PRIME_FRAMES {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        true
     }
 
-    /// Pump both endpoints and fill the canonical FIFOs with newly captured audio.
-    fn pump(&mut self, wait: Option<Duration>) {
-        if let Some(mic) = self.mic.as_mut() {
-            mic.pump(&mut self.mic_resampler, wait);
-        }
-        if let Some(sys) = self.system.as_mut() {
-            sys.pump(&mut self.sys_resampler, wait);
-        }
-        self.mic_resampler.canonicalize();
-        self.sys_resampler.canonicalize();
-    }
-
-    /// Poll only sources that are short of the next encoder chunk. Runtime polling is
-    /// non-blocking: waiting for WASAPI packets here stalls the video capture thread.
-    fn pump_missing(&mut self, want_pcm: usize) {
-        if source_needs_pump(self.mic.is_some(), self.mic_resampler.fifo.len(), want_pcm) {
-            if let Some(mic) = self.mic.as_mut() {
-                mic.pump(&mut self.mic_resampler, None);
-                self.mic_resampler.canonicalize();
-            }
-        }
-        if source_needs_pump(
-            self.system.is_some(),
-            self.sys_resampler.fifo.len(),
-            want_pcm,
-        ) {
-            if let Some(sys) = self.system.as_mut() {
-                sys.pump(&mut self.sys_resampler, None);
-                self.sys_resampler.canonicalize();
-            }
-        }
-    }
-
-    /// Get exactly `frames` stereo 48 kHz samples (interleaved L,R). If no new endpoint packet
-    /// arrived, synthesize real-time silence rather than starving the encoder.
+    /// Return exactly the requested number of interleaved stereo samples. This method
+    /// never calls WASAPI, sleeps, or waits for the capture worker.
     pub fn next_chunk(&mut self, frames: usize) -> Vec<f32> {
-        if self.mic.is_none() && self.system.is_none() {
-            // Guarantee alignment by maintaining a silence track even if a source failed.
-            return vec![0.0f32; frames * CHANNELS];
-        }
-        let want_pcm = frames * CHANNELS;
-        // Each active source needs a full chunk of its own. Adding the two FIFO lengths
-        // together can hide an underrun (e.g. 400 mic + 400 system samples for an 800-sample
-        // chunk), which then inserts silence into both halves of the mixed output.
-        self.pump_missing(want_pcm);
-        // Make sure both resamplers have a full chunk (pad with silence if they lag).
-        let mic = self.mic_resampler.take(frames);
-        let sys = self.sys_resampler.take(frames);
-        let mut out = Vec::with_capacity(want_pcm);
-        for i in 0..want_pcm {
-            out.push((mic[i] + sys[i]).clamp(-1.0, 1.0));
-        }
-        let now = std::time::Instant::now();
-        if let Some(last) = self.last_emit {
-            let dt = now.duration_since(last).as_millis() as i64;
-            let expected = (frames as i64 * 1000) / SAMPLE_RATE as i64;
-            if dt < expected - 4 && dt > 0 {
-                std::thread::sleep(std::time::Duration::from_millis((expected - dt) as u64));
-            }
-        }
-        self.last_emit = Some(now);
-        out
+        self.next_chunk_now(frames)
     }
 
-    /// Like `next_chunk`, but without the real-time pacing sleep: the caller (live recorder)
-    /// drives the cadence from its own wall-clock timestamps.
     pub fn next_chunk_now(&mut self, frames: usize) -> Vec<f32> {
-        if self.mic.is_none() && self.system.is_none() {
-            return vec![0.0f32; frames * CHANNELS];
+        let want = frames.saturating_mul(CHANNELS);
+        let mut out = Vec::with_capacity(want);
+        if let Ok(mut q) = self.queue.lock() {
+            let take = want.min(q.samples.len());
+            out.extend(q.samples.drain(..take));
         }
-        let want_pcm = frames * CHANNELS;
-        // Each active source needs a full chunk of its own. Adding the two FIFO lengths
-        // together can hide an underrun (e.g. 400 mic + 400 system samples for an 800-sample
-        // chunk), which then inserts silence into both halves of the mixed output.
-        self.pump_missing(want_pcm);
-        let mic = self.mic_resampler.take(frames);
-        let sys = self.sys_resampler.take(frames);
-        let mut out = Vec::with_capacity(want_pcm);
-        for i in 0..want_pcm {
-            out.push((mic[i] + sys[i]).clamp(-1.0, 1.0));
-        }
-        self.last_emit = Some(std::time::Instant::now());
+        // Keep the encoder clock moving if the OS/device genuinely under-runs. Crucially,
+        // this padding is local to the consumer and never blocks video or capture.
+        out.resize(want, 0.0);
         out
     }
 
     pub fn available(&self) -> bool {
-        self.mic.is_some() || self.system.is_some()
+        self.microphone_ok.load(Ordering::Acquire)
+            || self.system_ok.load(Ordering::Acquire)
     }
+
     pub fn error_text(&self) -> Option<String> {
         self.error.lock().ok().and_then(|x| x.clone())
+    }
+}
+
+impl Drop for AudioPipe {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            // The worker polls non-blockingly, so shutdown should be prompt.
+            let _ = worker.join();
+        }
     }
 }
 
