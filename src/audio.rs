@@ -702,7 +702,8 @@ impl AudioPipe {
                                 let excess = q.samples.len() - max_samples;
                                 // Keep stereo frame alignment when trimming old backlog.
                                 let drop = excess + (excess % CHANNELS);
-                                q.samples.drain(..drop.min(q.samples.len()));
+                                let drain_count = drop.min(q.samples.len());
+                                q.samples.drain(..drain_count);
                             }
                         }
                     } else {
