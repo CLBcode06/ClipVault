@@ -3213,7 +3213,9 @@ fn close_preview(st: &mut AppState) {
         let mut p = ps.player;
         p.set_playing(false);
     }
-    st.selected = None;
+    if let Some(id) = st.selected.take() {
+        st.preview_images.remove(&id);
+    }
 }
 
 fn schedule_repaint(hwnd: HWND) {
@@ -6971,7 +6973,7 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
                 &path,
                 (vw - d.sc(8)).max(1) as u32,
                 (viewer_h - d.sc(8)).max(1) as u32,
-                false,
+                true,
             );
             st.preview_images.insert(item.id.clone(), decoded.clone());
             decoded
