@@ -711,6 +711,8 @@ impl AudioPipe {
             *own = error.lock().ok().and_then(|e| e.clone());
         }
         if !active {
+            // A startup timeout must also stop a worker that may still be opening an endpoint.
+            self.stop.store(true, Ordering::Release);
             if let Some(worker) = self.worker.take() {
                 let _ = worker.join();
             }
