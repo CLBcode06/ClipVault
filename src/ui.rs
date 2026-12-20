@@ -256,6 +256,7 @@ pub struct AppState {
     preview_images: HashMap<String, Option<Thumb>>,
     render: Option<RenderState>,
     last_size: (i32, i32),
+    last_background_tick: std::time::Instant,
     hotkeys: [bool; 4],
     /// Per-shortcut registration failure reason (None = registered).
     hotkey_errors: [Option<String>; 4],
@@ -799,6 +800,7 @@ impl AppState {
             preview_images: HashMap::new(),
             render: None,
             last_size: (0, 0),
+            last_background_tick: std::time::Instant::now(),
             hotkeys: [false; 4],
             hotkey_errors: [None, None, None, None],
             capture_access: winrt::probe_capture_access(),
@@ -832,7 +834,7 @@ impl AppState {
             ),
             (
                 FieldKey::CustomFpsReplay,
-                custom_fps_text(s.replay_mode().fps),
+                custom_replay_fps_text(s.replay_mode().fps),
             ),
             (FieldKey::ClipKey, s.shortcut_clip.clone()),
             (FieldKey::RecordKey, s.shortcut_record.clone()),
@@ -1445,6 +1447,20 @@ mod tests {
 }
 
 /// Text shown in the custom-FPS box: the number for a non-preset fixed rate, empty otherwise.
+fn replay_fps_to_string(fps: crate::capture_mode::FpsSetting) -> String {
+    match fps {
+        crate::capture_mode::FpsSetting::Fixed(n) if [10, 15, 30].contains(&n) => n.to_string(),
+        crate::capture_mode::FpsSetting::Fixed(n) => format!("custom:{n}"),
+        crate::capture_mode::FpsSetting::Unlimited => "15".into(),
+    }
+}
+fn custom_replay_fps_text(fps: crate::capture_mode::FpsSetting) -> String {
+    match fps {
+        crate::capture_mode::FpsSetting::Fixed(n) if ![10, 15, 30].contains(&n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
 fn custom_fps_text(fps: crate::capture_mode::FpsSetting) -> String {
     match fps {
         crate::capture_mode::FpsSetting::Fixed(n)
@@ -1514,10 +1530,10 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                 st.draft().replay_mode().fps
             };
             match crate::capture_mode::validate_custom_fps(&text) {
-                Ok(n) => {
+                Ok(n) if record || n <= 120 => {
                     let fps = crate::capture_mode::FpsSetting::Fixed(n);
                     if fps != old {
-                        let s = crate::capture_mode::fps_to_string(fps);
+                        let s = if record { crate::capture_mode::fps_to_string(fps) } else { replay_fps_to_string(fps) };
                         let d = st.draft_mut();
                         if record {
                             d.record_fps = s;
@@ -1531,8 +1547,12 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                         f.buffer = n.to_string();
                     }
                 }
+                Ok(_) => {
+                    st.error("Replay clip frame rate must be between 1 and 120 FPS.");
+                    if let Some(f) = st.fields.get_mut(&key) { f.buffer = custom_replay_fps_text(old); }
+                }
                 Err(msg) => {
-                    st.error(msg);
+                    st.error(if record { msg } else { msg.replace("512", "120") });
                     if let Some(f) = st.fields.get_mut(&key) {
                         f.buffer = custom_fps_text(old);
                     }
@@ -2004,7 +2024,7 @@ fn run_action(st: &mut AppState, action: Action) {
                 d.replay_mode().fps
             };
             if cur != fps {
-                let s = crate::capture_mode::fps_to_string(fps);
+                let s = if record { crate::capture_mode::fps_to_string(fps) } else { replay_fps_to_string(fps) };
                 let d = st.draft_mut();
                 if record {
                     d.record_fps = s.clone();
@@ -2786,7 +2806,8 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
         let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-        let _ = SetTimer(Some(hwnd), TIMER_TICK, 250, None);
+        // A 16 ms UI cadence keeps video presentation close to 60 Hz.
+        let _ = SetTimer(Some(hwnd), TIMER_TICK, 16, None);
         *TRAY_ICON.lock().unwrap() = icon.0 as isize;
         *TRAY_HWND.lock().unwrap() = hwnd.0 as usize as u64;
         let _tray_ok = tray_add(hwnd, icon.0 as isize);
@@ -2862,12 +2883,15 @@ unsafe extern "system" fn wnd_proc(
         WM_ERASEBKGND => LRESULT(1),
         WM_TIMER if wparam.0 == TIMER_TICK => {
             let refresh_needed = with_state(|st| {
-                st.engine.tick();
                 let mut changed = drain_thumbs(st);
-                let before = st.snapshot.clone();
-                st.engine.refresh_target();
-                st.engine.sync_replay_buffer_with_target();
-                if st.shot_mode_none() {
+                // Keep slower capture/library polling off the video presentation cadence.
+                if st.last_background_tick.elapsed() >= std::time::Duration::from_millis(250) {
+                    st.last_background_tick = std::time::Instant::now();
+                    st.engine.tick();
+                    let before = st.snapshot.clone();
+                    st.engine.refresh_target();
+                    st.engine.sync_replay_buffer_with_target();
+                    if st.shot_mode_none() {
                     let snap = st.engine.snapshot();
                     let cols = (
                         snap.target.title.clone(),
@@ -2890,6 +2914,7 @@ unsafe extern "system" fn wnd_proc(
                     if cols != old_cols {
                         st.refresh();
                         changed = true;
+                    }
                     }
                 }
                 if st
@@ -6492,21 +6517,11 @@ fn fps_mode_row(
         &d.fonts.tiny,
         MUTED,
     );
-    let presets: Vec<u32> = if record {
-        FPS_PRESETS.to_vec()
-    } else {
-        let mut v = vec![crate::capture_mode::LEGACY_REPLAY_FPS];
-        v.extend_from_slice(&FPS_PRESETS);
-        v
-    };
+    let presets: Vec<u32> = if record { FPS_PRESETS.to_vec() } else { vec![10, 15, 30] };
     let labels: Vec<String> = presets
         .iter()
         .map(|n| {
-            if *n == crate::capture_mode::LEGACY_REPLAY_FPS && !record {
-                "15".to_string()
-            } else {
-                n.to_string()
-            }
+            n.to_string()
         })
         .collect();
     let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
@@ -6531,7 +6546,7 @@ fn fps_mode_row(
         FieldKey::CustomFpsReplay
     };
     d.text(
-        "Custom (1-512)",
+        if record { "Custom (1-512)" } else { "Custom (1-120)" },
         control_x,
         row2,
         d.sc(104),
@@ -6561,10 +6576,10 @@ fn fps_mode_row(
         true,
     );
     let note = if let FpsSetting::Fixed(n) = fps {
-        if FPS_PRESETS.contains(&n) || (n == 15 && !record) {
+        if if record { FPS_PRESETS.contains(&n) } else { [10, 15, 30].contains(&n) } {
             "Higher is smoother but uses more CPU and disk."
         } else {
-            "Custom fixed rate (1 to 512). Values outside that range are rejected."
+            if record { "Custom fixed rate (1 to 512). Values outside that range are rejected." } else { "Custom fixed rate (1 to 120). Values outside that range are rejected." }
         }
     } else {
         "Higher is smoother but uses more CPU and disk."
