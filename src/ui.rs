@@ -1728,6 +1728,8 @@ fn set_toggle(st: &mut AppState, key: u8, val: bool) {
         4 => d.auto_delete = val,
         5 => d.start_with_windows = val,
         6 => d.clip_any_target = val,
+        7 => d.close_to_tray = val,
+        8 => d.confirm_exit_while_recording = val,
         _ => {}
     }
     st.settings_dirty = true;
@@ -2601,6 +2603,10 @@ fn tray_command(hwnd: HWND, id: u32) {
     let Some(st) = with_state(|st| {
         match id {
             1 => show_main_window(st, hwnd),
+            6 => {
+                st.tab = Tab::Settings;
+                show_main_window(st, hwnd);
+            },
             2 => {
                 let was_recording = st.snapshot.recording;
                 toggle_record(st);
@@ -2646,6 +2652,8 @@ fn handle_tray_message(hwnd: HWND) {
             1,
             &windows::core::HSTRING::from("Open ClipVault"),
         );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, 6, &windows::core::HSTRING::from("Settings"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
@@ -3257,8 +3265,11 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
-            // With a tray icon, the close button minimizes to the tray unless ClipVault is exiting.
-            let exiting = with_state(|st| st.exit_requested).unwrap_or(false);
+            // The close button follows the user's close-to-tray preference. Explicit tray Exit
+            // always exits, even when close-to-tray is enabled.
+            let exiting = with_state(|st| {
+                st.exit_requested || !st.snapshot.settings.close_to_tray
+            }).unwrap_or(true);
             if exiting {
                 let was_recording = with_state(|st| {
                     if st.snapshot.recording {
@@ -3297,7 +3308,7 @@ unsafe extern "system" fn wnd_proc(
                 with_state(|st| st.snapshot.recording || st.settings_dirty).unwrap_or(false);
             if recording_or_dirty {
                 let proceed = with_state(|st| {
-                    if st.snapshot.recording {
+                    if st.snapshot.recording && st.snapshot.settings.confirm_exit_while_recording {
                         let msg = windows::core::HSTRING::from("A recording is still running. Stop it, save the clip, and exit ClipVault?");
                         unsafe { return MessageBoxW(Some(hwnd), &msg, &windows::core::HSTRING::from("ClipVault"), MB_YESNO | windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION) == IDYES; }
                     }
@@ -6207,7 +6218,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
     y += sec1_h + d.sc(14);
 
     // --- Storage ---
-    let sec2_h = d.sc(232);
+    let sec2_h = d.sc(390);
     if y + sec2_h > body_top && y < body_top + body_h {
         d.card(x, y, w, sec2_h, PANEL, BORDER, 13);
         let mut sy = y + d.sc(16);
@@ -6318,16 +6329,33 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             4,
         );
         ty += d.sc(6);
+        ty = toggle_row(
+            st, d, cx, ty, cw,
+            "Start ClipVault with Windows",
+            "Register this app for the current Windows user only",
+            draft.start_with_windows, 5,
+        );
+        ty = toggle_row(
+            st, d, cx, ty, cw,
+            "Close to system tray",
+            "Keep recording and replay capture running when the window is closed",
+            draft.close_to_tray, 7,
+        );
+        ty = toggle_row(
+            st, d, cx, ty, cw,
+            "Confirm exit while recording",
+            "Ask before stopping an active recording and exiting",
+            draft.confirm_exit_while_recording, 8,
+        );
         d.text(
             &format!("Active library: {}", st.snapshot.root),
             cx,
-            ty,
+            ty + d.sc(2),
             cw,
             d.sc(18),
             &d.fonts.tiny,
             MUTED_2,
         );
-        let _ = ty;
     }
     y += sec2_h + d.sc(14);
 
