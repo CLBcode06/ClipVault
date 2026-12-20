@@ -3294,19 +3294,15 @@ unsafe extern "system" fn wnd_proc(
                 })
                 .unwrap_or(false);
                 if was_recording {
-                    // Give the finalizer a moment so an active recording is not lost on exit.
+                    // Wait for this stop operation to finish. Checking whether *any* old clip
+                    // exists can return immediately and terminate the process before this clip
+                    // has been finalized.
                     let wait = std::time::Instant::now();
-                    while wait.elapsed() < std::time::Duration::from_millis(2500) {
-                        let saved = with_state(|st| {
-                            st.engine
-                                .snapshot()
-                                .library
-                                .items
-                                .iter()
-                                .any(|i| i.kind == "clip")
-                        })
-                        .unwrap_or(false);
-                        if saved {
+                    while wait.elapsed() < std::time::Duration::from_secs(30) {
+                        let finished = with_state(|st| {
+                            st.engine.snapshot().status != "Finishing clip…"
+                        }).unwrap_or(true);
+                        if finished {
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(100));
