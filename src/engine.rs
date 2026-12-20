@@ -626,6 +626,10 @@ impl Engine {
                     b.clear();
                 }
             }
+            // Start the frame-time budget before audio/capture/encoding work. If we start the
+            // clock only after JPEG compression, all of that work is added on top of the requested
+            // interval and a nominal 60 fps replay can run substantially slower.
+            crate::sync::lock(&buffer).mark_capture_started();
             let now_us = clock_start.elapsed().as_micros() as u64;
             // Audio for this frame: one nominal chunk at a fixed rate, or the real elapsed
             // samples at Unlimited (bounded to one second so a stall cannot balloon a chunk).
