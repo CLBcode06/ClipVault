@@ -61,6 +61,9 @@ impl Engine {
         for warning in &lib.load_warnings {
             crate::log::warn(warning);
         }
+        if let Err(e) = crate::startup::apply(lib.settings.start_with_windows) {
+            crate::log::warn(format!("Could not synchronise Windows startup registration: {e:#}"));
+        }
         let status = if lib.load_warnings.is_empty() {
             "Ready. Your foreground game is detected automatically.".to_string()
         } else {
@@ -77,7 +80,7 @@ impl Engine {
             recording_stop_note: Mutex::new(None),
             replay_buffer: Mutex::new(None),
             replay_encoded_buffer: Mutex::new(None),
-            replay_memory: ReplayMemory::new(crate::replay::DEFAULT_MEMORY_BUDGET_BYTES),
+            replay_memory: ReplayMemory::new(crate::replay_memory::recommended_budget_bytes()),
             replay_started_ms: AtomicU64::new(0),
             replay_fps: AtomicU64::new(30),
             replay_audio: Mutex::new(None),
@@ -262,11 +265,15 @@ impl Engine {
             .take(72)
             .collect::<String>();
         let slug = slugify(&display);
-        let cat_dir = match category.as_str() {
-            "Games" | "Desktop" | "Browser" | "Applications" | "Other" => category.as_str(),
-            _ => "Other",
+        // Keep the media tree simple and predictable: known games get their own folder;
+        // anything not confidently identified as a game goes into Other.
+        let cat_dir = if category == "Games" { "Games" } else { "Other" };
+        let media_root = if kind == "screenshot" {
+            lib.screenshots_parent()
+        } else {
+            lib.videos_parent()
         };
-        let dir = lib.captures_parent().join(cat_dir).join(&slug);
+        let dir = media_root.join(cat_dir).join(&slug);
         let _ = std::fs::create_dir_all(&dir);
         let stem = format!(
             "{}_{}vault",
@@ -307,12 +314,9 @@ impl Engine {
     ) -> Result<MediaItem> {
         let id = lib.new_id(if kind == "screenshot" { "shot" } else { "clip" });
         let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        let inside_captures = path
-            .strip_prefix(lib.captures_parent())
-            .ok()
-            .map(|rel| format!("Captures/{}", rel.to_string_lossy().replace('\\', "/")));
-        let file_rel =
-            inside_captures.unwrap_or_else(|| lib.rel_from_root(path).replace('\\', "/"));
+        // Persist paths relative to the configured media root. Legacy Captures/ paths
+        // remain valid and are not moved or rewritten during upgrade.
+        let file_rel = lib.rel_from_root(path).replace('\\', "/");
         let item = MediaItem {
             id,
             title: path
@@ -774,9 +778,7 @@ impl Engine {
                 std::thread::sleep(Duration::from_millis(30));
                 continue;
             }
-            if !unlimited {
-                // No is_due on encoded buffer; pace by nominal fps.
-            }
+            let frame_started = std::time::Instant::now();
             since_target_check += 1;
             if since_target_check >= target_check_frames {
                 since_target_check = 0;
@@ -794,27 +796,40 @@ impl Engine {
                     let w = (rect.right - rect.left).max(2) as u32;
                     let h = (rect.bottom - rect.top).max(2) as u32;
                     let (nw, nh) = crate::capture_mode::output_size(w, h, &mode);
-                    if nw != video_enc.width() || nh != video_enc.height() {
-                        if let (Ok(ve), Ok(ae)) = (
-                            VideoEncoder::new(nw, nh, nominal_fps, bitrate, true),
-                            AudioEncoder::new(24_000 * 8),
-                        ) {
-                            if ve.is_hardware() {
-                                video_enc = ve;
-                                audio_enc = ae;
-                                sequence_header = video_enc.sequence_header().to_vec();
-                                let mut b = crate::sync::lock(&buffer);
-                                b.clear();
-                                b.set_codec_config(
-                                    video_enc.sequence_header(),
-                                    &audio_enc.user_data(),
-                                );
-                            } else {
-                                crate::log::warn(format!(
-                                    "Replay buffer: ignoring software H.264 encoder '{}' on target change; a hardware encoder is required",
-                                    ve.name()
-                                ));
-                            }
+                    // A target switch is a new media timeline even when the new target has
+                    // identical dimensions. Recreate BOTH encoders unconditionally so delayed
+                    // samples, timestamps and codec state from the previous target cannot leak
+                    // into the next clip.
+                    match (
+                        VideoEncoder::new(nw, nh, nominal_fps, bitrate, true),
+                        AudioEncoder::new(24_000 * 8),
+                    ) {
+                        (Ok(ve), Ok(ae)) if ve.is_hardware() => {
+                            video_enc = ve;
+                            audio_enc = ae;
+                            sequence_header = video_enc.sequence_header().to_vec();
+                            let mut b = crate::sync::lock(&buffer);
+                            b.clear();
+                            b.set_codec_config(
+                                video_enc.sequence_header(),
+                                &audio_enc.user_data(),
+                            );
+                        }
+                        (Ok(ve), Ok(_)) => {
+                            crate::log::error(format!(
+                                "Replay target changed, but replacement encoder '{}' is not hardware accelerated",
+                                ve.name()
+                            ));
+                        }
+                        (Err(e), _) => {
+                            crate::log::error(format!(
+                                "Could not recreate video encoder after replay target change: {e:#}"
+                            ));
+                        }
+                        (_, Err(e)) => {
+                            crate::log::error(format!(
+                                "Could not recreate audio encoder after replay target change: {e:#}"
+                            ));
                         }
                     }
                     capture = Self::open_replay_capture(&current_target, &s, &mode);
@@ -880,7 +895,7 @@ impl Engine {
                 }
                 // Encode video. The encoder's own timestamps are kept (they are monotonic and
                 // already account for reordering); the ring rebases them when drained.
-                let encoded = video_enc.encode(&f.bgra, f.stride);
+                let encoded = video_enc.encode_at(&f.bgra, f.stride, pts_100ns);
                 // Hardware encoders deliver the SPS/PPS only after the first stream-change
                 // negotiation, so keep the ring's codec config in sync with the encoder.
                 if video_enc.sequence_header() != sequence_header.as_slice() {
@@ -888,30 +903,91 @@ impl Engine {
                     let mut b = crate::sync::lock(&buffer);
                     b.set_codec_config(&sequence_header, &audio_enc.user_data());
                 }
-                if let Ok(vid_samples) = encoded {
-                    let mut b = crate::sync::lock(&buffer);
-                    for sample in vid_samples {
-                        b.push_video(sample);
+                match encoded {
+                    Ok(vid_samples) => {
+                        let mut b = crate::sync::lock(&buffer);
+                        for sample in vid_samples {
+                            b.push_video(sample);
+                        }
                     }
-                    drop(b);
-                }
-                // Encode audio with its own timeline so A/V stay paired.
-                if let Ok(aud_samples) = audio_enc.encode(&pcm16) {
-                    let mut b = crate::sync::lock(&buffer);
-                    for sample in aud_samples {
-                        b.push_audio(sample);
+                    Err(e) => {
+                        crate::log::error(format!(
+                            "Replay video encoder failed; attempting recovery: {e:#}"
+                        ));
+                        // Samples from a failed MFT session may be incomplete or out of order.
+                        // Drop the current GOP before attempting to resume.
+                        crate::sync::lock(&buffer).clear();
+                        match VideoEncoder::new(
+                            video_enc.width(),
+                            video_enc.height(),
+                            nominal_fps,
+                            bitrate,
+                            true,
+                        ) {
+                            Ok(replacement) if replacement.is_hardware() => {
+                                video_enc = replacement;
+                                sequence_header = video_enc.sequence_header().to_vec();
+                                let mut b = crate::sync::lock(&buffer);
+                                b.clear();
+                                b.set_codec_config(
+                                    video_enc.sequence_header(),
+                                    &audio_enc.user_data(),
+                                );
+                                crate::log::info("Replay video encoder recovered");
+                            }
+                            Ok(replacement) => crate::log::error(format!(
+                                "Replay video recovery refused software encoder '{}'",
+                                replacement.name()
+                            )),
+                            Err(recovery) => crate::log::error(format!(
+                                "Replay video encoder recovery failed: {recovery:#}"
+                            )),
+                        }
                     }
-                    drop(b);
                 }
-                let _ = pts_100ns;
+                // Encode audio with its own timeline so A/V stay paired. Never silently discard
+                // an encoder error: clear the ring because it can no longer guarantee continuity.
+                match audio_enc.encode_at(&pcm16, pts_100ns) {
+                    Ok(aud_samples) => {
+                        let mut b = crate::sync::lock(&buffer);
+                        for sample in aud_samples {
+                            b.push_audio(sample);
+                        }
+                    }
+                    Err(e) => {
+                        crate::log::error(format!(
+                            "Replay audio encoder failed; attempting recovery: {e:#}"
+                        ));
+                        match AudioEncoder::new(24_000 * 8) {
+                            Ok(replacement) => {
+                                audio_enc = replacement;
+                                let mut b = crate::sync::lock(&buffer);
+                                b.clear();
+                                b.set_codec_config(
+                                    video_enc.sequence_header(),
+                                    &audio_enc.user_data(),
+                                );
+                                crate::log::info("Replay audio encoder recovered");
+                            }
+                            Err(recovery) => crate::log::error(format!(
+                                "Replay audio encoder recovery failed: {recovery:#}"
+                            )),
+                        }
+                    }
+                }
                 if unlimited {
                     last_pts_us = now_us;
                 }
-            } else {
-                std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
             }
+            // Pace against the start of the capture/encode cycle. Sleeping a full frame
+            // interval after the work made the real cadence slower than the configured FPS
+            // and accumulated A/V drift under load.
             if !unlimited {
-                std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
+                let frame_period = Duration::from_secs_f64(1.0 / nominal_fps as f64);
+                let remaining = frame_period.saturating_sub(frame_started.elapsed());
+                if !remaining.is_zero() {
+                    std::thread::sleep(remaining);
+                }
             }
         }
     }
@@ -980,39 +1056,41 @@ impl Engine {
             self.set_status("A clip is already being saved - please wait for it to finish");
             return false;
         }
-        // Check that there is enough footage before draining so a rejected F8 does not discard
-        // the live buffer.
-        let frames_ready = {
-            let b = crate::sync::lock(&self.replay_buffer);
-            b.as_ref()
-                .map(|buf| crate::sync::lock(buf).frame_count())
-                .unwrap_or(0)
+        // Hold the outer Option lock while checking and draining. The previous two-lock
+        // sequence allowed stop_replay_buffer() to replace the buffer with None between the
+        // readiness check and drain, turning a normal target/settings transition into a panic.
+        let drain_result = {
+            let buffer = crate::sync::lock(&self.replay_buffer);
+            match buffer.as_ref() {
+                Some(buf) => {
+                    let mut buf = crate::sync::lock(buf);
+                    let frames_ready = buf.frame_count();
+                    if frames_ready < 2 {
+                        Err(Some(buf.current_seconds()))
+                    } else {
+                        Ok(buf.drain())
+                    }
+                }
+                None => Err(None),
+            }
         };
-        if frames_ready == 0 {
-            self.replay_save_gate.release();
-            self.set_status("Replay buffer is not ready yet - try again in a moment");
-            return false;
-        }
-        if frames_ready < 2 {
-            let secs = {
-                let b = crate::sync::lock(&self.replay_buffer);
-                b.as_ref()
-                    .map(|buf| crate::sync::lock(buf).current_seconds())
-                    .unwrap_or(0.0)
-            };
-            self.replay_save_gate.release();
-            self.set_status(format!(
-                "Replay buffer is still filling ({:.1}s of {}s) - try again",
-                secs,
-                self.active_settings().max_clip_seconds
-            ));
-            return false;
-        }
-        let drain = {
-            let b = crate::sync::lock(&self.replay_buffer);
-            b.as_ref().map(|buf| crate::sync::lock(buf).drain())
-        }
-        .expect("replay buffer existed above");
+        let drain = match drain_result {
+            Ok(drain) => drain,
+            Err(Some(secs)) => {
+                self.replay_save_gate.release();
+                self.set_status(format!(
+                    "Replay buffer is still filling ({:.1}s of {}s) - try again",
+                    secs,
+                    self.active_settings().max_clip_seconds
+                ));
+                return false;
+            }
+            Err(None) => {
+                self.replay_save_gate.release();
+                self.set_status("Replay buffer stopped before the clip could be captured - try again");
+                return false;
+            }
+        };
         let s = self.active_settings();
         // Use the target the buffered footage actually came from rather than whatever window is
         // focused when F8 is pressed (usually ClipVault itself for the in-app button).
@@ -1079,27 +1157,40 @@ impl Engine {
             self.set_status("A clip is already being saved - please wait for it to finish");
             return false;
         }
-        let ready = {
-            let b = crate::sync::lock(&self.replay_encoded_buffer);
-            b.as_ref().map(|buf| {
-                let b = crate::sync::lock(buf);
-                (b.video_count(), b.has_keyframe(), b.current_seconds())
-            })
+        // As with the JPEG path, keep the outer Option lock held from readiness check
+        // through drain so a concurrent stop/target change cannot invalidate the buffer.
+        let drain_result = {
+            let buffer = crate::sync::lock(&self.replay_encoded_buffer);
+            match buffer.as_ref() {
+                Some(buf) => {
+                    let mut buf = crate::sync::lock(buf);
+                    let frames = buf.video_count();
+                    let has_key = buf.has_keyframe();
+                    let secs = buf.current_seconds();
+                    if frames < 2 || !has_key {
+                        Err(secs)
+                    } else {
+                        Ok(buf.drain())
+                    }
+                }
+                None => return {
+                    self.replay_save_gate.release();
+                    self.set_status("Replay buffer stopped before the clip could be captured - try again");
+                    false
+                },
+            }
         };
-        let (frames, has_key, secs) = ready.unwrap_or((0, false, 0.0));
-        if frames < 2 || !has_key {
-            self.replay_save_gate.release();
-            self.set_status(format!(
-                "Replay buffer is still filling ({secs:.1}s of {}s) - try again",
-                self.active_settings().max_clip_seconds
-            ));
-            return false;
-        }
-        let drain = {
-            let b = crate::sync::lock(&self.replay_encoded_buffer);
-            b.as_ref().map(|buf| crate::sync::lock(buf).drain())
-        }
-        .expect("encoded buffer existed above");
+        let drain = match drain_result {
+            Ok(drain) => drain,
+            Err(secs) => {
+                self.replay_save_gate.release();
+                self.set_status(format!(
+                    "Replay buffer is still filling ({secs:.1}s of {}s) - try again",
+                    self.active_settings().max_clip_seconds
+                ));
+                return false;
+            }
+        };
         let s = self.active_settings();
         let target = crate::sync::lock(&self.replay_target)
             .clone()
@@ -1358,10 +1449,14 @@ impl Engine {
         let ordered = s.sanitized();
         {
             let mut lib = crate::sync::lock(&self.lib);
-            if let Err(e) = lib.save_settings(ordered) {
+            if let Err(e) = lib.save_settings(ordered.clone()) {
                 crate::log::error(format!("Settings could not be saved: {e:#}"));
                 return Err(e);
             }
+        }
+        if let Err(e) = crate::startup::apply(ordered.start_with_windows) {
+            crate::log::error(format!("Could not update Windows startup registration: {e:#}"));
+            return Err(e);
         }
         self.set_status("Settings saved");
         Ok(self.snapshot())

@@ -153,6 +153,7 @@ enum Action {
     CardMenu(String),
     SaveSettings,
     PickRoot,
+    ResetRoot,
     ResetGames,
     SetEncoder(String),
     /// Frame rate for F8 (false) or F9 (true) from the preset / unlimited chips.
@@ -1728,6 +1729,8 @@ fn set_toggle(st: &mut AppState, key: u8, val: bool) {
         4 => d.auto_delete = val,
         5 => d.start_with_windows = val,
         6 => d.clip_any_target = val,
+        7 => d.close_to_tray = val,
+        8 => d.confirm_exit_while_recording = val,
         _ => {}
     }
     st.settings_dirty = true;
@@ -1828,7 +1831,7 @@ fn run_action(st: &mut AppState, action: Action) {
         Action::Record => toggle_record(st),
         Action::Screenshot => take_screenshot(st),
         Action::OpenFolder => {
-            let p = st.engine.lib.lock().unwrap().captures_parent();
+            let p = PathBuf::from(&st.snapshot.root);
             let _ = std::fs::create_dir_all(&p);
             open_path(&p);
         }
@@ -1993,6 +1996,18 @@ fn run_action(st: &mut AppState, action: Action) {
             }
         }
         Action::SaveSettings => save_settings(st),
+        Action::ResetRoot => {
+            let default_root = crate::library::default_library_root();
+            if st.snapshot.recording {
+                st.error("Stop the recording before changing the library folder.");
+            } else if let Err(e) = st.engine.switch_root(&default_root) {
+                st.error(format!("Could not restore the default library folder: {e}"));
+            } else {
+                st.refresh();
+                st.reset_editable_fields();
+                st.toast(format!("Storage location restored to {}", st.snapshot.root));
+            }
+        }
         Action::PickRoot => {
             if st.editing_key.is_some() {
                 commit_field(st, false);
@@ -2601,6 +2616,10 @@ fn tray_command(hwnd: HWND, id: u32) {
     let Some(st) = with_state(|st| {
         match id {
             1 => show_main_window(st, hwnd),
+            6 => {
+                st.tab = Tab::Settings;
+                show_main_window(st, hwnd);
+            },
             2 => {
                 let was_recording = st.snapshot.recording;
                 toggle_record(st);
@@ -2646,6 +2665,8 @@ fn handle_tray_message(hwnd: HWND) {
             1,
             &windows::core::HSTRING::from("Open ClipVault"),
         );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, 6, &windows::core::HSTRING::from("Settings"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
@@ -3257,8 +3278,11 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
-            // With a tray icon, the close button minimizes to the tray unless ClipVault is exiting.
-            let exiting = with_state(|st| st.exit_requested).unwrap_or(false);
+            // The close button follows the user's close-to-tray preference. Explicit tray Exit
+            // always exits, even when close-to-tray is enabled.
+            let exiting = with_state(|st| {
+                st.exit_requested || !st.snapshot.settings.close_to_tray
+            }).unwrap_or(true);
             if exiting {
                 let was_recording = with_state(|st| {
                     if st.snapshot.recording {
@@ -3270,19 +3294,15 @@ unsafe extern "system" fn wnd_proc(
                 })
                 .unwrap_or(false);
                 if was_recording {
-                    // Give the finalizer a moment so an active recording is not lost on exit.
+                    // Wait for this stop operation to finish. Checking whether *any* old clip
+                    // exists can return immediately and terminate the process before this clip
+                    // has been finalized.
                     let wait = std::time::Instant::now();
-                    while wait.elapsed() < std::time::Duration::from_millis(2500) {
-                        let saved = with_state(|st| {
-                            st.engine
-                                .snapshot()
-                                .library
-                                .items
-                                .iter()
-                                .any(|i| i.kind == "clip")
-                        })
-                        .unwrap_or(false);
-                        if saved {
+                    while wait.elapsed() < std::time::Duration::from_secs(30) {
+                        let finished = with_state(|st| {
+                            st.engine.snapshot().status != "Finishing clip…"
+                        }).unwrap_or(true);
+                        if finished {
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -3297,7 +3317,7 @@ unsafe extern "system" fn wnd_proc(
                 with_state(|st| st.snapshot.recording || st.settings_dirty).unwrap_or(false);
             if recording_or_dirty {
                 let proceed = with_state(|st| {
-                    if st.snapshot.recording {
+                    if st.snapshot.recording && st.snapshot.settings.confirm_exit_while_recording {
                         let msg = windows::core::HSTRING::from("A recording is still running. Stop it, save the clip, and exit ClipVault?");
                         unsafe { return MessageBoxW(Some(hwnd), &msg, &windows::core::HSTRING::from("ClipVault"), MB_YESNO | windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION) == IDYES; }
                     }
@@ -5996,7 +6016,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             }
             sy += d.sc(8);
         }
-        // Replay-window warning: amber when the 96 MiB payload budget holds less than the clip
+        // Replay-window warning: amber when the adaptive payload budget holds less than the clip
         // length at the chosen F8 frame rate and effective resolution.
         let target = &st.snapshot.target;
         let src = (target.width.max(2) as u32, target.height.max(2) as u32);
@@ -6207,11 +6227,11 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
     y += sec1_h + d.sc(14);
 
     // --- Storage ---
-    let sec2_h = d.sc(232);
+    let sec2_h = d.sc(420);
     if y + sec2_h > body_top && y < body_top + body_h {
         d.card(x, y, w, sec2_h, PANEL, BORDER, 13);
         let mut sy = y + d.sc(16);
-        d.text("Storage", cx, sy, cw, d.sc(24), &d.fonts.h3, TEXT);
+        d.text("Storage and Application Behaviour", cx, sy, cw, d.sc(24), &d.fonts.h3, TEXT);
         d.text("Keep the library inside a size budget - the oldest unstarred captures are cleared first.", cx, sy + d.sc(23), cw, d.sc(18), &d.fonts.tiny, MUTED);
         sy += d.sc(52);
         d.text(
@@ -6283,7 +6303,8 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             MUTED,
         );
         let browse_w = d.width_of("Browse.", &d.fonts.small_bold) + d.sc(30);
-        let field_w = control_w - browse_w - d.sc(10) - d.sc(8);
+        let reset_w = d.width_of("Restore", &d.fonts.small_bold) + d.sc(30);
+        let field_w = control_w - browse_w - reset_w - d.sc(20) - d.sc(8);
         field_box(
             st,
             d,
@@ -6294,16 +6315,12 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             false,
         );
         button(
-            st,
-            d,
-            control_x + field_w + d.sc(8),
-            sy - d.sc(4),
-            browse_w,
-            d.sc(36),
-            "Browse.",
-            Action::PickRoot,
-            BtnStyle::Ghost,
-            true,
+            st, d, control_x + field_w + d.sc(8), sy - d.sc(4),
+            browse_w, d.sc(36), "Browse.", Action::PickRoot, BtnStyle::Ghost, true,
+        );
+        button(
+            st, d, control_x + field_w + browse_w + d.sc(16), sy - d.sc(4),
+            reset_w, d.sc(36), "Restore", Action::ResetRoot, BtnStyle::Ghost, true,
         );
         sy += d.sc(52);
         let mut ty = toggle_row(
@@ -6318,16 +6335,32 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             4,
         );
         ty += d.sc(6);
-        d.text(
-            &format!("Active library: {}", st.snapshot.root),
-            cx,
-            ty,
-            cw,
-            d.sc(18),
-            &d.fonts.tiny,
-            MUTED_2,
+        ty = toggle_row(
+            st, d, cx, ty, cw,
+            "Start ClipVault with Windows",
+            "Register this app for the current Windows user only",
+            draft.start_with_windows, 5,
         );
-        let _ = ty;
+        ty = toggle_row(
+            st, d, cx, ty, cw,
+            "Close to system tray",
+            "Keep recording and replay capture running when the window is closed",
+            draft.close_to_tray, 7,
+        );
+        ty = toggle_row(
+            st, d, cx, ty, cw,
+            "Confirm exit while recording",
+            "Ask before stopping an active recording and exiting",
+            draft.confirm_exit_while_recording, 8,
+        );
+        d.text(
+            &format!("Videos: {}", PathBuf::from(&st.snapshot.root).join("Videos").display()),
+            cx, ty + d.sc(2), cw, d.sc(18), &d.fonts.tiny, MUTED_2,
+        );
+        d.text(
+            &format!("Screenshots: {}", PathBuf::from(&st.snapshot.root).join("Screenshots").display()),
+            cx, ty + d.sc(20), cw, d.sc(18), &d.fonts.tiny, MUTED_2,
+        );
     }
     y += sec2_h + d.sc(14);
 

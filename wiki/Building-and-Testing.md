@@ -4,6 +4,7 @@
 
 - Rust (stable, MSVC toolchain: `x86_64-pc-windows-msvc`) and the Visual Studio C++ build tools.
 - Windows 10/11 SDK (for the `windows` crate).
+- Inno Setup 6 (`iscc.exe`) to compile the Windows installer (`setup/ClipVault.iss`).
 - All crate dependencies are listed in `Cargo.lock`; with an offline crates cache, builds work with `--offline`:
   - `windows = "0.62.2"` (Win32 / WinRT / Media Foundation / DirectX bindings)
   - `anyhow`, `serde`, `serde_json`
@@ -21,13 +22,35 @@ Release profile (see `Cargo.toml`): `opt-level = 2`, thin LTO, 1 codegen unit, `
 ## Tests and CI
 
 ```powershell
-cargo fmt --check
+cargo fmt --all
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
 cargo build --locked --all-targets
 ```
 
-The unit suite has 91 tests covering lib/MP4 parsing, replay memory/pairing and encoded ring draining, audio conversion/bounds, capture crop/error/pool handling, capture mode/fps/bitrate/settings migration, logging, locking, hotkeys, PNG/JPEG, and live encode/MF mux checks that are available on the machine. The GitHub Actions `rust-tests` workflow runs formatting, Clippy with warnings denied, `cargo test --locked`, all-targets build, `cargo audit`, and advisory coverage on Windows. See `docs/OVERHAUL_TEST_PLAN.md` for the manual Windows capture matrix; some real capture/player coverage depends on available audio devices and a desktop session.
+For v0.5.0 the unit suite has **96 tests** covering lib/MP4 parsing, replay memory/pairing and
+adaptive budget logic, encoded ring draining, audio conversion/bounds, capture
+crop/error/pool handling, capture mode/fps/bitrate/settings migration (including schema v4),
+storage roots, logging, locking, hotkeys, PNG/JPEG, and live encode/MF mux checks available on
+the machine. The GitHub Actions `rust-tests` workflow runs formatting, Clippy with warnings
+denied, `cargo test --locked`, all-targets build, `cargo audit`, and advisory coverage on
+Windows.
+
+Automated validation in the v0.5.0 release branch:
+
+- https://github.com/CLBcode06/ClipVault/actions/runs/50692154937 — Rust tests (Windows unit
+  tests and advisory coverage) success: 96 passed, 0 failed.
+- https://github.com/CLBcode06/ClipVault/actions/runs/50692155004 — Release build (tag) success:
+  release executable, portable ZIP and checksum, Inno Setup installer, and `--version` smoke test.
+- The user manually installed and tested the generated installer and confirmed it works.
+- CI does not establish that every GPU, driver, gameplay, fullscreen, anti-cheat, resolution or
+  extended-session scenario has been tested.
+
+The Rust tests workflow uses `cargo fmt --all` (formatting the runner checkout) rather than a
+separate check step, followed by Clippy, tests, build and `cargo audit`.
+
+See `docs/OVERHAUL_TEST_PLAN.md` for the manual Windows capture matrix; some real
+capture/player coverage depends on available audio devices and a desktop session.
 
 ## Self-test (end-to-end, needs a desktop session and audio devices)
 
@@ -35,23 +58,34 @@ The unit suite has 91 tests covering lib/MP4 parsing, replay memory/pairing and 
 target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 ```
 
-This does real work and prints diagnostics:
+The self-test is intended to do real work and print diagnostics:
 
 - screenshot capture (PNG size and dimensions)
-- a short live MP4 recording (H.264 + AAC), then probes it with the in-app player (`live_clip_player=duration=… audio_track=true`)
+- a short live MP4 recording (H.264 + AAC), then probes it with the in-app player
+  (`live_clip_player=duration=… audio_track=true`)
 - audio endpoint probes (`audio_capture=mic:… system_loopback:…`) and an `AudioPipe` mix test
-- replay buffer fill, then an F8-equivalent replay clip save and player playback/seek check (`in_app_player=opened duration=… played_to=… seek_mid=… seek_back=…`)
-- required capture/recording/player/replay failures are reported and cause a non-zero process exit; microphone and system-loopback endpoint availability is reported but is not mandatory
+- replay buffer fill, then an F8-equivalent replay clip save and player playback/seek check
+  (`in_app_player=opened duration=… played_to=… seek_mid=… seek_back=…`)
+- `shared_accounted`, adaptive `budget`, and `replay_memory_after_save(accounted,peak,budget,evicted)` lines
 
-Exit code 0 means every required check succeeded. A failed screenshot, missing live clip, player open failure, or failed replay save/player check returns a non-zero exit code with a failure summary. Audio endpoint availability is diagnostic because some PCs have no microphone or loopback endpoint. Run it from an interactive desktop session (it captures the actual screen, so the self-test's temporary library root should be a writable folder).
+**Known 0.5.0 self-test limitation:** the live-recording check starts F9 via
+`start_or_stop_recording(None)` once and then waits up to 25 seconds for a clip to be finalized,
+but does not issue the second F9 press that stops the unlimited-duration recording. It can
+therefore report `live_clip=FAILED no clip was saved within 25 seconds`, leave a partial
+recording in `Temp`, and skip or fail later replay checks. This is a known self-test script
+limitation in 0.5.0, not evidence that manual F9 recording is broken or that the build is fully
+validated. Do not describe the self-test as passing unless it actually exits 0 in your
+environment.
 
 ## Capture reliability notes
 
 - Desktop Duplication crops are relative to the selected DXGI output's actual desktop origin; this supports monitors placed left of or above the primary display.
 - The GDI fallback keeps negative desktop coordinates rather than clamping them to zero.
-- The replay buffer resets when the target changes; generation checks invalidate queued JPEG frames when the target changes or recording pauses.
+- The replay buffer resets when the target changes; generation checks invalidate queued JPEG frames when the target changes or recording pauses. In 0.5.0 encoded-replay encoders are also recreated on target switches even when dimensions match, and both JPEG/encoded F8 saves hold the buffer lock through readiness and drain.
 - Settings/library JSON writes use unique temp files and back up the previous file before replacing it, restoring it if the install fails.
-- The self-test returns a non-zero exit code when a required check fails (screenshot, live clip, player open, replay save/player); audio endpoints stay diagnostic only.
+- Replay encoder errors are logged; failed video GOPs are cleared and hardware video/audio encoders attempt recovery. The ring is cleared when continuity cannot be guaranteed.
+- Storage writes go to separate `CaptureLibrary\Videos` and `CaptureLibrary\Screenshots` trees; the library still scans legacy `Captures\` and older direct-under-`CaptureLibrary` files.
+- Settings files migrate to schema v4; old settings without `close_to_tray` get close-to-tray enabled to preserve old behaviour.
 
 ## Probing a clip
 
@@ -59,26 +93,40 @@ Exit code 0 means every required check succeeded. A failed screenshot, missing l
 target\release\clipvault.exe --probe path\to\clip.mp4
 ```
 
-Prints `duration`, `width×height`, `audio_track`, and `audio_error` using the same Media Foundation decoder as the in-app player.
+Prints `duration`, `width×height`, `audio_track`, and `audio_error` using the same Media Foundation
+decoder as the in-app player.
 
 ## Packaging a release
 
 The repository's **Release build (tag)** workflow is the official path. It builds on
 `windows-latest` from the tagged commit, validates the tag against `Cargo.toml`, optionally signs
 the executable when legitimate publisher secrets are configured, packages `ClipVault.exe` with
-`README.md`, `CHANGELOG.md`, `LICENSE`, and `SHA256SUMS.txt`, and uploads the ZIP plus
-`ClipVault-<version>-win64.zip.sha256` as workflow artifacts.
+`README.md`, `CHANGELOG.md`, `LICENSE`, and `SHA256SUMS.txt`, and uploads the portable ZIP plus
+`ClipVault-<version>-win64.zip.sha256` as workflow artifacts. It then installs Inno Setup 6,
+compiles `setup/ClipVault.iss` into `ClipVault-<version>-Setup-x64.exe`, uploads that installer in
+the same artifact, and runs `target/release/clipvault.exe --version` as a smoke test.
+
+The workflow does **not** publish a GitHub Release automatically; release publication is a
+separate verified step after inspecting the downloaded artifact and checksums. Tag validation
+fails if the tag name does not equal `v<Cargo.toml version>`.
 
 To reproduce locally:
 
 1. `cargo build --release --locked`
-2. Stage `target\release\clipvault.exe` as `ClipVault-0.4.1-win64\ClipVault.exe` (release zips use `ClipVault.exe`; the local Cargo binary is `clipvault.exe`).
-3. Copy `README.md`, `CHANGELOG.md`, `LICENSE`, and write/verify `SHA256SUMS.txt` and the ZIP `.sha256` file.
-4. Zip the folder as `ClipVault-0.4.1-win64.zip`, verify the extracted executable's `--version` and Authenticode state, and publish the ZIP plus its checksum.
+2. Stage `target\release\clipvault.exe` as `ClipVault-0.5.0-win64\ClipVault.exe` (release zips use
+   `ClipVault.exe`; the local Cargo binary is `clipvault.exe`).
+3. Copy `README.md`, `CHANGELOG.md`, `LICENSE`, and write/verify `SHA256SUMS.txt` and the ZIP
+   `.sha256` file.
+4. Zip the folder as `ClipVault-0.5.0-win64.zip`, verify the extracted executable's `--version`
+   and Authenticode state, and publish the ZIP plus its checksum.
+5. With Inno Setup installed, run `iscc "/DAppVersion=0.5.0" setup\ClipVault.iss`; the installer
+   is written to `dist\ClipVault-0.5.0-Setup-x64.exe`. Verify it starts and installs per-user
+   without elevation. The Setup executable itself is not Authenticode-signed by the current
+   workflow even when the embedded `ClipVault.exe` is signed.
 
 ## Project hygiene notes
 
-- CI runs formatting and Clippy with warnings denied; keep new code warning-free.
+- Keep new code warning-free; CI runs Clippy with warnings denied.
 - The app uses explicit thread stacks to avoid stack overflows in release-optimized Media Foundation and GDI code paths.
 - `--root` and the self-test accept any folder; tests never touch the default library unless run without `--root`.
 
@@ -95,11 +143,26 @@ Run the full suite on Windows with `cargo test --locked`; the `rust-tests` GitHu
 
 The comprehensive memory optimisation adds accounting and ownership tests:
 
-- `src/replay_memory.rs`: `memory_accounting_tracks_charge_release_and_peak`, `memory_budget_floor_and_audio_byte_count` — shared budget charge/release/peak and the audio byte rule (`samples * 2`).
-- `src/replay.rs`: `push_counts_frames_and_audio_and_releases_on_clear`, `budget_evicts_oldest_pairs_and_never_drops_below_two_frames`, `shared_budget_counts_drained_data_until_save_job_drops_it`, `new_buffer_uses_default_96_mib_budget`.
-- `src/capture.rs`: `crop_bounds_rounds_to_even_and_clamps` — crop clamping/even rounding used by the direct-from-staging crop (`DuplicationCapture::grab_cropped`).
+- `src/replay_memory.rs`: `memory_accounting_tracks_charge_release_and_peak`,
+  `memory_budget_floor_and_audio_byte_count`, and `adaptive_budget_scales_with_ram_and_available_memory`
+  — shared budget charge/release/peak, the audio byte rule (`samples * 2`), and adaptive
+  one-eighth/physical/half-available clamping.
+- `src/models.rs`: `schema_three_migrates_close_to_tray_and_exit_confirmation`,
+  `schema_four_preserves_explicit_close_behaviour` — schema v4 migration defaults and preservation.
+- `src/library.rs`: `new_media_roots_are_separate_and_keep_legacy_captures_path` — separate
+  Videos/Screenshots roots and legacy Captures path.
+- `src/replay.rs`: `push_counts_frames_and_audio_and_releases_on_clear`,
+  `budget_evicts_oldest_pairs_and_never_drops_below_two_frames`,
+  `shared_budget_counts_drained_data_until_save_job_drops_it`,
+  `new_buffer_uses_default_replay_memory_budget`.
+- `src/capture.rs`: `crop_bounds_rounds_to_even_and_clamps` — crop clamping/even rounding used by
+  the direct-from-staging crop (`DuplicationCapture::grab_cropped`).
 
-The `--self-test` output includes `shared_accounted`, `budget` and `replay_memory_after_save(accounted,peak,budget,evicted)` lines and fails if the shared budget is exceeded. Baseline investigation is in `docs/memory-optimisation.md`; Phase 3 measurements are in `docs/memory-benchmarks.md`.
+The `--self-test` output includes `shared_accounted`, `budget` and
+`replay_memory_after_save(accounted,peak,budget,evicted)` lines when it reaches those checks, and
+checks that the shared budget is not exceeded. Baseline investigation is in
+`docs/memory-optimisation.md`; Phase 3 historical measurements are in `docs/memory-benchmarks.md`
+(those docs predate the 0.5.0 adaptive budget).
 
 ## Reproducible replay allocation benchmark
 

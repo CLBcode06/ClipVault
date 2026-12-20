@@ -15,16 +15,16 @@
 //! Time window (v0.2.0): the buffer targets the configured clip length at the configured F8
 //! frame rate (`capacity = clip_seconds * fps` frames). That is the *preferred* window: it is
 //! met whenever the payload budget allows (the configured duration is not shortened by the
-//! cap). When the JPEG payload of that many frames would exceed the 96 MiB budget, the oldest
-//! pairs are evicted so the buffer never exceeds the budget, and Settings shows an amber
-//! warning with the duration that actually fits. JPEG quality is unchanged.
+//! cap). Replay memory is bounded by a machine-aware shared budget (a fraction of physical and
+//! available RAM, capped at 1 GiB). When the preferred window cannot fit, the oldest pairs are
+//! evicted and Settings shows an amber warning with the duration that actually fits.
 use crate::capture::Frame;
 use crate::replay_memory::{audio_bytes, frame_bytes, take_replay_queues, ReplayMemory};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Default memory budget for the buffered (compressed) frames and audio.
+/// Fallback memory budget for the buffered (compressed) frames and audio.
 pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = crate::replay_memory::DEFAULT_MEMORY_BUDGET_BYTES;
 
 /// One buffered frame: JPEG bytes (compressed) plus its dimensions and timeline position.
@@ -623,10 +623,9 @@ mod tests {
     }
 
     #[test]
-    fn new_buffer_uses_default_96_mib_budget() {
+    fn new_buffer_uses_default_replay_memory_budget() {
         let buffer = ReplayBuffer::new(30.0, 15, 1920, 1080);
-        assert_eq!(buffer.memory().budget(), 96 * 1024 * 1024);
-        assert_eq!(DEFAULT_MEMORY_BUDGET_BYTES, 96 * 1024 * 1024);
+        assert_eq!(buffer.memory().budget(), DEFAULT_MEMORY_BUDGET_BYTES);
     }
 
     /// A solid frame whose blue (and red/green) channel encodes `tag`, so a decoded JPEG

@@ -1,5 +1,10 @@
 # ClipVault memory optimisation — baseline (Phase 0)
 
+> Historical baseline note: this Phase 0 document describes the pre-v0.5.0 fixed-budget work
+> (192 MiB/96 MiB). ClipVault 0.5.0 uses an adaptive 64 MiB–1 GiB replay payload budget with a
+> 256 MiB fallback, computed at startup from Windows memory information. The measurements and
+> decisions below are retained as historical context.
+
 Branch: `perf/comprehensive-memory-optimisation`. Base: `dc7f91f` (v0.1.2).
 
 Goal: reduce **unnecessary** memory overhead without reducing recording or playback quality.

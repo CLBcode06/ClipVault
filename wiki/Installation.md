@@ -2,37 +2,88 @@
 
 ## From a release (recommended)
 
-1. Download `ClipVault-0.4.1-win64.zip` from the [v0.4.1 GitHub release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.4.1).
-2. Verify the ZIP and the executable checksums before running:
+Download the v0.5.0 release from [GitHub Releases](https://github.com/CLBcode06/ClipVault/releases/tag/v0.5.0).
+
+### Windows installer
+
+1. Download `ClipVault-0.5.0-Setup-x64.exe`.
+2. Verify the download's SHA-256 against the value on the release page:
    ```powershell
-   Get-FileHash .\ClipVault-0.4.1-win64.zip -Algorithm SHA256
+   Get-FileHash .\ClipVault-0.5.0-Setup-x64.exe -Algorithm SHA256
+   ```
+3. Run the installer. It is Windows x64, per-user, and does **not** require administrator
+   privileges. It installs to `%LOCALAPPDATA%\Programs\ClipVault`, creates a Start Menu shortcut,
+   offers an unchecked optional desktop shortcut, and can launch ClipVault when setup finishes.
+   The stable AppId allows later installers to upgrade the same installation.
+
+Uninstall removes the installed application files and shortcuts. It intentionally leaves user
+settings and recordings outside the installation directory untouched. If **Start with Windows**
+was enabled, review the current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+entry (`ClipVault`) before or after uninstalling, because the uninstaller itself does not remove
+that per-user registration.
+
+### Portable ZIP
+
+1. Download `ClipVault-0.5.0-win64.zip` and `ClipVault-0.5.0-win64.zip.sha256`.
+2. Verify the ZIP and executable checksums before running:
+   ```powershell
+   Get-FileHash .\ClipVault-0.5.0-win64.zip -Algorithm SHA256
    Get-FileHash .\ClipVault.exe -Algorithm SHA256
    ```
-   Compare them with the accompanying `.sha256` download and `SHA256SUMS.txt` inside the ZIP.
-3. Extract the ZIP anywhere and run `ClipVault.exe`. No installer is required; the app is a
-   portable executable.
-4. On first run, ClipVault creates a library folder at
-   `%LOCALAPPDATA%\ClipVault\Library\CaptureLibrary\` and shows its dashboard window. Closing the
-   window hides it to the **system tray**; use the tray menu (**Open**, **Save clip**,
-   **Start/stop record**, **Take screenshot**, **Exit**) or **F7** to bring it back.
+   Compare the ZIP hash with the `.sha256` file, and the executable hash with `SHA256SUMS.txt`
+   inside the extracted ZIP.
+3. Extract the ZIP anywhere and run `ClipVault.exe`. No installer is required.
 
-To keep captures on another drive, change **Library folder** in **Settings > Storage** (or pass
-`--root <folder>` on the command line).
+### First run and default storage
+
+Fresh installations default the library root to `ClipVault` beneath the user's Windows Videos
+Known Folder (resolved through the Windows known-folder API, so redirected/OneDrive folders are
+respected where Windows reports them). A typical layout is:
+
+```text
+%USERPROFILE%\Videos\ClipVault\
+  CaptureLibrary\
+    Videos\Games\<game>\
+    Videos\Other\<target>\
+    Screenshots\Games\<game>\
+    Screenshots\Other\<target>\
+    Captures\                 (legacy v0.4.x and older captures, still indexed)
+  Temp\
+  logs\clipvault.log
+```
+
+Existing installations keep their saved library root (`%LOCALAPPDATA%\ClipVault\root.json`) and
+existing `Captures\` content; upgrade does not move or delete recordings. To use another drive,
+change **Library folder** in **Settings > Storage** (or pass `--root <folder>`). **Restore** in
+Settings returns the root to the default Videos location. Changing the root is refused during an
+active recording.
 
 ### Authenticode and Windows security
 
 The release workflow can sign `ClipVault.exe` only when a legitimate publisher certificate is
-configured in the repository's Actions secrets. Otherwise the build is **unsigned**. Check the
-executable's Properties > Digital Signatures tab before assuming it is signed. Even a signed
-executable can be flagged by Microsoft Defender or SmartScreen; see
-[Windows release trust](../docs/WINDOWS_RELEASE_TRUST.md) in the source tree for verification and
-false-positive reporting steps.
+configured in the repository's Actions secrets (`WINDOWS_CERTIFICATE_BASE64` and
+`WINDOWS_CERTIFICATE_PASSWORD`). No signing certificate is configured by default, so published
+installer and portable executables are expected to be **unsigned**. Even when the embedded
+`ClipVault.exe` is signed, the Inno Setup installer `.exe` itself is not signed by the current
+workflow. Check Properties > Digital Signatures, or run:
+
+```powershell
+Get-AuthenticodeSignature .\ClipVault-0.5.0-Setup-x64.exe
+Get-AuthenticodeSignature .\ClipVault.exe
+```
+
+Unsigned builds can trigger SmartScreen or Microsoft Defender warnings. Verify checksums, and
+see [Windows release trust](https://github.com/CLBcode06/ClipVault/blob/main/docs/WINDOWS_RELEASE_TRUST.md)
+in the source repository for false-positive submission guidance. Do not disable Defender as a
+workaround.
 
 ### Start with Windows
 
-The legacy **Start with Windows** setting is stored for compatibility but does **not** create a
-Startup shortcut in this release. Create a shortcut manually if you want ClipVault to launch at
-sign-in.
+**Settings > Storage > Start ClipVault with Windows** is now implemented. Enabling it registers
+the current executable in the current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+key under the value name `ClipVault`; disabling removes it. It does not require administrator
+access, and the registration is synchronised when settings are saved and during application
+startup. The setting is off by default.
 
 ## From source
 
@@ -52,11 +103,13 @@ ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>] [--version] [
 | Flag | Meaning |
 | --- | --- |
 | `--root <folder>` | Use a specific library folder for this run and remember it as the default. |
-| `--self-test` | Run a real end-to-end check (screenshot, recording with audio, replay clip, player playback/seek) and print diagnostics; exit code 0 on success. |
+| `--self-test` | Intended to run an end-to-end check (screenshot, recording with audio, replay clip, player playback/seek); see the known self-test limitation on [Building and Testing](Building-and-Testing). |
 | `--probe <clip.mp4>` | Open a clip with the in-app player decoder and print its duration, size, and audio status. |
 | `--version` / `--help` | Print the version or usage text. |
 
 ## Uninstalling
 
-Exit ClipVault from the tray menu, delete `ClipVault.exe`, and (optionally) delete
-`%LOCALAPPDATA%\ClipVault`.
+- **Installer build:** use Windows Settings > Apps (or the installed uninstaller). Application
+  files and shortcuts are removed; settings and recordings remain in your library root.
+- **Portable build:** exit ClipVault from the tray menu, delete `ClipVault.exe`, and optionally
+  delete the library root and `%LOCALAPPDATA%\ClipVault`.

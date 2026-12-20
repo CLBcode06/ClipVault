@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Settings schema version. Version 3 adds the independent hover-preview FPS preference.
+    /// Settings schema version. Version 4 adds configurable close-to-tray and exit confirmation.
     /// Older settings files are migrated by `sanitized()` and retain their existing options.
     #[serde(default)]
     pub schema_version: u32,
@@ -48,6 +48,10 @@ pub struct Settings {
     /// is unaffected.
     pub clip_any_target: bool,
     pub start_with_windows: bool,
+    /// Hide the dashboard in the tray when the window close button is pressed.
+    pub close_to_tray: bool,
+    /// Ask before stopping an active recording during application exit.
+    pub confirm_exit_while_recording: bool,
     pub shortcut_clip: String,
     pub shortcut_record: String,
     pub shortcut_screenshot: String,
@@ -58,7 +62,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            schema_version: 3,
+            schema_version: 4,
             storage_limit_gb: 40,
             max_clip_seconds: 30,
             preview_fps: 15,
@@ -81,6 +85,8 @@ impl Default for Settings {
             auto_delete: true,
             clip_any_target: false,
             start_with_windows: false,
+            close_to_tray: false,
+            confirm_exit_while_recording: true,
             shortcut_clip: "F8".into(),
             shortcut_record: "F9".into(),
             shortcut_screenshot: "F10".into(),
@@ -144,7 +150,13 @@ impl Settings {
         self.bitrate_mode = crate::capture_mode::parse_bitrate_mode(&self.bitrate_mode)
             .key()
             .into();
-        self.schema_version = 3;
+        // Schema v4 adds configurable close-to-tray and recording-exit confirmation.
+        // Existing installations retain the former close-to-tray behaviour.
+        if self.schema_version < 4 {
+            self.close_to_tray = true;
+            self.confirm_exit_while_recording = true;
+        }
+        self.schema_version = 4;
         if !matches!(self.quality.as_str(), "Low" | "Medium" | "High" | "Ultra") {
             self.quality = "High".into();
         }
@@ -290,6 +302,26 @@ mod tests {
         let r = s.replay_mode();
         assert_eq!(r.fps, crate::capture_mode::FpsSetting::Fixed(15));
         assert_eq!(r.resolution, crate::capture_mode::Resolution::Native);
+    }
+
+    #[test]
+    fn schema_three_migrates_close_to_tray_and_exit_confirmation() {
+        let old: Settings = serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#).unwrap();
+        let migrated = old.sanitized();
+        assert_eq!(migrated.schema_version, 4);
+        // v0.4.x always hid the window in the tray when its close button was pressed.
+        assert!(migrated.close_to_tray);
+        assert!(migrated.confirm_exit_while_recording);
+    }
+
+    #[test]
+    fn schema_four_preserves_explicit_close_behaviour() {
+        let configured: Settings = serde_json::from_str(
+            r#"{ "schema_version": 4, "close_to_tray": false, "confirm_exit_while_recording": false }"#
+        ).unwrap();
+        let configured = configured.sanitized();
+        assert!(!configured.close_to_tray);
+        assert!(!configured.confirm_exit_while_recording);
     }
 
     #[test]
