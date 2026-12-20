@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Settings schema version. Version 3 adds the independent hover-preview FPS preference.
+    /// Settings schema version. Version 4 adds configurable close-to-tray and exit confirmation.
     /// Older settings files are migrated by `sanitized()` and retain their existing options.
     #[serde(default)]
     pub schema_version: u32,
