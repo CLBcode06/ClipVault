@@ -1555,12 +1555,6 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                         f.buffer = n.to_string();
                     }
                 }
-                Ok(_) => {
-                    st.error("Frame rate must be between 1 and 512 FPS.");
-                    if let Some(f) = st.fields.get_mut(&key) {
-                        f.buffer = custom_replay_fps_text(old);
-                    }
-                }
                 Err(msg) => {
                     st.error(msg);
                     if let Some(f) = st.fields.get_mut(&key) {
