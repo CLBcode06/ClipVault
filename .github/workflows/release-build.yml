@@ -78,7 +78,7 @@ jobs:
       - name: Build Windows installer
         shell: pwsh
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           & iscc "/DAppVersion=$version" "setup/ClipVault.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
       - name: Upload release zip
