@@ -287,7 +287,9 @@ where
         std::fs::create_dir_all(parent)?;
     }
     let start = Instant::now();
-    let deadline = Duration::from_secs_f64(duration.max(0.5));
+    let deadline = duration
+        .is_finite()
+        .then(|| Duration::from_secs_f64(duration.max(0.5)));
     // Unlimited: capture back to back with no fixed cadence; every sample is timestamped and
     // sized from the capture clock (wall-clock elapsed time), so the container is genuinely
     // variable-frame-rate and the duration stays equal to wall time. A nominal rate is only
@@ -415,7 +417,11 @@ where
         // volume runs low, stop looping, finalize what was recorded and report why via stop_note.
         let out_volume = out_path.parent().unwrap_or_else(|| Path::new("."));
         let mut last_disk_check = Instant::now();
-        while start.elapsed() < deadline && !stop.load(Ordering::Relaxed) {
+        while deadline
+            .map(|limit| start.elapsed() < limit)
+            .unwrap_or(true)
+            && !stop.load(Ordering::Relaxed)
+        {
             if last_disk_check.elapsed() >= Duration::from_secs(1) {
                 last_disk_check = Instant::now();
                 if let Some(note) = crate::disk::should_stop(crate::disk::free_bytes(out_volume)) {

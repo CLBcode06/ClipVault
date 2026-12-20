@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.1] - Unreleased
+
+### Added
+- F9 continuous recording now runs until the user stops it; the encoder retains disk-space and capture/encoder failure handling, and streams samples directly to the MP4 writer rather than buffering the full session in memory.
+- F8 frame-rate presets and custom range now match F9 (24/30/60/120/144 presets and custom 1–512 FPS); F8 retains an independently configured replay-window duration and resolution.
+- Added an independent hover-preview frame-rate setting (10, 15 or 30 FPS), applied only to muted clip-card previews.
+
+### Changed
+- Settings schema migrated to version 3 with a persisted hover-preview frame-rate preference.
+- Updated recording status and Settings copy to distinguish the bounded F8 replay window from unlimited-duration F9 recording.
+
+### Security and release integrity
+- Release workflow supports optional Authenticode signing when a publisher certificate and password are configured as GitHub Actions secrets. Signing improves publisher identity but cannot guarantee that Microsoft Defender or SmartScreen will never show a warning.
+
+
 All notable changes to ClipVault are documented here.
 
 ## [0.4.0-beta.1] - 2026-12-20
