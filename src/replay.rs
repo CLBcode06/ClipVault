@@ -196,6 +196,11 @@ impl ReplayBuffer {
     /// buffer as variable-rate (Unlimited capture): its window is then clipped by
     /// `max_seconds` of real time instead of by frame count.
     pub fn push_with_timing(&mut self, frame: &Frame, audio_chunk: Vec<i16>, pts_us: Option<u64>) {
+        // Anchor pacing to the start of frame admission, not the end of JPEG compression.
+        // Recording the timestamp after compression adds the full encode cost to every frame
+        // interval (e.g. 8 ms JPEG work + 16.7 ms wait = ~40 fps at a 60 fps setting).
+        // Starting the interval here lets the next iteration wait only for the remaining budget.
+        self.last_push = Some(Instant::now());
         let w = frame.width & !1;
         let h = frame.height & !1;
         let jpeg = match crate::jpeg::encode_jpeg(w, h, &frame.bgra, frame.stride) {
@@ -258,7 +263,6 @@ impl ReplayBuffer {
             }
         }
         let _ = (self.width, self.height);
-        self.last_push = Some(Instant::now());
     }
 
     pub fn current_seconds(&self) -> f64 {
