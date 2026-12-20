@@ -428,7 +428,7 @@ impl Engine {
     /// thread exits on its next `still_current` check.
     pub fn stop_replay_buffer(&self) {
         *crate::sync::lock(&self.replay_buffer) = None;
-        *crate::sync::lock(&self.replay_encoded_buffer) = None;
+        self.stop_replay_buffer();
         *crate::sync::lock(&self.replay_audio) = None;
         *crate::sync::lock(&self.replay_target) = None;
         self.replay_started_ms.store(0, Ordering::Relaxed);
@@ -525,7 +525,7 @@ impl Engine {
         }
 
         // Falling back to JPEG: make sure a stale encoded ring cannot be used by F8.
-        *crate::sync::lock(&self.replay_encoded_buffer) = None;
+        self.stop_replay_buffer();
         let buffer = Arc::new(Mutex::new(ReplayBuffer::with_memory(
             s.max_clip_seconds as f64,
             nominal_fps,
@@ -838,7 +838,7 @@ impl Engine {
                     };
                     if !reset_ok {
                         crate::sync::lock(&buffer).clear();
-                        *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                        self.stop_replay_buffer();
                         self.set_status(
                             "Replay stopped because its encoder could not be restarted for the new target",
                         );
@@ -906,7 +906,7 @@ impl Engine {
                                 ve.name()
                             ));
                             crate::sync::lock(&buffer).clear();
-                            *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                            self.stop_replay_buffer();
                             self.set_status("Replay stopped because the resized target has no supported hardware encoder");
                             return;
                         }
@@ -915,7 +915,7 @@ impl Engine {
                                 "Replay stopped: could not recreate encoder for resized target: {e:#}"
                             ));
                             crate::sync::lock(&buffer).clear();
-                            *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                            self.stop_replay_buffer();
                             self.set_status("Replay stopped because its encoder could not be restarted after a resolution change");
                             return;
                         }
@@ -968,7 +968,7 @@ impl Engine {
                                     "Replay video recovery refused software encoder '{}'",
                                     replacement.name()
                                 ));
-                                *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                                self.stop_replay_buffer();
                                 self.set_status("Replay stopped because video encoder recovery was unavailable");
                                 return;
                             }
@@ -976,7 +976,7 @@ impl Engine {
                                 crate::log::error(format!(
                                     "Replay video encoder recovery failed: {recovery:#}"
                                 ));
-                                *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                                self.stop_replay_buffer();
                                 self.set_status("Replay stopped because video encoder recovery failed");
                                 return;
                             },
@@ -1017,7 +1017,7 @@ impl Engine {
                                 crate::log::error(format!(
                                     "Replay audio encoder recovery failed: {recovery:#}"
                                 ));
-                                *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                                self.stop_replay_buffer();
                                 self.set_status("Replay stopped because audio encoder recovery failed");
                                 return;
                             },
