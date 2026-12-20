@@ -677,13 +677,21 @@ impl AudioPipe {
                         let mut mixed = Vec::with_capacity(ready_frames * CHANNELS);
                         for _ in 0..ready_frames {
                             let (ml, mr) = if mic.is_some() {
-                                (mic_rs.fifo.pop_front().unwrap_or(0.0),
-                                 mic_rs.fifo.pop_front().unwrap_or(0.0))
-                            } else { (0.0, 0.0) };
+                                (
+                                    mic_rs.fifo.pop_front().unwrap_or(0.0),
+                                    mic_rs.fifo.pop_front().unwrap_or(0.0),
+                                )
+                            } else {
+                                (0.0, 0.0)
+                            };
                             let (sl, sr) = if system.is_some() {
-                                (sys_rs.fifo.pop_front().unwrap_or(0.0),
-                                 sys_rs.fifo.pop_front().unwrap_or(0.0))
-                            } else { (0.0, 0.0) };
+                                (
+                                    sys_rs.fifo.pop_front().unwrap_or(0.0),
+                                    sys_rs.fifo.pop_front().unwrap_or(0.0),
+                                )
+                            } else {
+                                (0.0, 0.0)
+                            };
                             mixed.push((ml + sl).clamp(-1.0, 1.0));
                             mixed.push((mr + sr).clamp(-1.0, 1.0));
                         }
@@ -714,9 +722,13 @@ impl AudioPipe {
         };
 
         self.worker = Some(worker);
-        let active = ready_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false);
-        self.microphone_ok.store(mic_ok.load(Ordering::Acquire), Ordering::Release);
-        self.system_ok.store(sys_ok.load(Ordering::Acquire), Ordering::Release);
+        let active = ready_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap_or(false);
+        self.microphone_ok
+            .store(mic_ok.load(Ordering::Acquire), Ordering::Release);
+        self.system_ok
+            .store(sys_ok.load(Ordering::Acquire), Ordering::Release);
         if let Ok(mut own) = self.error.lock() {
             *own = error.lock().ok().and_then(|e| e.clone());
         }
@@ -732,7 +744,11 @@ impl AudioPipe {
         // Give endpoints a short opportunity to prime the queue before the first video tick.
         let prime_deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
         while std::time::Instant::now() < prime_deadline {
-            let ready = self.queue.lock().map(|q| q.samples.len() / CHANNELS).unwrap_or(0);
+            let ready = self
+                .queue
+                .lock()
+                .map(|q| q.samples.len() / CHANNELS)
+                .unwrap_or(0);
             if ready >= AUDIO_PRIME_FRAMES {
                 break;
             }
@@ -761,8 +777,7 @@ impl AudioPipe {
     }
 
     pub fn available(&self) -> bool {
-        self.microphone_ok.load(Ordering::Acquire)
-            || self.system_ok.load(Ordering::Acquire)
+        self.microphone_ok.load(Ordering::Acquire) || self.system_ok.load(Ordering::Acquire)
     }
 
     pub fn error_text(&self) -> Option<String> {
