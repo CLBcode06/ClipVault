@@ -774,9 +774,7 @@ impl Engine {
                 std::thread::sleep(Duration::from_millis(30));
                 continue;
             }
-            if !unlimited {
-                // No is_due on encoded buffer; pace by nominal fps.
-            }
+            let frame_started = std::time::Instant::now();
             since_target_check += 1;
             if since_target_check >= target_check_frames {
                 since_target_check = 0;
@@ -893,7 +891,7 @@ impl Engine {
                 }
                 // Encode video. The encoder's own timestamps are kept (they are monotonic and
                 // already account for reordering); the ring rebases them when drained.
-                let encoded = video_enc.encode(&f.bgra, f.stride);
+                let encoded = video_enc.encode_at(&f.bgra, f.stride, pts_100ns);
                 // Hardware encoders deliver the SPS/PPS only after the first stream-change
                 // negotiation, so keep the ring's codec config in sync with the encoder.
                 if video_enc.sequence_header() != sequence_header.as_slice() {
@@ -942,7 +940,7 @@ impl Engine {
                 }
                 // Encode audio with its own timeline so A/V stay paired. Never silently discard
                 // an encoder error: clear the ring because it can no longer guarantee continuity.
-                match audio_enc.encode(&pcm16) {
+                match audio_enc.encode_at(&pcm16, pts_100ns) {
                     Ok(aud_samples) => {
                         let mut b = crate::sync::lock(&buffer);
                         for sample in aud_samples {
@@ -970,15 +968,19 @@ impl Engine {
                         }
                     }
                 }
-                let _ = pts_100ns;
                 if unlimited {
                     last_pts_us = now_us;
                 }
-            } else {
-                std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
             }
+            // Pace against the start of the capture/encode cycle. Sleeping a full frame
+            // interval after the work made the real cadence slower than the configured FPS
+            // and accumulated A/V drift under load.
             if !unlimited {
-                std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
+                let frame_period = Duration::from_secs_f64(1.0 / nominal_fps as f64);
+                let remaining = frame_period.saturating_sub(frame_started.elapsed());
+                if !remaining.is_zero() {
+                    std::thread::sleep(remaining);
+                }
             }
         }
     }
