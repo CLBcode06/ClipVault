@@ -549,24 +549,29 @@ impl ClipPlayer {
             let mut decoded = 0u32;
             let mut empty_reads = 0u32;
             while decoded < 4 && empty_reads < 4 {
-                let (flags, ts, sample) = if let Some((sample, ts)) = self.pending_video_sample.take() {
-                    (0u32, ts, Some(sample))
-                } else {
-                    let mut flags = 0u32;
-                    let mut ts = 0i64;
-                    let mut sample: Option<IMFSample> = None;
-                    if self.video.ReadSample(
-                        VIDEO_STREAM,
-                        0,
-                        None,
-                        Some(&mut flags),
-                        Some(&mut ts),
-                        Some(&mut sample),
-                    ).is_err() {
-                        break;
-                    }
-                    (flags, ts, sample)
-                };
+                let (flags, ts, sample) =
+                    if let Some((sample, ts)) = self.pending_video_sample.take() {
+                        (0u32, ts, Some(sample))
+                    } else {
+                        let mut flags = 0u32;
+                        let mut ts = 0i64;
+                        let mut sample: Option<IMFSample> = None;
+                        if self
+                            .video
+                            .ReadSample(
+                                VIDEO_STREAM,
+                                0,
+                                None,
+                                Some(&mut flags),
+                                Some(&mut ts),
+                                Some(&mut sample),
+                            )
+                            .is_err()
+                        {
+                            break;
+                        }
+                        (flags, ts, sample)
+                    };
                 if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     reached_end = true;
                     break;
