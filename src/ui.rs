@@ -44,13 +44,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClientRect, GetCursorPos, GetMessagePos, GetMessageW, GetWindowRect,
     IsZoomed, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
-    TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
+    TrackMouseEvent, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO,
     SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TRACK_POPUP_MENU_FLAGS, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    TRACK_POPUP_MENU_FLAGS, TRACKMOUSEEVENT, TME_LEAVE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE,
+    WM_LBUTTONUP, WM_MOUSELEAVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE,
     WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 // LOWORD/HIWORD extraction for mouse message coordinates (stored in lParam).
@@ -3011,6 +3011,8 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            let mut tracking = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+            unsafe { let _ = TrackMouseEvent(&mut tracking); }
             let (x, y) = (GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
             // Dragging the scrollbar thumb: update the scroll position from the pointer.
             let dragged = with_state(|st| {
@@ -3051,6 +3053,14 @@ unsafe extern "system" fn wnd_proc(
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                 }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_state(|st| {
+                st.hover = None;
+                st.hover_player = None;
+                st.invalidate();
             });
             LRESULT(0)
         }
