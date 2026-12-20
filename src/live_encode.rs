@@ -617,6 +617,17 @@ impl VideoEncoder {
     /// vector when the frame is too small for the encoder surface (it is skipped, never encoded
     /// from partially valid memory).
     pub fn encode(&mut self, bgra: &[u8], stride: usize) -> Result<Vec<EncodedSample>> {
+        self.encode_at(bgra, stride, self.next_pts)
+    }
+
+    /// Encode one BGRA frame using the caller's monotonic capture-clock timestamp.
+    /// The returned access units retain this timestamp through Media Foundation.
+    pub fn encode_at(
+        &mut self,
+        bgra: &[u8],
+        stride: usize,
+        pts_100ns: i64,
+    ) -> Result<Vec<EncodedSample>> {
         if stride < self.width as usize * 4 || bgra.len() < stride * self.height as usize {
             return Ok(Vec::new());
         }
@@ -631,7 +642,7 @@ impl VideoEncoder {
             buffer.SetCurrentLength(self.nv12.len() as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
-            sample.SetSampleTime(self.next_pts)?;
+            sample.SetSampleTime(pts_100ns)?;
             sample.SetSampleDuration(self.frame_dur)?;
             sample
         };
@@ -671,7 +682,7 @@ impl VideoEncoder {
                     Err(e) => return Err(anyhow!("ProcessInput failed: {e:?}")),
                 }
             }
-            self.next_pts += self.frame_dur;
+            self.next_pts = pts_100ns.saturating_add(self.frame_dur);
             self.pump_async_available(&mut samples)?;
             return Ok(samples);
         }
@@ -912,6 +923,11 @@ impl AudioEncoder {
 
     /// Encode one interleaved i16 stereo chunk.
     pub fn encode(&mut self, pcm: &[i16]) -> Result<Vec<EncodedAudio>> {
+        self.encode_at(pcm, self.next_pts)
+    }
+
+    /// Encode an audio chunk at the same monotonic capture-clock origin as its video frame.
+    pub fn encode_at(&mut self, pcm: &[i16], pts_100ns: i64) -> Result<Vec<EncodedAudio>> {
         if pcm.is_empty() {
             return Ok(Vec::new());
         }
@@ -928,7 +944,7 @@ impl AudioEncoder {
             buffer.SetCurrentLength(byte_len)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
-            sample.SetSampleTime(self.next_pts)?;
+            sample.SetSampleTime(pts_100ns)?;
             sample.SetSampleDuration(dur)?;
             loop {
                 match self.transform.ProcessInput(0, &sample, 0) {
@@ -942,7 +958,7 @@ impl AudioEncoder {
                     Err(e) => return Err(e.into()),
                 }
             }
-            self.next_pts += dur;
+            self.next_pts = pts_100ns.saturating_add(dur);
         }
         self.drain()
     }
