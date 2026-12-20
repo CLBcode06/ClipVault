@@ -1562,11 +1562,7 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                     }
                 }
                 Err(msg) => {
-                    st.error(if record {
-                        msg
-                    } else {
-                        msg
-                    });
+                    st.error(msg);
                     if let Some(f) = st.fields.get_mut(&key) {
                         f.buffer = if record {
                             custom_fps_text(old)
@@ -4547,7 +4543,10 @@ fn draw_home(
                     format_duration(st.snapshot.recording_elapsed)
                 )
             } else {
-                format!("Unlimited duration ? {}", st.snapshot.settings.shortcut_record)
+                format!(
+                    "Unlimited duration ? {}",
+                    st.snapshot.settings.shortcut_record
+                )
             },
             "?",
             RED,
