@@ -6007,7 +6007,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             }
             sy += d.sc(8);
         }
-        // Replay-window warning: amber when the 96 MiB payload budget holds less than the clip
+        // Replay-window warning: amber when the adaptive payload budget holds less than the clip
         // length at the chosen F8 frame rate and effective resolution.
         let target = &st.snapshot.target;
         let src = (target.width.max(2) as u32, target.height.max(2) as u32);
