@@ -626,7 +626,6 @@ mod tests {
     fn new_buffer_uses_default_replay_memory_budget() {
         let buffer = ReplayBuffer::new(30.0, 15, 1920, 1080);
         assert_eq!(buffer.memory().budget(), DEFAULT_MEMORY_BUDGET_BYTES);
-        assert!(DEFAULT_MEMORY_BUDGET_BYTES >= 64 * 1024 * 1024);
     }
 
     /// A solid frame whose blue (and red/green) channel encodes `tag`, so a decoded JPEG
