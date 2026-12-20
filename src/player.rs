@@ -32,7 +32,9 @@ struct ComApartment {
 impl Drop for ComApartment {
     fn drop(&mut self) {
         if self.must_uninitialize {
-            unsafe { windows::Win32::System::Com::CoUninitialize(); }
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
         }
     }
 }
@@ -289,8 +291,9 @@ impl ClipPlayer {
         }
         wide.push(0);
         let video: IMFSourceReader = unsafe {
-            MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None)
-                .with_context(|| format!("Open clip with Media Foundation at {}", resolved.display()))?
+            MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None).with_context(|| {
+                format!("Open clip with Media Foundation at {}", resolved.display())
+            })?
         };
         let duration = unsafe {
             video
