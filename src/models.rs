@@ -48,6 +48,10 @@ pub struct Settings {
     /// is unaffected.
     pub clip_any_target: bool,
     pub start_with_windows: bool,
+    /// Hide the dashboard in the tray when the window close button is pressed.
+    pub close_to_tray: bool,
+    /// Ask before stopping an active recording during application exit.
+    pub confirm_exit_while_recording: bool,
     pub shortcut_clip: String,
     pub shortcut_record: String,
     pub shortcut_screenshot: String,
@@ -58,7 +62,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            schema_version: 3,
+            schema_version: 4,
             storage_limit_gb: 40,
             max_clip_seconds: 30,
             preview_fps: 15,
@@ -81,6 +85,8 @@ impl Default for Settings {
             auto_delete: true,
             clip_any_target: false,
             start_with_windows: false,
+            close_to_tray: false,
+            confirm_exit_while_recording: true,
             shortcut_clip: "F8".into(),
             shortcut_record: "F9".into(),
             shortcut_screenshot: "F10".into(),
@@ -144,7 +150,13 @@ impl Settings {
         self.bitrate_mode = crate::capture_mode::parse_bitrate_mode(&self.bitrate_mode)
             .key()
             .into();
-        self.schema_version = 3;
+        // Schema v4 adds configurable close-to-tray and recording-exit confirmation.
+        // Existing installations retain the former close-to-tray behaviour.
+        if self.schema_version < 4 {
+            self.close_to_tray = true;
+            self.confirm_exit_while_recording = true;
+        }
+        self.schema_version = 4;
         if !matches!(self.quality.as_str(), "Low" | "Medium" | "High" | "Ultra") {
             self.quality = "High".into();
         }
