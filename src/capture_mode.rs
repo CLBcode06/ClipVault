@@ -791,7 +791,7 @@ mod tests {
         assert_eq!(back.record_resolution, "1440p");
         assert_eq!(back.resolution_scaling, "fit");
         assert_eq!(back.bitrate_mode, "custom");
-        assert_eq!(back.schema_version, 2);
+        assert_eq!(back.schema_version, 3);
         // Independence: changing F8 does not change F9 and vice versa.
         let mut only_f8 = back.clone();
         only_f8.replay_fps = "30".into();
