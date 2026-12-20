@@ -167,6 +167,7 @@ enum Action {
     /// Commit the text field being edited (same as pressing Enter).
     CommitField,
     OpenPreview(String),
+    HoverPreview(String),
     ClosePreview,
     OpenGpuMenu(RECT),
     OpenAudioMenu(RECT),
@@ -260,6 +261,8 @@ pub struct AppState {
     capture_access: winrt::CaptureAccess,
     exit_requested: bool,
     player: Option<(String, PlayerState)>,
+    /// Muted, lightweight player used only while a clip card is hovered.
+    hover_player: Option<(String, crate::player::ClipPlayer)>,
     hit_clip: Option<i32>,
     clip_top: i32,
     clip_bottom: i32,
@@ -800,6 +803,7 @@ impl AppState {
             capture_access: winrt::probe_capture_access(),
             exit_requested: false,
             player: None,
+            hover_player: None,
             hit_clip: None,
             clip_top: 0,
             clip_bottom: 0,
@@ -1912,6 +1916,7 @@ fn run_action(st: &mut AppState, action: Action) {
                 st.player = None;
             }
         }
+        Action::HoverPreview(_) => {}
         Action::ClosePreview => {
             close_preview(st);
         }
@@ -2449,9 +2454,9 @@ fn ensure_thumb(st: &mut AppState, item: &MediaItem) -> Option<Thumb> {
     }
     let loaded = if item.kind == "screenshot" {
         load_image_wic(&st.item_path(item), 520, 300, false)
-    } else {
-        None
-    };
+    } else if item.kind == "clip" {
+        load_video_thumb(&st.item_path(item))
+    } else { None };
     st.thumbs.insert(item.id.clone(), loaded.clone());
     loaded
 }
@@ -2461,7 +2466,7 @@ fn spawn_thumbs(st: &mut AppState) {
         .library
         .items
         .iter()
-        .filter(|i| i.kind == "screenshot" && !st.thumbs.contains_key(&i.id) && i.exists)
+        .filter(|i| matches!(i.kind.as_str(), "screenshot" | "clip") && !st.thumbs.contains_key(&i.id) && i.exists)
         .take(4)
         .map(|i| (i.id.clone(), st.item_path(i)))
         .collect();
@@ -2475,7 +2480,7 @@ fn spawn_thumbs(st: &mut AppState) {
     let _ = hwnd.0 as usize;
     std::thread::spawn(move || {
         for (id, path) in pending {
-            let loaded = load_image_wic(&path, 520, 300, false);
+            let loaded = if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false) { load_image_wic(&path, 520, 300, false) } else { load_video_thumb(&path) };
             THUMB_QUEUE.lock().unwrap().push((id, loaded));
             if let Ok(map) = THUMB_HWND.lock() {
                 if *map != 0 {
@@ -2491,6 +2496,11 @@ fn spawn_thumbs(st: &mut AppState) {
             }
         }
     });
+}
+fn load_video_thumb(path: &Path) -> Option<Thumb> {
+    let mut player = crate::player::ClipPlayer::open(path).ok()?;
+    let frame = player.frame.take()?;
+    Some(Thumb { width: frame.width, height: frame.height, pixels: frame.bgra })
 }
 static THUMB_QUEUE: std::sync::Mutex<Vec<(String, Option<Thumb>)>> =
     std::sync::Mutex::new(Vec::new());
@@ -2894,10 +2904,14 @@ unsafe extern "system" fn wnd_proc(
                     .library
                     .items
                     .iter()
-                    .filter(|i| i.kind == "screenshot" && !st.thumbs.contains_key(&i.id))
+                    .filter(|i| matches!(i.kind.as_str(), "screenshot" | "clip") && !st.thumbs.contains_key(&i.id))
                     .count();
                 if pending > 0 && st.tab != Tab::Settings && st.selected.is_none() {
                     spawn_thumbs(st);
+                }
+                if let Some((_, preview)) = st.hover_player.as_mut() {
+                    preview.tick();
+                    changed = true;
                 }
                 if let Some((_, ps)) = st.player.as_mut() {
                     ps.player.tick();
@@ -3012,6 +3026,22 @@ unsafe extern "system" fn wnd_proc(
             with_state(|st| {
                 let prev = st.hover;
                 st.hover = Some((x, y));
+                // Start exactly one muted preview for the clip card under the pointer.
+                let wanted = match find_hit(st, x, y) { Some(Action::HoverPreview(id)) => Some(id), _ => None };
+                let current = st.hover_player.as_ref().map(|(id, _)| id.clone());
+                if wanted != current {
+                    st.hover_player = None;
+                    if let Some(id) = wanted {
+                        if let Some(item) = st.snapshot.library.items.iter().find(|i| i.id == id && i.kind == "clip" && i.exists) {
+                            let path = st.item_path(item);
+                            if let Ok(mut preview) = crate::player::ClipPlayer::open(&path) {
+                                preview.muted = true;
+                                preview.set_playing(true);
+                                st.hover_player = Some((id, preview));
+                            }
+                        }
+                    }
+                }
                 if prev != st.hover {
                     if st.engine.snapshot().recording {
                         schedule_repaint(hwnd);
@@ -5021,11 +5051,20 @@ fn draw_media_card(
     let tw = cw - d.sc(10);
     let thh = th - d.sc(5);
     d.round(tx, ty, tw, thh, mix_color(0x111520, accent, 0.17), 9);
-    let thumb = if item.kind == "screenshot" {
+    // Register the whole card as a hover target before the star/menu hit regions.
+    if item.kind == "clip" {
+        st.hit(*r, Action::HoverPreview(item.id.clone()));
+    }
+    let thumb = if item.exists {
         ensure_thumb(st, item)
     } else {
         None
     };
+    let live_frame = st.hover_player.as_ref()
+        .filter(|(id, _)| id == &item.id)
+        .and_then(|(_, p)| p.frame.as_ref())
+        .map(|f| Thumb { width: f.width, height: f.height, pixels: f.bgra.clone() });
+    let thumb = live_frame.as_ref().or(thumb.as_ref());
     if let Some(t) = thumb.as_ref() {
         // Fit (letterbox) inside the thumbnail area.
         let (iw, ih) = fit_size(
