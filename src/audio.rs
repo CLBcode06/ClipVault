@@ -592,7 +592,7 @@ impl AudioPipe {
         // Prime the resamplers so the first video samples are not silence.
         // Bounded priming: up to ~60 ms worth of audio.
         if self.mic.is_some() || self.system.is_some() {
-            self.pump(Duration::from_millis(30));
+            self.pump(Some(Duration::from_millis(30)));
         }
         if !errors.is_empty() {
             for e in &errors {
@@ -606,15 +606,32 @@ impl AudioPipe {
     }
 
     /// Pump both endpoints and fill the canonical FIFOs with newly captured audio.
-    fn pump(&mut self, wait: Duration) {
+    fn pump(&mut self, wait: Option<Duration>) {
         if let Some(mic) = self.mic.as_mut() {
-            mic.pump(&mut self.mic_resampler, Some(wait));
+            mic.pump(&mut self.mic_resampler, wait);
         }
         if let Some(sys) = self.system.as_mut() {
-            sys.pump(&mut self.sys_resampler, Some(wait));
+            sys.pump(&mut self.sys_resampler, wait);
         }
         self.mic_resampler.canonicalize();
         self.sys_resampler.canonicalize();
+    }
+
+    /// Poll only sources that are short of the next encoder chunk. Runtime polling is
+    /// non-blocking: waiting for WASAPI packets here stalls the video capture thread.
+    fn pump_missing(&mut self, want_pcm: usize) {
+        if self.mic.is_some() && self.mic_resampler.fifo.len() < want_pcm {
+            if let Some(mic) = self.mic.as_mut() {
+                mic.pump(&mut self.mic_resampler, None);
+                self.mic_resampler.canonicalize();
+            }
+        }
+        if self.system.is_some() && self.sys_resampler.fifo.len() < want_pcm {
+            if let Some(sys) = self.system.as_mut() {
+                sys.pump(&mut self.sys_resampler, None);
+                self.sys_resampler.canonicalize();
+            }
+        }
     }
 
     /// Get exactly `frames` stereo 48 kHz samples (interleaved L,R). If no new endpoint packet
@@ -625,11 +642,10 @@ impl AudioPipe {
             return vec![0.0f32; frames * CHANNELS];
         }
         let want_pcm = frames * CHANNELS;
-        let ready = self.mic_resampler.fifo.len().min(want_pcm)
-            + self.sys_resampler.fifo.len().min(want_pcm);
-        if ready < want_pcm {
-            self.pump(Duration::from_millis(4));
-        }
+        // Each active source needs a full chunk of its own. Adding the two FIFO lengths
+        // together can hide an underrun (e.g. 400 mic + 400 system samples for an 800-sample
+        // chunk), which then inserts silence into both halves of the mixed output.
+        self.pump_missing(want_pcm);
         // Make sure both resamplers have a full chunk (pad with silence if they lag).
         let mic = self.mic_resampler.take(frames);
         let sys = self.sys_resampler.take(frames);
@@ -656,11 +672,10 @@ impl AudioPipe {
             return vec![0.0f32; frames * CHANNELS];
         }
         let want_pcm = frames * CHANNELS;
-        let ready = self.mic_resampler.fifo.len().min(want_pcm)
-            + self.sys_resampler.fifo.len().min(want_pcm);
-        if ready < want_pcm {
-            self.pump(Duration::from_millis(4));
-        }
+        // Each active source needs a full chunk of its own. Adding the two FIFO lengths
+        // together can hide an underrun (e.g. 400 mic + 400 system samples for an 800-sample
+        // chunk), which then inserts silence into both halves of the mixed output.
+        self.pump_missing(want_pcm);
         let mic = self.mic_resampler.take(frames);
         let sys = self.sys_resampler.take(frames);
         let mut out = Vec::with_capacity(want_pcm);
