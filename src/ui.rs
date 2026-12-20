@@ -1898,7 +1898,7 @@ fn run_action(st: &mut AppState, action: Action) {
                         Err(e) => {
                             st.selected = Some(id);
                             st.error(format!(
-                                "This clip could not be opened in the built-in player: {e}"
+                                "This clip could not be opened in the built-in player: {e:#}"
                             ));
                         }
                     }
