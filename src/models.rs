@@ -116,7 +116,11 @@ impl Settings {
         } else {
             let parsed = crate::capture_mode::parse_fps(&self.replay_fps, 15);
             let n = parsed.nominal().unwrap_or(15).clamp(1, 120);
-            self.replay_fps = if [10, 15, 30].contains(&n) { n.to_string() } else { format!("custom:{n}") };
+            self.replay_fps = if [10, 15, 30].contains(&n) {
+                n.to_string()
+            } else {
+                format!("custom:{n}")
+            };
         }
         // Legacy mirror of the F9 frame rate for older viewers of settings.json. Unlimited has no
         // fixed rate; keep the mirror at a sane value.
