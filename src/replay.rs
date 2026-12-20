@@ -161,6 +161,12 @@ impl ReplayBuffer {
         }
     }
 
+    /// Mark the beginning of a capture cycle so capture, audio acquisition and JPEG work all
+    /// consume the same frame-time budget instead of being added after the configured interval.
+    pub fn mark_capture_started(&mut self) {
+        self.last_push = Some(Instant::now());
+    }
+
     fn pop_front(&mut self) -> bool {
         if let Some(f) = self.frames.pop_front() {
             let fb = frame_bytes(&f.jpeg);
@@ -196,11 +202,6 @@ impl ReplayBuffer {
     /// buffer as variable-rate (Unlimited capture): its window is then clipped by
     /// `max_seconds` of real time instead of by frame count.
     pub fn push_with_timing(&mut self, frame: &Frame, audio_chunk: Vec<i16>, pts_us: Option<u64>) {
-        // Anchor pacing to the start of frame admission, not the end of JPEG compression.
-        // Recording the timestamp after compression adds the full encode cost to every frame
-        // interval (e.g. 8 ms JPEG work + 16.7 ms wait = ~40 fps at a 60 fps setting).
-        // Starting the interval here lets the next iteration wait only for the remaining budget.
-        self.last_push = Some(Instant::now());
         let w = frame.width & !1;
         let h = frame.height & !1;
         let jpeg = match crate::jpeg::encode_jpeg(w, h, &frame.bgra, frame.stride) {
