@@ -262,11 +262,15 @@ impl Engine {
             .take(72)
             .collect::<String>();
         let slug = slugify(&display);
-        let cat_dir = match category.as_str() {
-            "Games" | "Desktop" | "Browser" | "Applications" | "Other" => category.as_str(),
-            _ => "Other",
+        // Keep the media tree simple and predictable: known games get their own folder;
+        // anything not confidently identified as a game goes into Other.
+        let cat_dir = if category == "Games" { "Games" } else { "Other" };
+        let media_root = if kind == "screenshot" {
+            lib.screenshots_parent()
+        } else {
+            lib.videos_parent()
         };
-        let dir = lib.captures_parent().join(cat_dir).join(&slug);
+        let dir = media_root.join(cat_dir).join(&slug);
         let _ = std::fs::create_dir_all(&dir);
         let stem = format!(
             "{}_{}vault",
@@ -307,12 +311,9 @@ impl Engine {
     ) -> Result<MediaItem> {
         let id = lib.new_id(if kind == "screenshot" { "shot" } else { "clip" });
         let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        let inside_captures = path
-            .strip_prefix(lib.captures_parent())
-            .ok()
-            .map(|rel| format!("Captures/{}", rel.to_string_lossy().replace('\\', "/")));
-        let file_rel =
-            inside_captures.unwrap_or_else(|| lib.rel_from_root(path).replace('\\', "/"));
+        // Persist paths relative to the configured media root. Legacy Captures/ paths
+        // remain valid and are not moved or rewritten during upgrade.
+        let file_rel = lib.rel_from_root(path).replace('\\', "/");
         let item = MediaItem {
             id,
             title: path
