@@ -284,6 +284,9 @@ pub struct WgcCapture {
     pool_size: (u32, u32),
     pub width: u32,
     pub height: u32,
+    /// The first WGC frame may take a short time to arrive after StartCapture; subsequent
+    /// polling is non-blocking so fixed-rate recording can repeat the last good frame.
+    has_captured_frame: bool,
     /// Optional output size/scaling applied to every grabbed frame.
     pub output: Option<FrameOutput>,
 }
@@ -324,6 +327,7 @@ impl WgcCapture {
                 pool_size: (w, h),
                 width: w,
                 height: h,
+                has_captured_frame: false,
                 output: None,
             })
         }
@@ -356,22 +360,30 @@ impl WgcCapture {
             // after the content size has settled (or after Recreate). Never hand such a stale
             // frame to the encoder: it would trigger an encoder rebuild and replay-ring clear.
             for _ in 0..8 {
-                let mut frame = None;
-                for attempt in 0..30 {
-                    match self.pool.TryGetNextFrame() {
-                        Ok(f) => {
-                            frame = Some(f);
+                // WGC is update-driven: a window may not produce a new frame on every
+                // requested recording tick (for example, a 24 fps video inside a 60 fps
+                // recording). Do not wait here for the next compositor update. The recorder
+                // repeats its last good frame on a fixed-rate tick when this returns no frame.
+                let frame = if self.has_captured_frame {
+                    self.pool.TryGetNextFrame().context(
+                        "No new frame is currently available from Windows Graphics Capture",
+                    )?
+                } else {
+                    // Give capture startup a bounded opportunity to deliver its first surface.
+                    let mut first = None;
+                    for attempt in 0..30 {
+                        if let Ok(frame) = self.pool.TryGetNextFrame() {
+                            first = Some(frame);
                             break;
                         }
-                        Err(_) => {
-                            if attempt < 29 {
-                                std::thread::sleep(Duration::from_millis(4));
-                            }
+                        if attempt < 29 {
+                            std::thread::sleep(Duration::from_millis(4));
                         }
                     }
-                }
-                let frame = frame
-                    .ok_or_else(|| anyhow!("No frame arrived from Windows Graphics Capture"))?;
+                    first.ok_or_else(|| {
+                        anyhow!("Initial Windows Graphics Capture frame did not arrive")
+                    })?
+                };
                 let content = frame
                     .ContentSize()
                     .ok()
@@ -404,6 +416,7 @@ impl WgcCapture {
                 drop(frame);
                 self.width = real_w;
                 self.height = real_h;
+                self.has_captured_frame = true;
                 return Ok(match self.output {
                     Some(out) => out.apply(frame_out),
                     None => frame_out,
@@ -589,11 +602,6 @@ impl DuplicationCapture {
         }
         Ok(())
     }
-
-    pub fn grab(&mut self) -> Result<Frame> {
-        self.grab_cropped(None)
-    }
-
     /// Grab the next frame, optionally copying only a crop rectangle (in frame coordinates,
     /// `(x, y, w, h)`) out of the mapped staging texture. The full-desktop CPU frame is never
     /// allocated when a crop is given: only the cropped rows are copied into the output buffer.
@@ -741,9 +749,13 @@ impl DuplicationCapture {
         device.context.Unmap(st, 0);
         result
     }
-
-    pub fn capture_png(&mut self, path: &Path) -> Result<(u32, u32)> {
-        let frame = self.grab()?;
+    /// Save only the requested window rectangle from this duplicated output.
+    pub fn capture_png_cropped(
+        &mut self,
+        path: &Path,
+        crop: (i32, i32, u32, u32),
+    ) -> Result<(u32, u32)> {
+        let frame = self.grab_cropped(Some(crop))?;
         crate::png::encode_png_from_bgra_opaque(
             frame.width,
             frame.height,
@@ -925,9 +937,10 @@ impl ReplayCapture {
     pub fn grab(&mut self) -> Result<Frame> {
         // WGC applies the output scaling itself (set_output was forwarded above).
         if let Some(c) = self.wgc.as_mut() {
-            if let Ok(f) = c.grab() {
-                return Ok(f);
-            }
+            // Do not fall through to Desktop Duplication just because WGC has no *new* frame:
+            // that fallback can wait hundreds of milliseconds and defeat the fixed FPS clock.
+            // The replay worker keeps and repeats its last successful WGC frame instead.
+            return c.grab();
         }
         if let Some(d) = self.dup.as_mut() {
             // Crop straight out of the mapped staging texture: only the window-sized region is
@@ -1186,12 +1199,20 @@ pub fn write_screenshot(
         }
     }
     match DuplicationCapture::new(rect.left, rect.top, gpu) {
-        Ok(mut dup) => match dup.capture_png(out_path) {
-            Ok((a, b)) => return Ok((a, b, "DXGI Desktop Duplication")),
-            Err(e) => crate::log::warn(format!(
-                "Screenshot: Desktop Duplication failed, falling back to GDI: {e:#}"
-            )),
-        },
+        Ok(mut dup) => {
+            let crop = (
+                rect.left - dup.desktop_origin.0,
+                rect.top - dup.desktop_origin.1,
+                w,
+                h,
+            );
+            match dup.capture_png_cropped(out_path, crop) {
+                Ok((a, b)) => return Ok((a, b, "DXGI Desktop Duplication")),
+                Err(e) => crate::log::warn(format!(
+                    "Screenshot: Desktop Duplication failed, falling back to GDI: {e:#}"
+                )),
+            }
+        }
         Err(e) => crate::log::warn(format!(
             "Screenshot: Desktop Duplication unavailable, falling back to GDI: {e:#}"
         )),

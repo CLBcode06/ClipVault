@@ -161,6 +161,12 @@ impl ReplayBuffer {
         }
     }
 
+    /// Mark the beginning of a capture cycle so capture, audio acquisition and JPEG work all
+    /// consume the same frame-time budget instead of being added after the configured interval.
+    pub fn mark_capture_started(&mut self) {
+        self.last_push = Some(Instant::now());
+    }
+
     fn pop_front(&mut self) -> bool {
         if let Some(f) = self.frames.pop_front() {
             let fb = frame_bytes(&f.jpeg);
@@ -258,7 +264,6 @@ impl ReplayBuffer {
             }
         }
         let _ = (self.width, self.height);
-        self.last_push = Some(Instant::now());
     }
 
     pub fn current_seconds(&self) -> f64 {

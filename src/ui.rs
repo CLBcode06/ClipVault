@@ -30,10 +30,12 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, ReleaseCapture as ReleaseMouseCapture, UnregisterHotKey,
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    GetAsyncKeyState, RegisterHotKey, ReleaseCapture as ReleaseMouseCapture, TrackMouseEvent,
+    UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    TME_LEAVE, TRACKMOUSEEVENT, TRACKMOUSEEVENT_FLAGS,
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
@@ -167,6 +169,7 @@ enum Action {
     /// Commit the text field being edited (same as pressing Enter).
     CommitField,
     OpenPreview(String),
+    HoverPreview(String),
     ClosePreview,
     OpenGpuMenu(RECT),
     OpenAudioMenu(RECT),
@@ -250,14 +253,19 @@ pub struct AppState {
     filter_game: Option<String>,
     toast: Option<(String, std::time::Instant, bool)>,
     thumbs: HashMap<String, Option<Thumb>>,
+    /// Larger, viewer-sized screenshot decodes; never reuse the small gallery thumbnails here.
+    preview_images: HashMap<String, Option<Thumb>>,
     render: Option<RenderState>,
     last_size: (i32, i32),
+    last_background_tick: std::time::Instant,
     hotkeys: [bool; 4],
     /// Per-shortcut registration failure reason (None = registered).
     hotkey_errors: [Option<String>; 4],
     capture_access: winrt::CaptureAccess,
     exit_requested: bool,
     player: Option<(String, PlayerState)>,
+    /// Muted, lightweight player used only while a clip card is hovered.
+    hover_player: Option<(String, crate::player::ClipPlayer)>,
     hit_clip: Option<i32>,
     clip_top: i32,
     clip_bottom: i32,
@@ -790,13 +798,16 @@ impl AppState {
             filter_game: None,
             toast: None,
             thumbs: HashMap::new(),
+            preview_images: HashMap::new(),
             render: None,
             last_size: (0, 0),
+            last_background_tick: std::time::Instant::now(),
             hotkeys: [false; 4],
             hotkey_errors: [None, None, None, None],
             capture_access: winrt::probe_capture_access(),
             exit_requested: false,
             player: None,
+            hover_player: None,
             hit_clip: None,
             clip_top: 0,
             clip_bottom: 0,
@@ -824,7 +835,7 @@ impl AppState {
             ),
             (
                 FieldKey::CustomFpsReplay,
-                custom_fps_text(s.replay_mode().fps),
+                custom_replay_fps_text(s.replay_mode().fps),
             ),
             (FieldKey::ClipKey, s.shortcut_clip.clone()),
             (FieldKey::RecordKey, s.shortcut_record.clone()),
@@ -1437,6 +1448,20 @@ mod tests {
 }
 
 /// Text shown in the custom-FPS box: the number for a non-preset fixed rate, empty otherwise.
+fn replay_fps_to_string(fps: crate::capture_mode::FpsSetting) -> String {
+    match fps {
+        crate::capture_mode::FpsSetting::Fixed(n) if [10, 15, 30].contains(&n) => n.to_string(),
+        crate::capture_mode::FpsSetting::Fixed(n) => format!("custom:{n}"),
+        crate::capture_mode::FpsSetting::Unlimited => "15".into(),
+    }
+}
+fn custom_replay_fps_text(fps: crate::capture_mode::FpsSetting) -> String {
+    match fps {
+        crate::capture_mode::FpsSetting::Fixed(n) if ![10, 15, 30].contains(&n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
 fn custom_fps_text(fps: crate::capture_mode::FpsSetting) -> String {
     match fps {
         crate::capture_mode::FpsSetting::Fixed(n)
@@ -1506,10 +1531,14 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                 st.draft().replay_mode().fps
             };
             match crate::capture_mode::validate_custom_fps(&text) {
-                Ok(n) => {
+                Ok(n) if record || n <= 120 => {
                     let fps = crate::capture_mode::FpsSetting::Fixed(n);
                     if fps != old {
-                        let s = crate::capture_mode::fps_to_string(fps);
+                        let s = if record {
+                            crate::capture_mode::fps_to_string(fps)
+                        } else {
+                            replay_fps_to_string(fps)
+                        };
                         let d = st.draft_mut();
                         if record {
                             d.record_fps = s;
@@ -1523,10 +1552,24 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                         f.buffer = n.to_string();
                     }
                 }
-                Err(msg) => {
-                    st.error(msg);
+                Ok(_) => {
+                    st.error("Replay clip frame rate must be between 1 and 120 FPS.");
                     if let Some(f) = st.fields.get_mut(&key) {
-                        f.buffer = custom_fps_text(old);
+                        f.buffer = custom_replay_fps_text(old);
+                    }
+                }
+                Err(msg) => {
+                    st.error(if record {
+                        msg
+                    } else {
+                        msg.replace("512", "120")
+                    });
+                    if let Some(f) = st.fields.get_mut(&key) {
+                        f.buffer = if record {
+                            custom_fps_text(old)
+                        } else {
+                            custom_replay_fps_text(old)
+                        };
                     }
                 }
             }
@@ -1895,7 +1938,7 @@ fn run_action(st: &mut AppState, action: Action) {
                         Err(e) => {
                             st.selected = Some(id);
                             st.error(format!(
-                                "This clip could not be opened in the built-in player: {e}"
+                                "This clip could not be opened in the built-in player: {e:#}"
                             ));
                         }
                     }
@@ -1909,6 +1952,7 @@ fn run_action(st: &mut AppState, action: Action) {
                 st.player = None;
             }
         }
+        Action::HoverPreview(_) => {}
         Action::ClosePreview => {
             close_preview(st);
         }
@@ -1995,7 +2039,11 @@ fn run_action(st: &mut AppState, action: Action) {
                 d.replay_mode().fps
             };
             if cur != fps {
-                let s = crate::capture_mode::fps_to_string(fps);
+                let s = if record {
+                    crate::capture_mode::fps_to_string(fps)
+                } else {
+                    replay_fps_to_string(fps)
+                };
                 let d = st.draft_mut();
                 if record {
                     d.record_fps = s.clone();
@@ -2013,13 +2061,10 @@ fn run_action(st: &mut AppState, action: Action) {
             } else {
                 FieldKey::CustomFpsReplay
             };
-            let shown = match fps {
-                crate::capture_mode::FpsSetting::Fixed(n)
-                    if !crate::capture_mode::FPS_PRESETS.contains(&n) =>
-                {
-                    n.to_string()
-                }
-                _ => String::new(),
+            let shown = if record {
+                custom_fps_text(fps)
+            } else {
+                custom_replay_fps_text(fps)
             };
             if let Some(f) = st.fields.get_mut(&key) {
                 f.buffer = shown;
@@ -2444,6 +2489,10 @@ fn ensure_thumb(st: &mut AppState, item: &MediaItem) -> Option<Thumb> {
     if let Some(entry) = st.thumbs.get(&item.id) {
         return entry.as_ref().cloned();
     }
+    // Video decoding happens on the thumbnail worker, never during a paint callback.
+    if item.kind == "clip" {
+        return None;
+    }
     let loaded = if item.kind == "screenshot" {
         load_image_wic(&st.item_path(item), 520, 300, false)
     } else {
@@ -2458,7 +2507,11 @@ fn spawn_thumbs(st: &mut AppState) {
         .library
         .items
         .iter()
-        .filter(|i| i.kind == "screenshot" && !st.thumbs.contains_key(&i.id) && i.exists)
+        .filter(|i| {
+            matches!(i.kind.as_str(), "screenshot" | "clip")
+                && !st.thumbs.contains_key(&i.id)
+                && i.exists
+        })
         .take(4)
         .map(|i| (i.id.clone(), st.item_path(i)))
         .collect();
@@ -2472,7 +2525,16 @@ fn spawn_thumbs(st: &mut AppState) {
     let _ = hwnd.0 as usize;
     std::thread::spawn(move || {
         for (id, path) in pending {
-            let loaded = load_image_wic(&path, 520, 300, false);
+            let loaded = if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("png"))
+                .unwrap_or(false)
+            {
+                load_image_wic(&path, 520, 300, false)
+            } else {
+                load_video_thumb(&path)
+            };
             THUMB_QUEUE.lock().unwrap().push((id, loaded));
             if let Ok(map) = THUMB_HWND.lock() {
                 if *map != 0 {
@@ -2488,6 +2550,15 @@ fn spawn_thumbs(st: &mut AppState) {
             }
         }
     });
+}
+fn load_video_thumb(path: &Path) -> Option<Thumb> {
+    let mut player = crate::player::ClipPlayer::open(path).ok()?;
+    let frame = player.frame.take()?;
+    Some(Thumb {
+        width: frame.width,
+        height: frame.height,
+        pixels: frame.bgra,
+    })
 }
 static THUMB_QUEUE: std::sync::Mutex<Vec<(String, Option<Thumb>)>> =
     std::sync::Mutex::new(Vec::new());
@@ -2770,7 +2841,8 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
         let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-        let _ = SetTimer(Some(hwnd), TIMER_TICK, 250, None);
+        // A 16 ms UI cadence keeps video presentation close to 60 Hz.
+        let _ = SetTimer(Some(hwnd), TIMER_TICK, 16, None);
         *TRAY_ICON.lock().unwrap() = icon.0 as isize;
         *TRAY_HWND.lock().unwrap() = hwnd.0 as usize as u64;
         let _tray_ok = tray_add(hwnd, icon.0 as isize);
@@ -2846,34 +2918,38 @@ unsafe extern "system" fn wnd_proc(
         WM_ERASEBKGND => LRESULT(1),
         WM_TIMER if wparam.0 == TIMER_TICK => {
             let refresh_needed = with_state(|st| {
-                st.engine.tick();
                 let mut changed = drain_thumbs(st);
-                let before = st.snapshot.clone();
-                st.engine.refresh_target();
-                st.engine.sync_replay_buffer_with_target();
-                if st.shot_mode_none() {
-                    let snap = st.engine.snapshot();
-                    let cols = (
-                        snap.target.title.clone(),
-                        snap.target.process.clone(),
-                        snap.target.category.clone(),
-                        snap.library.items.len(),
-                        snap.recording,
-                        snap.hotkeys_ok,
-                        snap.status.clone(),
-                    );
-                    let old_cols = (
-                        before.target.title.clone(),
-                        before.target.process.clone(),
-                        before.target.category.clone(),
-                        before.library.items.len(),
-                        before.recording,
-                        before.hotkeys_ok,
-                        before.status.clone(),
-                    );
-                    if cols != old_cols {
-                        st.refresh();
-                        changed = true;
+                // Keep slower capture/library polling off the video presentation cadence.
+                if st.last_background_tick.elapsed() >= std::time::Duration::from_millis(250) {
+                    st.last_background_tick = std::time::Instant::now();
+                    st.engine.tick();
+                    let before = st.snapshot.clone();
+                    st.engine.refresh_target();
+                    st.engine.sync_replay_buffer_with_target();
+                    if st.shot_mode_none() {
+                        let snap = st.engine.snapshot();
+                        let cols = (
+                            snap.target.title.clone(),
+                            snap.target.process.clone(),
+                            snap.target.category.clone(),
+                            snap.library.items.len(),
+                            snap.recording,
+                            snap.hotkeys_ok,
+                            snap.status.clone(),
+                        );
+                        let old_cols = (
+                            before.target.title.clone(),
+                            before.target.process.clone(),
+                            before.target.category.clone(),
+                            before.library.items.len(),
+                            before.recording,
+                            before.hotkeys_ok,
+                            before.status.clone(),
+                        );
+                        if cols != old_cols {
+                            st.refresh();
+                            changed = true;
+                        }
                     }
                 }
                 if st
@@ -2891,10 +2967,17 @@ unsafe extern "system" fn wnd_proc(
                     .library
                     .items
                     .iter()
-                    .filter(|i| i.kind == "screenshot" && !st.thumbs.contains_key(&i.id))
+                    .filter(|i| {
+                        matches!(i.kind.as_str(), "screenshot" | "clip")
+                            && !st.thumbs.contains_key(&i.id)
+                    })
                     .count();
                 if pending > 0 && st.tab != Tab::Settings && st.selected.is_none() {
                     spawn_thumbs(st);
+                }
+                if let Some((_, preview)) = st.hover_player.as_mut() {
+                    preview.tick();
+                    changed = true;
                 }
                 if let Some((_, ps)) = st.player.as_mut() {
                     ps.player.tick();
@@ -2992,6 +3075,15 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            let mut tracking = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TRACKMOUSEEVENT_FLAGS(TME_LEAVE.0),
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut tracking);
+            }
             let (x, y) = (GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
             // Dragging the scrollbar thumb: update the scroll position from the pointer.
             let dragged = with_state(|st| {
@@ -3009,6 +3101,36 @@ unsafe extern "system" fn wnd_proc(
             with_state(|st| {
                 let prev = st.hover;
                 st.hover = Some((x, y));
+                // Start exactly one muted preview for the clip card under the pointer.
+                let wanted = st
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|h| matches!(&h.action, Action::HoverPreview(_)) && inside(&h.rect, x, y))
+                    .and_then(|h| match &h.action {
+                        Action::HoverPreview(id) => Some(id.clone()),
+                        _ => None,
+                    });
+                let current = st.hover_player.as_ref().map(|(id, _)| id.clone());
+                if wanted != current {
+                    st.hover_player = None;
+                    if let Some(id) = wanted {
+                        if let Some(item) = st
+                            .snapshot
+                            .library
+                            .items
+                            .iter()
+                            .find(|i| i.id == id && i.kind == "clip" && i.exists)
+                        {
+                            let path = st.item_path(item);
+                            if let Ok(mut preview) = crate::player::ClipPlayer::open(&path) {
+                                preview.muted = true;
+                                preview.set_playing(true);
+                                st.hover_player = Some((id, preview));
+                            }
+                        }
+                    }
+                }
                 if prev != st.hover {
                     if st.engine.snapshot().recording {
                         schedule_repaint(hwnd);
@@ -3016,6 +3138,14 @@ unsafe extern "system" fn wnd_proc(
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                 }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_state(|st| {
+                st.hover = None;
+                st.hover_player = None;
+                st.invalidate();
             });
             LRESULT(0)
         }
@@ -3210,7 +3340,9 @@ fn close_preview(st: &mut AppState) {
         let mut p = ps.player;
         p.set_playing(false);
     }
-    st.selected = None;
+    if let Some(id) = st.selected.take() {
+        st.preview_images.remove(&id);
+    }
 }
 
 fn schedule_repaint(hwnd: HWND) {
@@ -5016,11 +5148,26 @@ fn draw_media_card(
     let tw = cw - d.sc(10);
     let thh = th - d.sc(5);
     d.round(tx, ty, tw, thh, mix_color(0x111520, accent, 0.17), 9);
-    let thumb = if item.kind == "screenshot" {
+    // Register the whole card as a hover target before the star/menu hit regions.
+    if item.kind == "clip" {
+        st.hit(*r, Action::HoverPreview(item.id.clone()));
+    }
+    let thumb = if item.exists {
         ensure_thumb(st, item)
     } else {
         None
     };
+    let live_frame = st
+        .hover_player
+        .as_ref()
+        .filter(|(id, _)| id == &item.id)
+        .and_then(|(_, p)| p.frame.as_ref())
+        .map(|f| Thumb {
+            width: f.width,
+            height: f.height,
+            pixels: f.bgra.clone(),
+        });
+    let thumb = live_frame.as_ref().or(thumb.as_ref());
     if let Some(t) = thumb.as_ref() {
         // Fit (letterbox) inside the thumbnail area.
         let (iw, ih) = fit_size(
@@ -6438,20 +6585,9 @@ fn fps_mode_row(
     let presets: Vec<u32> = if record {
         FPS_PRESETS.to_vec()
     } else {
-        let mut v = vec![crate::capture_mode::LEGACY_REPLAY_FPS];
-        v.extend_from_slice(&FPS_PRESETS);
-        v
+        vec![10, 15, 30]
     };
-    let labels: Vec<String> = presets
-        .iter()
-        .map(|n| {
-            if *n == crate::capture_mode::LEGACY_REPLAY_FPS && !record {
-                "15".to_string()
-            } else {
-                n.to_string()
-            }
-        })
-        .collect();
+    let labels: Vec<String> = presets.iter().map(|n| n.to_string()).collect();
     let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
     let active: Vec<bool> = presets
         .iter()
@@ -6474,7 +6610,11 @@ fn fps_mode_row(
         FieldKey::CustomFpsReplay
     };
     d.text(
-        "Custom (1-512)",
+        if record {
+            "Custom (1-512)"
+        } else {
+            "Custom (1-120)"
+        },
         control_x,
         row2,
         d.sc(104),
@@ -6504,10 +6644,18 @@ fn fps_mode_row(
         true,
     );
     let note = if let FpsSetting::Fixed(n) = fps {
-        if FPS_PRESETS.contains(&n) || (n == 15 && !record) {
+        if if record {
+            FPS_PRESETS.contains(&n)
+        } else {
+            [10, 15, 30].contains(&n)
+        } {
             "Higher is smoother but uses more CPU and disk."
         } else {
-            "Custom fixed rate (1 to 512). Values outside that range are rejected."
+            if record {
+                "Custom fixed rate (1 to 512). Values outside that range are rejected."
+            } else {
+                "Custom fixed rate (1 to 120). Values outside that range are rejected."
+            }
         }
     } else {
         "Higher is smoother but uses more CPU and disk."
@@ -6959,19 +7107,19 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
             RED,
         );
     } else if item.kind == "screenshot" {
-        let loaded = if let Some(Some(t)) = st.thumbs.get(&item.id) {
-            Some(t.clone())
+        let loaded = if let Some(cached) = st.preview_images.get(&item.id) {
+            cached.clone()
         } else {
-            let t = load_image_wic(
+            // Decode specifically for the large preview surface. Gallery thumbnails are capped
+            // at 520x300 and are intentionally not suitable for full-size viewing.
+            let decoded = load_image_wic(
                 &path,
                 (vw - d.sc(8)).max(1) as u32,
                 (viewer_h - d.sc(8)).max(1) as u32,
-                false,
+                true,
             );
-            if let Some(t) = &t {
-                st.thumbs.insert(item.id.clone(), Some(t.clone()));
-            }
-            t
+            st.preview_images.insert(item.id.clone(), decoded.clone());
+            decoded
         };
         if let Some(t) = loaded {
             let (iw, ih) = fit_size(

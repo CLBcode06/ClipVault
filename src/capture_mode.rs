@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn config_serialization_round_trip_and_old_file_migration() {
         let s = Settings {
-            replay_fps: "144".into(),
+            replay_fps: "120".into(),
             record_fps: "60".into(),
             replay_resolution: "720p".into(),
             record_resolution: "1440p".into(),
@@ -785,7 +785,7 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"schema_version\":2"));
         let back: Settings = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.replay_fps, "144");
+        assert_eq!(back.replay_fps, "120");
         assert_eq!(back.record_fps, "60");
         assert_eq!(back.replay_resolution, "720p");
         assert_eq!(back.record_resolution, "1440p");
@@ -803,7 +803,7 @@ mod tests {
         only_f9.record_fps = "24".into();
         only_f9.record_resolution = "720p".into();
         let m8 = only_f9.sanitized().replay_mode();
-        assert_eq!(m8.fps, FpsSetting::Fixed(144));
+        assert_eq!(m8.fps, FpsSetting::Fixed(120));
         assert_eq!(m8.resolution, Resolution::Preset(ResolutionPreset::P720));
 
         // Old v0.1.x settings.json: no schema_version, no per-mode fields.

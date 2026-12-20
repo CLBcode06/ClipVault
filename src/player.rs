@@ -19,18 +19,52 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-static PLAYER_INIT: std::sync::Once = std::sync::Once::new();
+static MF_INIT: std::sync::Once = std::sync::Once::new();
+
+/// Tracks whether this call actually incremented the current thread's COM
+/// initialization count. RPC_E_CHANGED_MODE means the thread already has a
+/// valid apartment of a different type; that is usable, but must not be
+/// balanced with CoUninitialize from this call.
+struct ComApartment {
+    must_uninitialize: bool,
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.must_uninitialize {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+fn init_player() -> Result<ComApartment> {
+    let must_uninitialize = unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if hr.is_ok() {
+            // S_OK or S_FALSE: this call owns one COM init count.
+            true
+        } else if hr.0 == 0x8001_0106u32 as i32 {
+            // RPC_E_CHANGED_MODE: COM was already initialized on this
+            // thread (usually STA). Keep using that apartment without
+            // calling CoUninitialize for an initialization we did not own.
+            false
+        } else {
+            return Err(windows::core::Error::from(hr))
+                .context("Initialize COM apartment for Media Foundation");
+        }
+    };
+
+    MF_INIT.call_once(|| unsafe {
+        let _ = MFStartup(MF_VERSION, 0);
+    });
+    Ok(ComApartment { must_uninitialize })
+}
+
 const VIDEO_STREAM: u32 = -4i32 as u32; // MF_SOURCE_READER_FIRST_VIDEO_STREAM
 const AUDIO_STREAM: u32 = -3i32 as u32; // MF_SOURCE_READER_FIRST_AUDIO_STREAM
 const MEDIASOURCE_ATTR: u32 = -1i32 as u32; // MF_SOURCE_READER_MEDIASOURCE
-
-fn init_player() -> Result<()> {
-    PLAYER_INIT.call_once(|| unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let _ = MFStartup(MF_VERSION, 0);
-    });
-    Ok(())
-}
 
 /// Video frame decoded for display (BGRA, tightly packed top-down).
 pub struct VideoFrame {
@@ -198,6 +232,8 @@ impl Drop for AudioThread {
 }
 
 pub struct ClipPlayer {
+    /// Keeps this thread's COM apartment initialised while SourceReaders are alive.
+    _com: ComApartment,
     /// Primary source reader: video stream only (RGB32/NV12).
     video: IMFSourceReader,
     /// Secondary source reader for audio (PCM16) so both streams can be read independently.
@@ -218,6 +254,9 @@ pub struct ClipPlayer {
     pub last_error: Option<String>,
     clock_started: Option<Instant>,
     clock_offset: f64,
+    /// A future-timestamped sample retained until the playback clock reaches it.
+    /// SourceReader samples must never be discarded merely because they arrived ahead of the clock.
+    pending_video_sample: Option<(IMFSample, i64)>,
     /// Short PCM16 playback queue (decoded ahead of the clock by a small margin).
     pcm: Vec<i16>,
     pcm_pos: usize,
@@ -232,16 +271,29 @@ unsafe impl Send for ClipPlayer {}
 
 impl ClipPlayer {
     pub fn open(path: &Path) -> Result<Self> {
-        init_player()?;
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        use std::os::windows::ffi::OsStrExt;
+
+        let com = init_player()?;
+        // Resolve library-relative paths before handing them to Media Foundation. Its URL
+        // resolver can reject relative/extended-length paths even when Rust can stat them.
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let resolved = std::fs::canonicalize(&absolute)
+            .with_context(|| format!("Resolve clip path {}", absolute.display()))?;
+        // Media Foundation's URL resolver does not consistently accept the Win32
+        // extended-length prefix returned by canonicalize. Strip \\\\?\\ for local paths.
+        let mut wide: Vec<u16> = resolved.as_os_str().encode_wide().collect();
+        if wide.starts_with(&[92, 92, 63, 92]) {
+            wide.drain(..4);
+        }
+        wide.push(0);
         let video: IMFSourceReader = unsafe {
-            MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None)
-                .context("Open clip with Media Foundation")?
+            MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None).with_context(|| {
+                format!("Open clip with Media Foundation at {}", resolved.display())
+            })?
         };
         let duration = unsafe {
             video
@@ -321,6 +373,7 @@ impl ClipPlayer {
             }
         }
         let mut player = Self {
+            _com: com,
             video,
             audio,
             audio_rate,
@@ -338,6 +391,7 @@ impl ClipPlayer {
             last_error: None,
             clock_started: None,
             clock_offset: 0.0,
+            pending_video_sample: None,
             pcm: Vec::new(),
             pcm_pos: 0,
             audio_thread: None,
@@ -513,6 +567,7 @@ impl ClipPlayer {
             None
         };
         self.ended = false;
+        self.pending_video_sample = None;
         // A decode failure after seeking leaves the frame at the old position: keep the error
         // instead of silently dropping it (the UI shows `last_error`).
         self.last_error = self
@@ -537,48 +592,56 @@ impl ClipPlayer {
         }
         let now = self.compute_time();
         let mut reached_end = false;
-        // Decode video frames whose timestamp is due. Only pull samples we need so ReadSample never
-        // blocks waiting for far-future data; peek by timestamp after reading (SourceReader is sync).
+        // Decode only samples whose presentation timestamps are due. Media Foundation's
+        // synchronous SourceReader can return a future sample; retain it for the next tick rather
+        // than dropping it (the old code silently discarded one frame on almost every tick).
         unsafe {
+            let mut decoded = 0u32;
             let mut empty_reads = 0u32;
-            while empty_reads < 4 {
-                let mut flags = 0u32;
-                let mut ts = 0i64;
-                let mut sample: Option<IMFSample> = None;
-                if self
-                    .video
-                    .ReadSample(
-                        VIDEO_STREAM,
-                        0,
-                        None,
-                        Some(&mut flags),
-                        Some(&mut ts),
-                        Some(&mut sample),
-                    )
-                    .is_err()
-                {
-                    break;
-                }
+            while decoded < 4 && empty_reads < 4 {
+                let (flags, ts, sample) =
+                    if let Some((sample, ts)) = self.pending_video_sample.take() {
+                        (0u32, ts, Some(sample))
+                    } else {
+                        let mut flags = 0u32;
+                        let mut ts = 0i64;
+                        let mut sample: Option<IMFSample> = None;
+                        if self
+                            .video
+                            .ReadSample(
+                                VIDEO_STREAM,
+                                0,
+                                None,
+                                Some(&mut flags),
+                                Some(&mut ts),
+                                Some(&mut sample),
+                            )
+                            .is_err()
+                        {
+                            break;
+                        }
+                        (flags, ts, sample)
+                    };
                 if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     reached_end = true;
                     break;
                 }
-                if let Some(s) = sample {
-                    let st = ts as f64 / 10_000_000.0;
-                    if st <= now + 0.06 {
-                        if let Some((frame, fts)) =
-                            decode_frame(&self.video, VIDEO_STREAM, &s, self.display_size)
-                        {
-                            self.width = frame.width;
-                            self.height = frame.height;
-                            self.frame = Some(frame);
-                            self.current_time = self.current_time.max(fts);
-                        }
-                    } else {
-                        // This sample is in the future: the next ReadSample will block/sync only as
-                        // needed; keep the decoded frame and stop pulling until the next tick.
+                if let Some(sample) = sample {
+                    let sample_time = sample.GetSampleTime().ok().unwrap_or(ts);
+                    let sample_seconds = sample_time as f64 / 10_000_000.0;
+                    if sample_seconds > now + 0.002 {
+                        self.pending_video_sample = Some((sample, sample_time));
                         break;
                     }
+                    if let Some((frame, fts)) =
+                        decode_frame(&self.video, VIDEO_STREAM, &sample, self.display_size)
+                    {
+                        self.width = frame.width;
+                        self.height = frame.height;
+                        self.frame = Some(frame);
+                        self.current_time = self.current_time.max(fts);
+                    }
+                    decoded += 1;
                 } else {
                     empty_reads += 1;
                 }
