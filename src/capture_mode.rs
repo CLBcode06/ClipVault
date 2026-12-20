@@ -783,7 +783,7 @@ mod tests {
             ..Settings::default()
         };
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("\"schema_version\":2"));
+        assert!(json.contains("\"schema_version\":3"));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.replay_fps, "120");
         assert_eq!(back.record_fps, "60");
