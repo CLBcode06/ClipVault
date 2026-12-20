@@ -34,8 +34,10 @@ pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 /// copies; it is not a process-wide RAM limit.
 pub fn recommended_budget_bytes() -> usize {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut status = MEMORYSTATUSEX::default();
-    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
     let ok = unsafe { GlobalMemoryStatusEx(&mut status).is_ok() };
     if !ok {
         return DEFAULT_MEMORY_BUDGET_BYTES;
