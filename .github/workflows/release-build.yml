@@ -5,6 +5,7 @@ name: Release build (tag)
 # artifacts. It does NOT publish a GitHub Release: publishing is done manually after
 # checking the uploaded artifact (see docs/RELEASING.md if present, or dist/PUBLISH.md).
 on:
+  pull_request:
   push:
     branches:
       - "release/**"
