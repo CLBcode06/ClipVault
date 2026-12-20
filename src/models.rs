@@ -305,6 +305,26 @@ mod tests {
     }
 
     #[test]
+    fn schema_three_migrates_close_to_tray_and_exit_confirmation() {
+        let old: Settings = serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#).unwrap();
+        let migrated = old.sanitized();
+        assert_eq!(migrated.schema_version, 4);
+        // v0.4.x always hid the window in the tray when its close button was pressed.
+        assert!(migrated.close_to_tray);
+        assert!(migrated.confirm_exit_while_recording);
+    }
+
+    #[test]
+    fn schema_four_preserves_explicit_close_behaviour() {
+        let configured: Settings = serde_json::from_str(
+            r#"{ "schema_version": 4, "close_to_tray": false, "confirm_exit_while_recording": false }"#
+        ).unwrap();
+        let configured = configured.sanitized();
+        assert!(!configured.close_to_tray);
+        assert!(!configured.confirm_exit_while_recording);
+    }
+
+    #[test]
     fn preview_fps_and_f8_custom_rate_are_sanitized() {
         let settings = Settings {
             preview_fps: 12,
