@@ -61,6 +61,9 @@ impl Engine {
         for warning in &lib.load_warnings {
             crate::log::warn(warning);
         }
+        if let Err(e) = crate::startup::apply(lib.settings.start_with_windows) {
+            crate::log::warn(format!("Could not synchronise Windows startup registration: {e:#}"));
+        }
         let status = if lib.load_warnings.is_empty() {
             "Ready. Your foreground game is detected automatically.".to_string()
         } else {
@@ -77,7 +80,7 @@ impl Engine {
             recording_stop_note: Mutex::new(None),
             replay_buffer: Mutex::new(None),
             replay_encoded_buffer: Mutex::new(None),
-            replay_memory: ReplayMemory::new(crate::replay::DEFAULT_MEMORY_BUDGET_BYTES),
+            replay_memory: ReplayMemory::new(crate::replay_memory::recommended_budget_bytes()),
             replay_started_ms: AtomicU64::new(0),
             replay_fps: AtomicU64::new(30),
             replay_audio: Mutex::new(None),
