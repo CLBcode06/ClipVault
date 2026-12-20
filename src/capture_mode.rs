@@ -810,7 +810,7 @@ mod tests {
         let old = r#"{"fps":120,"bitrate_mbps":12,"max_clip_seconds":30}"#;
         let parsed: Settings = serde_json::from_str(old).unwrap();
         let parsed = parsed.sanitized();
-        assert_eq!(parsed.schema_version, 2);
+        assert_eq!(parsed.schema_version, 3);
         assert_eq!(
             parsed.record_mode().fps,
             FpsSetting::Fixed(120),
