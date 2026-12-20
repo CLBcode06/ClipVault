@@ -2,6 +2,41 @@
 
 All notable changes to ClipVault are documented here.
 
+## [0.4.0-beta.1] - 2026-12-20
+
+Release tag: `v0.4.0-beta.1` (pre-release/beta). This beta consolidates the offline gameplay-recorder overhaul merged from PR #61, covering commits through `22538c232794cc0e1c82edb1507ab3746a3c500e`. The user previously tested that merged feature-branch tree as a downloadable build; this release commit adds the version and documentation changes on top of the same code and is tested separately before publication.
+
+### Added
+- **Dedicated audio capture worker** (`src/audio.rs`): WASAPI microphone and system-loopback clients are now created, drained, resampled, mixed and released on a `clipvault-audio-capture` worker rather than being polled by the UI/video thread. The worker has a bounded 3-second mixed-audio queue, bounded resampler backlogs, startup priming and explicit shutdown; capture consumers only read already-captured PCM instead of sleeping or polling endpoints.
+- **Non-blocking WGC frame polling** (`src/capture.rs`, `src/encoder.rs`): after the first frame, Windows Graphics Capture can return no new compositor frame without blocking the recorder. Fixed-rate capture repeats the last valid frame on the clock tick, while audio continues to advance; Unlimited-style code paths only write fresh frames.
+- **Bounded JPEG replay worker** (`src/engine.rs`): JPEG compression and buffer insertion moved off the capture/audio loop to a separate `clipvault-replay-jpeg` worker with a three-frame bounded queue. Generation checks invalidate queued frames on target changes and recording pauses, and capture-cycle timing now starts before capture/audio/JPEG work.
+- **Crop-correct screenshot capture** (`src/capture.rs`): the DXGI Desktop Duplication screenshot path uses `capture_png_cropped`, so the requested window rectangle is captured instead of the full desktop. WGC screenshot capture remains the preferred path when available.
+- **Clip-card posters and muted hover previews** (`src/ui.rs`, `src/player.rs`): library clip cards load poster frames asynchronously on the thumbnail worker; hovering a clip card starts one muted preview, and `WM_MOUSELEAVE`/`TrackMouseEvent` closes it cleanly when the pointer leaves. Video thumbnails are decoded off the paint path.
+- **Viewer-resolution screenshot previews** (`src/ui.rs`): screenshot previews use a separate viewer-sized image cache instead of upscaling the 520×300 gallery thumbnail; cached previews are released when the preview closes.
+- **UI refresh cadence controls** (`src/ui.rs`): the UI timer runs at 16 ms for video presentation while slower engine/library polling remains on a 250 ms cadence.
+
+### Fixed
+- **Player/preview opening and COM lifetime** (`src/player.rs`): `init_player()` now returns a COM-apartment guard, treats `RPC_E_CHANGED_MODE` as an already-usable apartment without balancing `CoUninitialize`, and reports other initialization failures. This fixes the incorrect HRESULT/API handling that could break Media Foundation playback initialization.
+- **Media Foundation path resolution** (`src/player.rs`): clip paths are resolved to absolute/canonical paths, Win32 extended-length prefixes are stripped for local playback, and non-ASCII paths are preserved as UTF-16 for the URL resolver.
+- **Video playback scheduling** (`src/player.rs`): future-timestamped video samples are retained in `pending_video_sample` until their presentation time instead of being dropped, preventing skipped video frames during playback; pending samples and seek/decode errors are reset or surfaced correctly.
+- **Player error visibility** (`src/ui.rs`): player-open errors now include the underlying Media Foundation error chain so failures are diagnosable.
+- **Replay FPS UI and validation** (`src/models.rs`, `src/ui.rs`, `src/capture_mode.rs`): replay F8 settings now default to 15 fps with presets 10/15/30 and custom 1–120 validation; F9 live recording retains presets 24/30/60/120/144 and custom 1–512. Legacy/unavailable Unlimited values fall back rather than being offered in the UI.
+- **Capture cleanup scope** (`src/capture.rs`): removed only genuinely unused helpers (`DuplicationCapture::grab`, `capture_png`) while preserving WGC, Desktop Duplication, GDI and fallback behavior; stale WGC frame-pool checks and fixed-rate repeat behavior remain in place.
+- **Hover state cleanup** (`src/ui.rs`): mouse-leave tracking prevents stale hover previews/thumbnails after the pointer leaves a clip card.
+
+### Changed
+- **Product documentation** (`docs/PRODUCT_DIRECTION.md`, `docs/OVERHAUL_TEST_PLAN.md`): added the offline gameplay-recorder contract, non-goals and Windows acceptance test plan. These documents describe product direction and validation gates; planned features such as minimal trimming and per-game profiles are not implemented by this release.
+- **README** rewritten for the beta: current download/CLI instructions, implemented F8/F9 capture and replay behavior, mixed AAC audio, library/storage behavior, tests, and explicit limitations now replace outdated 0.2/0.3 claims.
+- Package description and release identity updated for the offline-first gameplay recorder beta.
+
+### Notes and known limitations
+- Audio remains **mixed microphone + system loopback in one 48 kHz stereo AAC track**. Separate microphone and system-audio tracks are not implemented.
+- Minimal trim/in-point/out-point/export workflow and per-game capture profiles are not implemented. The original source is never overwritten because no trim feature exists yet.
+- The continuous encoded replay path requires a hardware H.264 encoder; otherwise the JPEG + PCM replay path is used. The encoded path remains H.264, including when the F8 encoder preference is H.265, and the selected hardware/software encoder name is logged at replay start rather than shown in Settings.
+- Ordinary F8 clip saving can still hit the known replay-loop issues tracked in #37 (nominal frame pacing/timestamps), #38 (swallowed encoder errors), #39 (F8 stop/race guard) and #49 (encoder/audio timeline reset on target change); those are not claimed fixed in this beta.
+- The 96 MiB replay payload budget is separate from process RAM and covers encoded/JPEG video payload plus audio; high-resolution/high-entropy footage can hold a shorter window than the configured clip length. Resolution presets are applied only with Fit (native-size default), CPU scaling can limit high-resolution Fit capture, and Native bitrate estimation assumes 1080p.
+- The app is Windows 10/11 x64 only. Real GPU/driver/gameplay coverage remains limited to the available test machine and automated/self-test checks; exclusive fullscreen, DRM content, anti-cheat behavior and every GPU vendor/resolution were not exhaustively validated.
+
 ## [0.3.1] - Hardware encoder detection and capture stability
 
 Compatible fixes for the encoded H.264/AAC replay buffer introduced in 0.3.0.

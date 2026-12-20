@@ -1,33 +1,28 @@
 # Installation
 
-## From a release (recommended)
+## From the beta release (recommended)
 
-1. Download `ClipVault-0.1.0-win64.zip` from the GitHub **Releases** page.
-2. Verify the SHA-256 hash printed in the release notes (or in `SHA256SUMS.txt` in the zip):
+1. Download `ClipVault-0.4.0-beta.1-win64.zip` from the [v0.4.0-beta.1 GitHub pre-release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.4.0-beta.1).
+2. Verify the SHA-256 hash published with the release (also in `SHA256SUMS.txt` inside the zip):
    ```powershell
+   Get-FileHash .\ClipVault-0.4.0-beta.1-win64.zip -Algorithm SHA256
    Get-FileHash .\ClipVault.exe -Algorithm SHA256
    ```
-3. Extract the zip anywhere and run `ClipVault.exe`. No installer is required; the app is a
-   single portable executable.
-4. On first run, ClipVault creates a library folder at
-   `%LOCALAPPDATA%\ClipVault\Library\CaptureLibrary\` and shows its dashboard window. Closing
-   the window hides it to the **system tray**; use the tray icon menu (**Open**, **Save clip**,
-   **Start/stop record**, **Take screenshot**, **Exit**) or **F7** to bring it back.
+3. Extract the zip anywhere and run `ClipVault.exe`. No installer is required; the app is a portable executable.
+4. On first run, ClipVault creates a library folder at `%LOCALAPPDATA%\ClipVault\Library\CaptureLibrary\` and shows its dashboard window. Closing the window hides it to the **system tray**; use the tray icon menu (**Open**, **Save clip**, **Start/stop record**, **Take screenshot**, **Exit**) or **F7** to bring it back.
 
-To keep captures on another drive, change **Library folder** in **Settings > Storage** (or pass
-`--root <folder>` on the command line).
+To keep captures on another drive, change **Library folder** in **Settings > Storage** (or pass `--root <folder>` on the command line).
 
 ### Start with Windows
 
-Enable **Start with Windows** in **Settings > General**. It writes a shortcut to the current
-user's Startup folder (`shell:startup`) pointing at the executable.
+The stored legacy `start_with_windows` setting is **not implemented** in this beta. No Startup shortcut is created; use a shortcut in `shell:startup` manually if you need it.
 
 ## From source
 
 See [Building and Testing](Building-and-Testing). In short:
 
 ```powershell
-cargo build --release --offline
+cargo build --release --locked
 .\target\release\clipvault.exe
 ```
 
@@ -46,6 +41,4 @@ ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>] [--version] [
 
 ## Uninstalling
 
-Exit ClipVault from the tray menu, delete `ClipVault.exe`, and (optionally) delete
-`%LOCALAPPDATA%\ClipVault`. If you enabled **Start with Windows**, turn it off first or delete
-the `ClipVault.lnk` shortcut from `shell:startup`.
+Exit ClipVault from the tray menu, delete `ClipVault.exe`, and (optionally) delete `%LOCALAPPDATA%\ClipVault`. Since Start with Windows is not implemented, there is no ClipVault startup shortcut to remove.
