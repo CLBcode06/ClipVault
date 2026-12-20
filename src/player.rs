@@ -273,7 +273,7 @@ impl ClipPlayer {
         wide.push(0);
         let video: IMFSourceReader = unsafe {
             MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None)
-                .with_context(|| format!("Open clip with Media Foundation at {}", mf_path))?
+                .with_context(|| format!("Open clip with Media Foundation at {}", resolved.display()))?
         };
         let duration = unsafe {
             video
