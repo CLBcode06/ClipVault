@@ -21,26 +21,42 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 static MF_INIT: std::sync::Once = std::sync::Once::new();
 
-/// COM initialisation is per-thread (not process-wide). Keep the apartment alive for
-/// the lifetime of every SourceReader created on this thread.
-struct ComApartment;
+/// Tracks whether this call actually incremented the current thread's COM
+/// initialization count. RPC_E_CHANGED_MODE means the thread already has a
+/// valid apartment of a different type; that is usable, but must not be
+/// balanced with CoUninitialize from this call.
+struct ComApartment {
+    must_uninitialize: bool,
+}
 
 impl Drop for ComApartment {
     fn drop(&mut self) {
-        unsafe { windows::Win32::System::Com::CoUninitialize(); }
+        if self.must_uninitialize {
+            unsafe { windows::Win32::System::Com::CoUninitialize(); }
+        }
     }
 }
 
 fn init_player() -> Result<ComApartment> {
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED)
-            .ok()
-            .context("Initialize COM apartment for Media Foundation")?;
-    }
+    let must_uninitialize = unsafe {
+        match CoInitializeEx(None, COINIT_MULTITHREADED) {
+            Ok(()) => true, // S_OK or S_FALSE: this call owns one COM init count.
+            Err(error) if error.code().0 == 0x8001_0106u32 as i32 => {
+                // RPC_E_CHANGED_MODE: COM was already initialized on this
+                // thread (usually STA). Keep using that apartment without
+                // calling CoUninitialize for an initialization we did not own.
+                false
+            }
+            Err(error) => {
+                return Err(error).context("Initialize COM apartment for Media Foundation");
+            }
+        }
+    };
+
     MF_INIT.call_once(|| unsafe {
         let _ = MFStartup(MF_VERSION, 0);
     });
-    Ok(ComApartment)
+    Ok(ComApartment { must_uninitialize })
 }
 
 const VIDEO_STREAM: u32 = -4i32 as u32; // MF_SOURCE_READER_FIRST_VIDEO_STREAM
