@@ -653,6 +653,16 @@ impl AudioPipe {
                         stream.pump(&mut sys_rs, None);
                         sys_rs.canonicalize();
                     }
+                    // A stalled endpoint must not let the other endpoint's resampler FIFO
+                    // grow without bound while waiting for a matching timestamp range.
+                    let max_resampler_samples = SAMPLE_RATE as usize * 2 * CHANNELS;
+                    for rs in [&mut mic_rs, &mut sys_rs] {
+                        if rs.fifo.len() > max_resampler_samples {
+                            let excess = rs.fifo.len() - max_resampler_samples;
+                            let drop = excess + (excess % CHANNELS);
+                            rs.fifo.drain(..drop.min(rs.fifo.len()));
+                        }
+                    }
 
                     // Only mix samples for which every enabled endpoint has data. This
                     // avoids inserting a block of silence just because one endpoint's
