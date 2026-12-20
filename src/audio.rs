@@ -632,7 +632,11 @@ impl AudioPipe {
                 self.mic_resampler.canonicalize();
             }
         }
-        if source_needs_pump(self.system.is_some(), self.sys_resampler.fifo.len(), want_pcm) {
+        if source_needs_pump(
+            self.system.is_some(),
+            self.sys_resampler.fifo.len(),
+            want_pcm,
+        ) {
             if let Some(sys) = self.system.as_mut() {
                 sys.pump(&mut self.sys_resampler, None);
                 self.sys_resampler.canonicalize();
