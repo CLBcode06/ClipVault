@@ -524,7 +524,6 @@ impl Resampler {
             }
         }
     }
-
 }
 
 /// Audio captured independently of video. The worker owns its WASAPI clients and
