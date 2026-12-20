@@ -27,7 +27,7 @@ cargo test --locked
 cargo build --locked --all-targets
 ```
 
-The unit suite has 90 tests covering lib/MP4 parsing, replay memory/pairing and encoded ring draining, audio conversion/bounds, capture crop/error/pool handling, capture mode/fps/bitrate/settings migration, logging, locking, hotkeys, PNG/JPEG, and live encode/MF mux checks that are available on the machine. The GitHub Actions `rust-tests` workflow runs formatting, Clippy with warnings denied, `cargo test --locked`, all-targets build, `cargo audit`, and advisory coverage on Windows. See `docs/OVERHAUL_TEST_PLAN.md` for the manual Windows capture matrix; some real capture/player coverage depends on available audio devices and a desktop session.
+The unit suite has 91 tests covering lib/MP4 parsing, replay memory/pairing and encoded ring draining, audio conversion/bounds, capture crop/error/pool handling, capture mode/fps/bitrate/settings migration, logging, locking, hotkeys, PNG/JPEG, and live encode/MF mux checks that are available on the machine. The GitHub Actions `rust-tests` workflow runs formatting, Clippy with warnings denied, `cargo test --locked`, all-targets build, `cargo audit`, and advisory coverage on Windows. See `docs/OVERHAUL_TEST_PLAN.md` for the manual Windows capture matrix; some real capture/player coverage depends on available audio devices and a desktop session.
 
 ## Self-test (end-to-end, needs a desktop session and audio devices)
 
@@ -63,14 +63,22 @@ Prints `duration`, `width×height`, `audio_track`, and `audio_error` using the s
 
 ## Packaging a release
 
+The repository's **Release build (tag)** workflow is the official path. It builds on
+`windows-latest` from the tagged commit, validates the tag against `Cargo.toml`, optionally signs
+the executable when legitimate publisher secrets are configured, packages `ClipVault.exe` with
+`README.md`, `CHANGELOG.md`, `LICENSE`, and `SHA256SUMS.txt`, and uploads the ZIP plus
+`ClipVault-<version>-win64.zip.sha256` as workflow artifacts.
+
+To reproduce locally:
+
 1. `cargo build --release --locked`
-2. Copy `target\release\clipvault.exe` to `ClipVault-0.4.0-beta.1-win64\ClipVault.exe` (release zips use `ClipVault.exe`; the local Cargo binary is `clipvault.exe`).
-3. Copy `README.md`, `CHANGELOG.md`, `LICENSE` and write/verify `SHA256SUMS.txt` and the zip/executable `.sha256` file.
-4. Zip the folder as `ClipVault-0.4.0-beta.1-win64.zip`, verify the extracted executable's `--version`, and attach the zip, checksum, source archive and refreshed wiki zip to the GitHub pre-release.
+2. Stage `target\release\clipvault.exe` as `ClipVault-0.4.1-win64\ClipVault.exe` (release zips use `ClipVault.exe`; the local Cargo binary is `clipvault.exe`).
+3. Copy `README.md`, `CHANGELOG.md`, `LICENSE`, and write/verify `SHA256SUMS.txt` and the ZIP `.sha256` file.
+4. Zip the folder as `ClipVault-0.4.1-win64.zip`, verify the extracted executable's `--version` and Authenticode state, and publish the ZIP plus its checksum.
 
 ## Project hygiene notes
 
-- CI runs formatting and Clippy with warnings denied in this beta; keep new code warning-free.
+- CI runs formatting and Clippy with warnings denied; keep new code warning-free.
 - The app uses explicit thread stacks to avoid stack overflows in release-optimized Media Foundation and GDI code paths.
 - `--root` and the self-test accept any folder; tests never touch the default library unless run without `--root`.
 
