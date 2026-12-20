@@ -110,3 +110,37 @@ target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+
+## Windows installer and storage (v0.5.0)
+
+The Windows x64 installer is built from `setup/ClipVault.iss`. It installs per-user (no
+administrator prompt), creates a Start Menu shortcut, offers an optional desktop shortcut,
+and can launch ClipVault after setup. Re-running the installer upgrades the same AppId/install
+location. Uninstall removes the application files and shortcuts but deliberately leaves the
+user's settings and recordings untouched.
+
+Fresh installations use the Windows Videos Known Folder, including Windows/OneDrive folder
+redirection, as the default root:
+
+```text
+Videos/ClipVault/
+  Videos/<Games|Other>/<game>/
+  Screenshots/<Games|Other>/<game>/
+```
+
+The configured root can be changed in Settings. Existing installations retain their saved
+library-root pointer and existing `Captures/` files; no recordings are moved or deleted by
+upgrade. New captures use separate video and screenshot trees when the selected root is the
+new layout.
+
+The replay payload budget is selected from physical and currently available RAM (one eighth of
+physical RAM, no more than half of currently available RAM, bounded to 64 MiB..1 GiB). It is a
+hard cap for replay payloads, not a process-wide memory limit; a busy or low-memory machine can
+still hold less than the requested replay duration. The UI's replay-window warning reports the
+duration that currently fits.
+
+The application-level **Start ClipVault with Windows** option uses the current user's Run key.
+**Close to system tray** controls whether the window close button hides the dashboard or exits;
+an explicit Exit from the tray always exits. Existing v0.4.x settings migrate to preserve their
+previous close-to-tray behaviour.
