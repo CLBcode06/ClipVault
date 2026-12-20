@@ -428,7 +428,7 @@ impl Engine {
     /// thread exits on its next `still_current` check.
     pub fn stop_replay_buffer(&self) {
         *crate::sync::lock(&self.replay_buffer) = None;
-        self.stop_replay_buffer();
+        *crate::sync::lock(&self.replay_encoded_buffer) = None;
         *crate::sync::lock(&self.replay_audio) = None;
         *crate::sync::lock(&self.replay_target) = None;
         self.replay_started_ms.store(0, Ordering::Relaxed);
@@ -525,7 +525,7 @@ impl Engine {
         }
 
         // Falling back to JPEG: make sure a stale encoded ring cannot be used by F8.
-        self.stop_replay_buffer();
+        *crate::sync::lock(&self.replay_encoded_buffer) = None;
         let buffer = Arc::new(Mutex::new(ReplayBuffer::with_memory(
             s.max_clip_seconds as f64,
             nominal_fps,
