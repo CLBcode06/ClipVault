@@ -963,13 +963,23 @@ impl Engine {
                                 );
                                 crate::log::info("Replay video encoder recovered");
                             }
-                            Ok(replacement) => crate::log::error(format!(
-                                "Replay video recovery refused software encoder '{}'",
-                                replacement.name()
-                            )),
-                            Err(recovery) => crate::log::error(format!(
-                                "Replay video encoder recovery failed: {recovery:#}"
-                            )),
+                            Ok(replacement) => {
+                                crate::log::error(format!(
+                                    "Replay video recovery refused software encoder '{}'",
+                                    replacement.name()
+                                ));
+                                *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                                self.set_status("Replay stopped because video encoder recovery was unavailable");
+                                return;
+                            }
+                            Err(recovery) => {
+                                crate::log::error(format!(
+                                    "Replay video encoder recovery failed: {recovery:#}"
+                                ));
+                                *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                                self.set_status("Replay stopped because video encoder recovery failed");
+                                return;
+                            },
                         }
                     }
                 }
@@ -1003,9 +1013,14 @@ impl Engine {
                                 );
                                 crate::log::info("Replay audio encoder recovered");
                             }
-                            Err(recovery) => crate::log::error(format!(
-                                "Replay audio encoder recovery failed: {recovery:#}"
-                            )),
+                            Err(recovery) => {
+                                crate::log::error(format!(
+                                    "Replay audio encoder recovery failed: {recovery:#}"
+                                ));
+                                *crate::sync::lock(&self.replay_encoded_buffer) = None;
+                                self.set_status("Replay stopped because audio encoder recovery failed");
+                                return;
+                            },
                         }
                     }
                 }
