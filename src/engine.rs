@@ -980,39 +980,41 @@ impl Engine {
             self.set_status("A clip is already being saved - please wait for it to finish");
             return false;
         }
-        // Check that there is enough footage before draining so a rejected F8 does not discard
-        // the live buffer.
-        let frames_ready = {
-            let b = crate::sync::lock(&self.replay_buffer);
-            b.as_ref()
-                .map(|buf| crate::sync::lock(buf).frame_count())
-                .unwrap_or(0)
+        // Hold the outer Option lock while checking and draining. The previous two-lock
+        // sequence allowed stop_replay_buffer() to replace the buffer with None between the
+        // readiness check and drain, turning a normal target/settings transition into a panic.
+        let drain_result = {
+            let buffer = crate::sync::lock(&self.replay_buffer);
+            match buffer.as_ref() {
+                Some(buf) => {
+                    let mut buf = crate::sync::lock(buf);
+                    let frames_ready = buf.frame_count();
+                    if frames_ready < 2 {
+                        Err(Some(buf.current_seconds()))
+                    } else {
+                        Ok(buf.drain())
+                    }
+                }
+                None => Err(None),
+            }
         };
-        if frames_ready == 0 {
-            self.replay_save_gate.release();
-            self.set_status("Replay buffer is not ready yet - try again in a moment");
-            return false;
-        }
-        if frames_ready < 2 {
-            let secs = {
-                let b = crate::sync::lock(&self.replay_buffer);
-                b.as_ref()
-                    .map(|buf| crate::sync::lock(buf).current_seconds())
-                    .unwrap_or(0.0)
-            };
-            self.replay_save_gate.release();
-            self.set_status(format!(
-                "Replay buffer is still filling ({:.1}s of {}s) - try again",
-                secs,
-                self.active_settings().max_clip_seconds
-            ));
-            return false;
-        }
-        let drain = {
-            let b = crate::sync::lock(&self.replay_buffer);
-            b.as_ref().map(|buf| crate::sync::lock(buf).drain())
-        }
-        .expect("replay buffer existed above");
+        let drain = match drain_result {
+            Ok(drain) => drain,
+            Err(Some(secs)) => {
+                self.replay_save_gate.release();
+                self.set_status(format!(
+                    "Replay buffer is still filling ({:.1}s of {}s) - try again",
+                    secs,
+                    self.active_settings().max_clip_seconds
+                ));
+                return false;
+            }
+            Err(None) => {
+                self.replay_save_gate.release();
+                self.set_status("Replay buffer stopped before the clip could be captured - try again");
+                return false;
+            }
+        };
         let s = self.active_settings();
         // Use the target the buffered footage actually came from rather than whatever window is
         // focused when F8 is pressed (usually ClipVault itself for the in-app button).
@@ -1079,27 +1081,40 @@ impl Engine {
             self.set_status("A clip is already being saved - please wait for it to finish");
             return false;
         }
-        let ready = {
-            let b = crate::sync::lock(&self.replay_encoded_buffer);
-            b.as_ref().map(|buf| {
-                let b = crate::sync::lock(buf);
-                (b.video_count(), b.has_keyframe(), b.current_seconds())
-            })
+        // As with the JPEG path, keep the outer Option lock held from readiness check
+        // through drain so a concurrent stop/target change cannot invalidate the buffer.
+        let drain_result = {
+            let buffer = crate::sync::lock(&self.replay_encoded_buffer);
+            match buffer.as_ref() {
+                Some(buf) => {
+                    let mut buf = crate::sync::lock(buf);
+                    let frames = buf.video_count();
+                    let has_key = buf.has_keyframe();
+                    let secs = buf.current_seconds();
+                    if frames < 2 || !has_key {
+                        Err(secs)
+                    } else {
+                        Ok(buf.drain())
+                    }
+                }
+                None => return {
+                    self.replay_save_gate.release();
+                    self.set_status("Replay buffer stopped before the clip could be captured - try again");
+                    false
+                },
+            }
         };
-        let (frames, has_key, secs) = ready.unwrap_or((0, false, 0.0));
-        if frames < 2 || !has_key {
-            self.replay_save_gate.release();
-            self.set_status(format!(
-                "Replay buffer is still filling ({secs:.1}s of {}s) - try again",
-                self.active_settings().max_clip_seconds
-            ));
-            return false;
-        }
-        let drain = {
-            let b = crate::sync::lock(&self.replay_encoded_buffer);
-            b.as_ref().map(|buf| crate::sync::lock(buf).drain())
-        }
-        .expect("encoded buffer existed above");
+        let drain = match drain_result {
+            Ok(drain) => drain,
+            Err(secs) => {
+                self.replay_save_gate.release();
+                self.set_status(format!(
+                    "Replay buffer is still filling ({secs:.1}s of {}s) - try again",
+                    self.active_settings().max_clip_seconds
+                ));
+                return false;
+            }
+        };
         let s = self.active_settings();
         let target = crate::sync::lock(&self.replay_target)
             .clone()
