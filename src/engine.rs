@@ -1445,10 +1445,14 @@ impl Engine {
         let ordered = s.sanitized();
         {
             let mut lib = crate::sync::lock(&self.lib);
-            if let Err(e) = lib.save_settings(ordered) {
+            if let Err(e) = lib.save_settings(ordered.clone()) {
                 crate::log::error(format!("Settings could not be saved: {e:#}"));
                 return Err(e);
             }
+        }
+        if let Err(e) = crate::startup::apply(ordered.start_with_windows) {
+            crate::log::error(format!("Could not update Windows startup registration: {e:#}"));
+            return Err(e);
         }
         self.set_status("Settings saved");
         Ok(self.snapshot())
