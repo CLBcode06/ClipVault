@@ -407,6 +407,9 @@ where
         if let Some(astream) = audio_stream {
             write_audio_to(astream, &audio, 0)?;
         }
+        // Keep the last valid image. WGC only delivers a new surface when the compositor
+        // changes; a 24 fps video inside a 60 fps recording must still produce 60 timed samples.
+        let mut last_frame = Some(first);
         next_due += frame_time;
         // Disk-space guard: check the output volume about once a second while recording. If the
         // volume runs low, stop looping, finalize what was recorded and report why via stop_note.
@@ -428,23 +431,46 @@ where
                 std::thread::sleep((next_due - now).min(Duration::from_millis(4)));
                 continue;
             }
-            match grab() {
-                Ok(frame) => {
-                    if frame.width >= width && frame.height >= height {
-                        let el_ns = start.elapsed().as_nanos() as i64;
-                        if let Err(e) = write_frame(&frame, el_ns) {
+            let mut got_new_frame = false;
+            if let Ok(frame) = grab() {
+                if frame.width >= width && frame.height >= height {
+                    last_frame = Some(frame);
+                    got_new_frame = true;
+                }
+            }
+            let el_ns = start.elapsed().as_nanos() as i64;
+            if unlimited {
+                // Unlimited mode records only actual newly delivered frames.
+                if got_new_frame {
+                    if let Some(frame) = last_frame.as_ref() {
+                        if let Err(e) = write_frame(frame, el_ns) {
                             result = Err(e);
                             break;
                         }
-                        if let Some(astream) = audio_stream {
-                            if let Err(e) = write_audio_to(astream, &audio, el_ns) {
-                                result = Err(e);
-                                break;
-                            }
+                    }
+                    if let Some(astream) = audio_stream {
+                        if let Err(e) = write_audio_to(astream, &audio, el_ns) {
+                            result = Err(e);
+                            break;
                         }
                     }
                 }
-                Err(_) => { /* transient timeout: reuse the previous visual state */ }
+            } else {
+                // Fixed-rate mode writes one sample per clock tick, repeating the last image
+                // when WGC has no fresh compositor frame. Audio is advanced on the same clock,
+                // not only when a new visual surface happens to arrive.
+                if let Some(frame) = last_frame.as_ref() {
+                    if let Err(e) = write_frame(frame, el_ns) {
+                        result = Err(e);
+                        break;
+                    }
+                }
+                if let Some(astream) = audio_stream {
+                    if let Err(e) = write_audio_to(astream, &audio, el_ns) {
+                        result = Err(e);
+                        break;
+                    }
+                }
             }
             if !unlimited {
                 next_due += frame_time;
