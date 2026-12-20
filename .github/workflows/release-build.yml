@@ -37,6 +37,15 @@ jobs:
           }
       - name: Build release executable
         run: cargo build --locked --release
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
+          & iscc "/DAppVersion=$version" "setup/ClipVault.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
       - name: Sign executable when a publisher certificate is configured
         shell: pwsh
         env:
@@ -79,6 +88,7 @@ jobs:
           path: |
             dist/ClipVault-*-win64.zip
             dist/ClipVault-*-win64.zip.sha256
+            dist/ClipVault-*-Setup-x64.exe
           if-no-files-found: error
       - name: Smoke-test the executable (--version)
         run: ./target/release/clipvault.exe --version
