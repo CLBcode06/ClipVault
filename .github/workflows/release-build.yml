@@ -37,15 +37,6 @@ jobs:
           }
       - name: Build release executable
         run: cargo build --locked --release
-      - name: Install Inno Setup
-        shell: pwsh
-        run: choco install innosetup --yes --no-progress
-      - name: Build Windows installer
-        shell: pwsh
-        run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
-          & iscc "/DAppVersion=$version" "setup/ClipVault.iss"
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
       - name: Sign executable when a publisher certificate is configured
         shell: pwsh
         env:
@@ -81,6 +72,15 @@ jobs:
           $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$zipHash  ClipVault-$version-win64.zip" | Set-Content "dist/ClipVault-$version-win64.zip.sha256" -Encoding ascii
           Get-Content "dist/ClipVault-$version-win64.zip.sha256"
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
+          & iscc "/DAppVersion=$version" "setup/ClipVault.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
       - name: Upload release zip
         uses: actions/upload-artifact@v7
         with:
