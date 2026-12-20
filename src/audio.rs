@@ -525,20 +525,6 @@ impl Resampler {
         }
     }
 
-    fn take(&mut self, frames: usize) -> Vec<f32> {
-        let want = frames * CHANNELS;
-        let mut out = Vec::with_capacity(want);
-        while out.len() < want {
-            out.push(self.fifo.pop_front().unwrap_or(0.0));
-        }
-        out
-    }
-}
-
-/// True when one active source does not yet have a complete chunk. Keep sources independent:
-/// their FIFO lengths must never be added together to decide whether either can be read.
-fn source_needs_pump(active: bool, ready_samples: usize, wanted_samples: usize) -> bool {
-    active && ready_samples < wanted_samples
 }
 
 /// Audio captured independently of video. The worker owns its WASAPI clients and
