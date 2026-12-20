@@ -6,7 +6,7 @@
 #define AppExeName "clipvault.exe"
 
 [Setup]
-AppId={{6F4B6C2D-CEB0-4A9C-8A2D-CLIPVAULT050}}
+AppId={{6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
