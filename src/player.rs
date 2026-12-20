@@ -19,18 +19,33 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-static PLAYER_INIT: std::sync::Once = std::sync::Once::new();
+static MF_INIT: std::sync::Once = std::sync::Once::new();
+
+/// COM initialisation is per-thread (not process-wide). Keep the apartment alive for
+/// the lifetime of every SourceReader created on this thread.
+struct ComApartment;
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Com::CoUninitialize(); }
+    }
+}
+
+fn init_player() -> Result<ComApartment> {
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED)
+            .ok()
+            .context("Initialize COM apartment for Media Foundation")?;
+    }
+    MF_INIT.call_once(|| unsafe {
+        let _ = MFStartup(MF_VERSION, 0);
+    });
+    Ok(ComApartment)
+}
+
 const VIDEO_STREAM: u32 = -4i32 as u32; // MF_SOURCE_READER_FIRST_VIDEO_STREAM
 const AUDIO_STREAM: u32 = -3i32 as u32; // MF_SOURCE_READER_FIRST_AUDIO_STREAM
 const MEDIASOURCE_ATTR: u32 = -1i32 as u32; // MF_SOURCE_READER_MEDIASOURCE
-
-fn init_player() -> Result<()> {
-    PLAYER_INIT.call_once(|| unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let _ = MFStartup(MF_VERSION, 0);
-    });
-    Ok(())
-}
 
 /// Video frame decoded for display (BGRA, tightly packed top-down).
 pub struct VideoFrame {
@@ -198,6 +213,8 @@ impl Drop for AudioThread {
 }
 
 pub struct ClipPlayer {
+    /// Keeps this thread's COM apartment initialised while SourceReaders are alive.
+    _com: ComApartment,
     /// Primary source reader: video stream only (RGB32/NV12).
     video: IMFSourceReader,
     /// Secondary source reader for audio (PCM16) so both streams can be read independently.
@@ -235,7 +252,7 @@ unsafe impl Send for ClipPlayer {}
 
 impl ClipPlayer {
     pub fn open(path: &Path) -> Result<Self> {
-        init_player()?;
+        let com = init_player()?;
         let wide: Vec<u16> = path
             .as_os_str()
             .to_string_lossy()
@@ -324,6 +341,7 @@ impl ClipPlayer {
             }
         }
         let mut player = Self {
+            _com: com,
             video,
             audio,
             audio_rate,
