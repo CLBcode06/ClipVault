@@ -901,20 +901,74 @@ impl Engine {
                     let mut b = crate::sync::lock(&buffer);
                     b.set_codec_config(&sequence_header, &audio_enc.user_data());
                 }
-                if let Ok(vid_samples) = encoded {
-                    let mut b = crate::sync::lock(&buffer);
-                    for sample in vid_samples {
-                        b.push_video(sample);
+                match encoded {
+                    Ok(vid_samples) => {
+                        let mut b = crate::sync::lock(&buffer);
+                        for sample in vid_samples {
+                            b.push_video(sample);
+                        }
                     }
-                    drop(b);
+                    Err(e) => {
+                        crate::log::error(format!(
+                            "Replay video encoder failed; attempting recovery: {e:#}"
+                        ));
+                        match VideoEncoder::new(
+                            video_enc.width(),
+                            video_enc.height(),
+                            nominal_fps,
+                            bitrate,
+                            true,
+                        ) {
+                            Ok(replacement) if replacement.is_hardware() => {
+                                video_enc = replacement;
+                                sequence_header = video_enc.sequence_header().to_vec();
+                                let mut b = crate::sync::lock(&buffer);
+                                b.clear();
+                                b.set_codec_config(
+                                    video_enc.sequence_header(),
+                                    &audio_enc.user_data(),
+                                );
+                                crate::log::info("Replay video encoder recovered");
+                            }
+                            Ok(replacement) => crate::log::error(format!(
+                                "Replay video recovery refused software encoder '{}'",
+                                replacement.name()
+                            )),
+                            Err(recovery) => crate::log::error(format!(
+                                "Replay video encoder recovery failed: {recovery:#}"
+                            )),
+                        }
+                    }
                 }
-                // Encode audio with its own timeline so A/V stay paired.
-                if let Ok(aud_samples) = audio_enc.encode(&pcm16) {
-                    let mut b = crate::sync::lock(&buffer);
-                    for sample in aud_samples {
-                        b.push_audio(sample);
+                // Encode audio with its own timeline so A/V stay paired. Never silently discard
+                // an encoder error: clear the ring because it can no longer guarantee continuity.
+                match audio_enc.encode(&pcm16) {
+                    Ok(aud_samples) => {
+                        let mut b = crate::sync::lock(&buffer);
+                        for sample in aud_samples {
+                            b.push_audio(sample);
+                        }
                     }
-                    drop(b);
+                    Err(e) => {
+                        crate::log::error(format!(
+                            "Replay audio encoder failed; attempting recovery: {e:#}"
+                        ));
+                        match AudioEncoder::new(24_000 * 8) {
+                            Ok(replacement) => {
+                                audio_enc = replacement;
+                                let mut b = crate::sync::lock(&buffer);
+                                b.clear();
+                                b.set_codec_config(
+                                    video_enc.sequence_header(),
+                                    &audio_enc.user_data(),
+                                );
+                                crate::log::info("Replay audio encoder recovered");
+                            }
+                            Err(recovery) => crate::log::error(format!(
+                                "Replay audio encoder recovery failed: {recovery:#}"
+                            )),
+                        }
+                    }
                 }
                 let _ = pts_100ns;
                 if unlimited {
