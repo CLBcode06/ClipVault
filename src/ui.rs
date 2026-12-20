@@ -1554,7 +1554,7 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                 Err(msg) => {
                     st.error(if record { msg } else { msg.replace("512", "120") });
                     if let Some(f) = st.fields.get_mut(&key) {
-                        f.buffer = custom_fps_text(old);
+                        f.buffer = if record { custom_fps_text(old) } else { custom_replay_fps_text(old) };
                     }
                 }
             }
@@ -2042,14 +2042,7 @@ fn run_action(st: &mut AppState, action: Action) {
             } else {
                 FieldKey::CustomFpsReplay
             };
-            let shown = match fps {
-                crate::capture_mode::FpsSetting::Fixed(n)
-                    if !crate::capture_mode::FPS_PRESETS.contains(&n) =>
-                {
-                    n.to_string()
-                }
-                _ => String::new(),
-            };
+            let shown = if record { custom_fps_text(fps) } else { custom_replay_fps_text(fps) };
             if let Some(f) = st.fields.get_mut(&key) {
                 f.buffer = shown;
             }
