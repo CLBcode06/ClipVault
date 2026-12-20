@@ -579,6 +579,20 @@ impl Engine {
         // audio sized to the real gap between frames so audio stays paired with the video.
         let clock_start = std::time::Instant::now();
         let mut last_pts_us = 0u64;
+        // JPEG compression is CPU-heavy at high resolutions. Keep it off the capture/audio
+        // worker and bound the hand-off to a few frames so RAM cannot grow during a save stall.
+        let (frame_tx, frame_rx) =
+            std::sync::mpsc::sync_channel::<(capture::Frame, Vec<i16>, Option<u64>)>(3);
+        let writer_buffer = buffer.clone();
+        let frame_writer = std::thread::Builder::new()
+            .name("clipvault-replay-jpeg".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                while let Ok((frame, audio, pts)) = frame_rx.recv() {
+                    crate::sync::lock(&writer_buffer).push_with_timing(&frame, audio, pts);
+                }
+            })
+            .ok();
         loop {
             // The engine owns this buffer only while this Arc is the current one.
             let still_current = crate::sync::lock(&self.replay_buffer)
@@ -663,15 +677,35 @@ impl Engine {
             };
             if let Some(f) = frame {
                 let pts = if unlimited { Some(now_us) } else { None };
-                let mut b = crate::sync::lock(&buffer);
-                b.push_with_timing(f, std::mem::take(&mut pcm16), pts);
-                drop(b);
-                if unlimited {
+                let item = (f.clone(), std::mem::take(&mut pcm16), pts);
+                let queued = if frame_writer.is_some() {
+                    match frame_tx.try_send(item) {
+                        Ok(()) => true,
+                        Err(std::sync::mpsc::TrySendError::Full(_)) => false,
+                        Err(std::sync::mpsc::TrySendError::Disconnected((frame, audio, pts))) => {
+                            crate::sync::lock(&buffer).push_with_timing(&frame, audio, pts);
+                            true
+                        }
+                    }
+                } else {
+                    let (frame, audio, pts) = item;
+                    crate::sync::lock(&buffer).push_with_timing(&frame, audio, pts);
+                    true
+                };
+                // In Unlimited mode, keep the audio interval open across dropped queue frames:
+                // the next accepted frame receives the whole elapsed audio span.
+                if unlimited && queued {
                     last_pts_us = now_us;
                 }
             } else {
                 // No frame yet: keep real-time cadence while the first capture succeeds.
                 std::thread::sleep(Duration::from_millis((1000 / nominal_fps) as u64));
+            }
+        }
+        drop(frame_tx);
+        if let Some(writer) = frame_writer {
+            if writer.join().is_err() {
+                crate::log::error("Replay JPEG worker panicked");
             }
         }
     }
