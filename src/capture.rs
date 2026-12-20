@@ -284,6 +284,9 @@ pub struct WgcCapture {
     pool_size: (u32, u32),
     pub width: u32,
     pub height: u32,
+    /// The first WGC frame may take a short time to arrive after StartCapture; subsequent
+    /// polling is non-blocking so fixed-rate recording can repeat the last good frame.
+    has_captured_frame: bool,
     /// Optional output size/scaling applied to every grabbed frame.
     pub output: Option<FrameOutput>,
 }
@@ -324,6 +327,7 @@ impl WgcCapture {
                 pool_size: (w, h),
                 width: w,
                 height: h,
+                has_captured_frame: false,
                 output: None,
             })
         }
@@ -360,10 +364,24 @@ impl WgcCapture {
                 // requested recording tick (for example, a 24 fps video inside a 60 fps
                 // recording). Do not wait here for the next compositor update. The recorder
                 // repeats its last good frame on a fixed-rate tick when this returns no frame.
-                let frame = self
-                    .pool
-                    .TryGetNextFrame()
-                    .context("No new frame is currently available from Windows Graphics Capture")?;
+                let frame = if self.has_captured_frame {
+                    self.pool
+                        .TryGetNextFrame()
+                        .context("No new frame is currently available from Windows Graphics Capture")?
+                } else {
+                    // Give capture startup a bounded opportunity to deliver its first surface.
+                    let mut first = None;
+                    for attempt in 0..30 {
+                        if let Ok(frame) = self.pool.TryGetNextFrame() {
+                            first = Some(frame);
+                            break;
+                        }
+                        if attempt < 29 {
+                            std::thread::sleep(Duration::from_millis(4));
+                        }
+                    }
+                    first.ok_or_else(|| anyhow!("Initial Windows Graphics Capture frame did not arrive"))?
+                };
                 let content = frame
                     .ContentSize()
                     .ok()
@@ -396,6 +414,7 @@ impl WgcCapture {
                 drop(frame);
                 self.width = real_w;
                 self.height = real_h;
+                self.has_captured_frame = true;
                 return Ok(match self.output {
                     Some(out) => out.apply(frame_out),
                     None => frame_out,
