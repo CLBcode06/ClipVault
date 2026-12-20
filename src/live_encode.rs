@@ -704,7 +704,7 @@ impl VideoEncoder {
                 Err(e) => return Err(anyhow!("ProcessInput failed: {e:?}")),
             }
         }
-        self.next_pts += self.frame_dur;
+        self.next_pts = pts_100ns.saturating_add(self.frame_dur);
         samples.extend(self.drain()?);
         Ok(samples)
     }
