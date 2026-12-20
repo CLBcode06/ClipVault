@@ -153,6 +153,7 @@ enum Action {
     CardMenu(String),
     SaveSettings,
     PickRoot,
+    ResetRoot,
     ResetGames,
     SetEncoder(String),
     /// Frame rate for F8 (false) or F9 (true) from the preset / unlimited chips.
@@ -1830,7 +1831,7 @@ fn run_action(st: &mut AppState, action: Action) {
         Action::Record => toggle_record(st),
         Action::Screenshot => take_screenshot(st),
         Action::OpenFolder => {
-            let p = st.engine.lib.lock().unwrap().captures_parent();
+            let p = PathBuf::from(&st.snapshot.root);
             let _ = std::fs::create_dir_all(&p);
             open_path(&p);
         }
@@ -1995,6 +1996,18 @@ fn run_action(st: &mut AppState, action: Action) {
             }
         }
         Action::SaveSettings => save_settings(st),
+        Action::ResetRoot => {
+            let default_root = crate::library::default_library_root();
+            if st.snapshot.recording {
+                st.error("Stop the recording before changing the library folder.");
+            } else if let Err(e) = st.engine.switch_root(&default_root) {
+                st.error(format!("Could not restore the default library folder: {e}"));
+            } else {
+                st.refresh();
+                st.reset_editable_fields();
+                st.toast(format!("Storage location restored to {}", st.snapshot.root));
+            }
+        }
         Action::PickRoot => {
             if st.editing_key.is_some() {
                 commit_field(st, false);
@@ -6218,11 +6231,11 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
     y += sec1_h + d.sc(14);
 
     // --- Storage ---
-    let sec2_h = d.sc(390);
+    let sec2_h = d.sc(420);
     if y + sec2_h > body_top && y < body_top + body_h {
         d.card(x, y, w, sec2_h, PANEL, BORDER, 13);
         let mut sy = y + d.sc(16);
-        d.text("Storage", cx, sy, cw, d.sc(24), &d.fonts.h3, TEXT);
+        d.text("Storage and Application Behaviour", cx, sy, cw, d.sc(24), &d.fonts.h3, TEXT);
         d.text("Keep the library inside a size budget - the oldest unstarred captures are cleared first.", cx, sy + d.sc(23), cw, d.sc(18), &d.fonts.tiny, MUTED);
         sy += d.sc(52);
         d.text(
@@ -6294,7 +6307,8 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             MUTED,
         );
         let browse_w = d.width_of("Browse.", &d.fonts.small_bold) + d.sc(30);
-        let field_w = control_w - browse_w - d.sc(10) - d.sc(8);
+        let reset_w = d.width_of("Restore", &d.fonts.small_bold) + d.sc(30);
+        let field_w = control_w - browse_w - reset_w - d.sc(20) - d.sc(8);
         field_box(
             st,
             d,
@@ -6305,16 +6319,12 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             false,
         );
         button(
-            st,
-            d,
-            control_x + field_w + d.sc(8),
-            sy - d.sc(4),
-            browse_w,
-            d.sc(36),
-            "Browse.",
-            Action::PickRoot,
-            BtnStyle::Ghost,
-            true,
+            st, d, control_x + field_w + d.sc(8), sy - d.sc(4),
+            browse_w, d.sc(36), "Browse.", Action::PickRoot, BtnStyle::Ghost, true,
+        );
+        button(
+            st, d, control_x + field_w + browse_w + d.sc(16), sy - d.sc(4),
+            reset_w, d.sc(36), "Restore", Action::ResetRoot, BtnStyle::Ghost, true,
         );
         sy += d.sc(52);
         let mut ty = toggle_row(
@@ -6348,13 +6358,12 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             draft.confirm_exit_while_recording, 8,
         );
         d.text(
-            &format!("Active library: {}", st.snapshot.root),
-            cx,
-            ty + d.sc(2),
-            cw,
-            d.sc(18),
-            &d.fonts.tiny,
-            MUTED_2,
+            &format!("Videos: {}", PathBuf::from(&st.snapshot.root).join("Videos").display()),
+            cx, ty + d.sc(2), cw, d.sc(18), &d.fonts.tiny, MUTED_2,
+        );
+        d.text(
+            &format!("Screenshots: {}", PathBuf::from(&st.snapshot.root).join("Screenshots").display()),
+            cx, ty + d.sc(20), cw, d.sc(18), &d.fonts.tiny, MUTED_2,
         );
     }
     y += sec2_h + d.sc(14);
