@@ -481,6 +481,274 @@ impl WgcCapture {
         })
     }
 
+    pub fn capture_png(&mut self, path: &Path) -> Result<(u32, u32)> {
+        let frame = self.grab()?;
+        crate::png::encode_png_from_bgra_opaque(
+            frame.width,
+            frame.height,
+            &frame.bgra,
+            frame.stride,
+            path,
+        )?;
+        Ok((frame.width, frame.height))
+    }
+}
+
+impl Drop for WgcCapture {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+        self.staging = None;
+    }
+}
+
+/// DXGI Desktop Duplication of the output containing the chosen monitor point.
+pub struct DuplicationCapture {
+    pub device: GraphicsDevice,
+    duplication: IDXGIOutputDuplication,
+    /// The duplicated output, kept so the duplication can be recreated after ACCESS_LOST.
+    output: IDXGIOutput1,
+    staging: Option<(u32, u32, ID3D11Texture2D)>,
+    pub width: u32,
+    pub height: u32,
+    /// Desktop-space origin of this DXGI output (may be negative on left/upper monitors).
+    pub desktop_origin: (i32, i32),
+}
+
+/// Releases an acquired Desktop Duplication frame exactly once, on every exit path (success,
+/// error, early return or panic). `grab_cropped` previously released only on its happy path, so
+/// a failed resource cast leaked the acquired frame and the next AcquireNextFrame failed.
+struct FrameGuard<'a> {
+    duplication: &'a IDXGIOutputDuplication,
+    acquired: bool,
+}
+
+impl<'a> FrameGuard<'a> {
+    fn new(duplication: &'a IDXGIOutputDuplication) -> Self {
+        Self {
+            duplication,
+            acquired: false,
+        }
+    }
+    fn mark_acquired(&mut self) {
+        self.acquired = true;
+    }
+    fn release(&mut self) {
+        if self.acquired {
+            self.acquired = false;
+            unsafe {
+                let _ = self.duplication.ReleaseFrame();
+            }
+        }
+    }
+}
+
+impl Drop for FrameGuard<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl DuplicationCapture {
+    pub fn new(screen_x: i32, screen_y: i32, gpu: &str) -> Result<Self> {
+        unsafe {
+            let device = create_graphics_device(gpu)?;
+            let dxgi_device: IDXGIDevice = device.device.cast()?;
+            let adapter: windows::Win32::Graphics::Dxgi::IDXGIAdapter = dxgi_device.GetAdapter()?;
+            let first: IDXGIOutput = adapter.EnumOutputs(0)?;
+            let mut chosen: Option<IDXGIOutput> = None;
+            let mut idx = 0u32;
+            while let Ok(o) = adapter.EnumOutputs(idx) {
+                if let Ok(d) = o.GetDesc() {
+                    if point_in_rect(screen_x, screen_y, &d.DesktopCoordinates) {
+                        chosen = Some(o);
+                        break;
+                    }
+                }
+                idx += 1;
+                if idx > 8 {
+                    break;
+                }
+            }
+            let output = chosen.unwrap_or(first);
+            let desc: DXGI_OUTPUT_DESC = output.GetDesc()?;
+            let output1: IDXGIOutput1 = output.cast()?;
+            let duplication = output1.DuplicateOutput(&device.device)?;
+            let width =
+                (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left).max(2) as u32;
+            let height =
+                (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top).max(2) as u32;
+            Ok(Self {
+                device,
+                duplication,
+                output: output1,
+                staging: None,
+                width,
+                height,
+                desktop_origin: (desc.DesktopCoordinates.left, desc.DesktopCoordinates.top),
+            })
+        }
+    }
+
+    /// Recreate the output duplication after `DXGI_ERROR_ACCESS_LOST` (desktop switch, display
+    /// mode change, lock screen / UAC secure desktop). The D3D device and output stay the same.
+    fn recreate_duplication(&mut self) -> Result<()> {
+        unsafe {
+            self.staging = None;
+            self.duplication = self
+                .output
+                .DuplicateOutput(&self.device.device)
+                .context("Desktop Duplication could not be recreated after the desktop changed")?;
+        }
+        Ok(())
+    }
+    /// Grab the next frame, optionally copying only a crop rectangle (in frame coordinates,
+    /// `(x, y, w, h)`) out of the mapped staging texture. The full-desktop CPU frame is never
+    /// allocated when a crop is given: only the cropped rows are copied into the output buffer.
+    /// The output is tightly packed (`stride = w * 4`) and has even width/height (see
+    /// `crop_bounds`).
+    pub fn grab_cropped(&mut self, crop: Option<(i32, i32, u32, u32)>) -> Result<Frame> {
+        unsafe {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource: Option<IDXGIResource> = None;
+            // Bounded wait budget: up to 40 x 50 ms = 2 s for a changed desktop. Only
+            // DXGI_ERROR_WAIT_TIMEOUT is retried; anything else is reported or recreated.
+            let mut last_err: Option<windows::core::Error> = None;
+            let mut acquired = false;
+            let mut recreated = false;
+            for _ in 0..40 {
+                match self
+                    .duplication
+                    .AcquireNextFrame(50, &mut info, &mut resource)
+                {
+                    Ok(_) => {
+                        acquired = true;
+                        break;
+                    }
+                    Err(e) => {
+                        match classify_acquire_error(true, e.code().0 as u32) {
+                            ProbeAction::Retry => {
+                                last_err = Some(e);
+                            }
+                            ProbeAction::Recreate if !recreated => {
+                                // Desktop switch, mode change or secure desktop: recreate the
+                                // duplication once and retry within the same budget.
+                                recreated = true;
+                                last_err = Some(e);
+                                self.recreate_duplication()?;
+                            }
+                            _ => return Err(anyhow!("Desktop Duplication failed: {e}")),
+                        }
+                    }
+                }
+            }
+            if !acquired {
+                let detail = last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "no frame".into());
+                return Err(anyhow!(
+                    "Desktop Duplication timed out waiting for a new frame ({detail})"
+                ));
+            }
+            // Release the acquired frame on every path from here on.
+            let mut guard = FrameGuard::new(&self.duplication);
+            guard.mark_acquired();
+            let resource = resource
+                .ok_or_else(|| anyhow!("Desktop Duplication returned no frame resource"))?;
+            let tex: ID3D11Texture2D = resource.cast()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            tex.GetDesc(&mut desc);
+            let w = desc.Width.max(2);
+            let h = desc.Height.max(2);
+            let frame = Self::copy(&self.device, &mut self.staging, tex, w, h, crop);
+            guard.release();
+            let result = frame?;
+            if crop.is_none() {
+                self.width = w;
+                self.height = h;
+            }
+            Ok(result)
+        }
+    }
+
+    unsafe fn copy(
+        device: &GraphicsDevice,
+        staging: &mut Option<(u32, u32, ID3D11Texture2D)>,
+        tex: ID3D11Texture2D,
+        width: u32,
+        height: u32,
+        crop: Option<(i32, i32, u32, u32)>,
+    ) -> Result<Frame> {
+        let need_new = match staging {
+            Some((sw, sh, _)) => *sw != width || *sh != height,
+            None => true,
+        };
+        if need_new {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut st: Option<ID3D11Texture2D> = None;
+            device.device.CreateTexture2D(&desc, None, Some(&mut st))?;
+            *staging = Some((
+                width,
+                height,
+                st.ok_or_else(|| anyhow!("Staging texture unavailable"))?,
+            ));
+        }
+        let (_, _, st) = staging.as_ref().unwrap();
+        device.context.CopyResource(st, &tex);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        device
+            .context
+            .Map(st, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let pitch = mapped.RowPitch as usize;
+        let result = if let Some((cx, cy, cw, ch)) = crop {
+            match crop_bounds(width, height, cx, cy, cw, ch) {
+                None => Err(anyhow!("Crop rectangle is outside the duplicated frame")),
+                Some((x, y, cw, ch)) => {
+                    let row = cw as usize * 4;
+                    let ch = ch as usize;
+                    let mut data = vec![0u8; row * ch];
+                    let base = mapped.pData as *const u8;
+                    for yy in 0..ch {
+                        let src = base.add((y + yy) * pitch + x * 4);
+                        let dst = data.as_mut_ptr().add(yy * row);
+                        std::ptr::copy_nonoverlapping(src, dst, row);
+                    }
+                    Ok(Frame {
+                        width: cw,
+                        height: ch as u32,
+                        bgra: data,
+                        stride: row,
+                    })
+                }
+            }
+        } else {
+            let stride = pitch;
+            let mut data = vec![0u8; stride * height as usize];
+            std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), data.len());
+            Ok(Frame {
+                width,
+                height,
+                bgra: data,
+                stride,
+            })
+        };
+        device.context.Unmap(st, 0);
+        result
+    }
     /// Save only the requested window rectangle from this duplicated output.
     pub fn capture_png_cropped(
         &mut self,
