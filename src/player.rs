@@ -252,16 +252,29 @@ unsafe impl Send for ClipPlayer {}
 
 impl ClipPlayer {
     pub fn open(path: &Path) -> Result<Self> {
+        use std::os::windows::ffi::OsStrExt;
+
         let com = init_player()?;
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .to_string_lossy()
-            .encode_utf16()
+        // Resolve library-relative paths before handing them to Media Foundation. Its URL
+        // resolver can reject relative/extended-length paths even when Rust can stat them.
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let resolved = std::fs::canonicalize(&absolute)
+            .with_context(|| format!("Resolve clip path {}", absolute.display()))?;
+        let mf_path = resolved.to_string_lossy();
+        // Media Foundation's URL resolver does not consistently accept the Win32 \\?\
+        // prefix returned by canonicalize, so remove it for ordinary local drive paths.
+        let mf_path = mf_path.strip_prefix(r"\\?\").unwrap_or(&mf_path);
+        let wide: Vec<u16> = std::ffi::OsStr::new(mf_path)
+            .encode_wide()
             .chain(std::iter::once(0))
             .collect();
         let video: IMFSourceReader = unsafe {
             MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None)
-                .context("Open clip with Media Foundation")?
+                .with_context(|| format!("Open clip with Media Foundation at {}", mf_path))?
         };
         let duration = unsafe {
             video
