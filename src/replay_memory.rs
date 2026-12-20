@@ -24,8 +24,42 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// Default hard cap for replay data (compressed frames + audio + save-job data) in bytes.
-pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = 96 * 1024 * 1024;
+/// Fallback replay payload budget when Windows cannot report physical memory.
+pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+/// Choose a conservative shared replay-payload budget from current machine memory.
+/// It uses at most one eighth of physical RAM and at most half of currently available RAM,
+/// bounded to 64 MiB..1 GiB. This replaces the old fixed 96 MiB ceiling while keeping the
+/// payload accounting hard-bounded. The budget covers compressed frames, PCM and save-job
+/// copies; it is not a process-wide RAM limit.
+pub fn recommended_budget_bytes() -> usize {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX::default();
+    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status).as_bool() };
+    if !ok {
+        return DEFAULT_MEMORY_BUDGET_BYTES;
+    }
+    let total_limit = (status.ullTotalPhys / 8) as usize;
+    let available_limit = (status.ullAvailPhys / 2) as usize;
+    total_limit.min(available_limit).clamp(64 * 1024 * 1024, 1024 * 1024 * 1024)
+}
+
+#[cfg(test)]
+mod budget_tests {
+    const MIB: usize = 1024 * 1024;
+
+    fn budget_for(total: usize, available: usize) -> usize {
+        (total / 8).min(available / 2).clamp(64 * MIB, 1024 * MIB)
+    }
+
+    #[test]
+    fn adaptive_budget_scales_with_ram_and_available_memory() {
+        assert_eq!(budget_for(4 * 1024 * MIB, 2 * 1024 * MIB), 512 * MIB);
+        assert_eq!(budget_for(16 * 1024 * MIB, 8 * 1024 * MIB), 1024 * MIB);
+        assert_eq!(budget_for(8 * 1024 * MIB, 128 * MIB), 64 * MIB);
+    }
+}
 
 /// Transfer both replay queues into the save job without copying their elements.
 pub(crate) fn take_replay_queues<T, U>(
