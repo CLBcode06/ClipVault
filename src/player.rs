@@ -264,14 +264,13 @@ impl ClipPlayer {
         };
         let resolved = std::fs::canonicalize(&absolute)
             .with_context(|| format!("Resolve clip path {}", absolute.display()))?;
-        let mf_path = resolved.to_string_lossy();
-        // Media Foundation's URL resolver does not consistently accept the Win32 \\?\
-        // prefix returned by canonicalize, so remove it for ordinary local drive paths.
-        let mf_path = mf_path.strip_prefix(r"\\?\").unwrap_or(&mf_path);
-        let wide: Vec<u16> = std::ffi::OsStr::new(mf_path)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+        // Media Foundation's URL resolver does not consistently accept the Win32
+        // extended-length prefix returned by canonicalize. Strip \\\\?\\ for local paths.
+        let mut wide: Vec<u16> = resolved.as_os_str().encode_wide().collect();
+        if wide.starts_with(&[92, 92, 63, 92]) {
+            wide.drain(..4);
+        }
+        wide.push(0);
         let video: IMFSourceReader = unsafe {
             MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None)
                 .with_context(|| format!("Open clip with Media Foundation at {}", mf_path))?
