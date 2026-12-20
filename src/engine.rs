@@ -910,6 +910,9 @@ impl Engine {
                         crate::log::error(format!(
                             "Replay video encoder failed; attempting recovery: {e:#}"
                         ));
+                        // Samples from a failed MFT session may be incomplete or out of order.
+                        // Drop the current GOP before attempting to resume.
+                        crate::sync::lock(&buffer).clear();
                         match VideoEncoder::new(
                             video_enc.width(),
                             video_enc.height(),
