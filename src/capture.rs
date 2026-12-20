@@ -356,22 +356,14 @@ impl WgcCapture {
             // after the content size has settled (or after Recreate). Never hand such a stale
             // frame to the encoder: it would trigger an encoder rebuild and replay-ring clear.
             for _ in 0..8 {
-                let mut frame = None;
-                for attempt in 0..30 {
-                    match self.pool.TryGetNextFrame() {
-                        Ok(f) => {
-                            frame = Some(f);
-                            break;
-                        }
-                        Err(_) => {
-                            if attempt < 29 {
-                                std::thread::sleep(Duration::from_millis(4));
-                            }
-                        }
-                    }
-                }
-                let frame = frame
-                    .ok_or_else(|| anyhow!("No frame arrived from Windows Graphics Capture"))?;
+                // WGC is update-driven: a window may not produce a new frame on every
+                // requested recording tick (for example, a 24 fps video inside a 60 fps
+                // recording). Do not wait here for the next compositor update. The recorder
+                // repeats its last good frame on a fixed-rate tick when this returns no frame.
+                let frame = self
+                    .pool
+                    .TryGetNextFrame()
+                    .context("No new frame is currently available from Windows Graphics Capture")?;
                 let content = frame
                     .ContentSize()
                     .ok()
@@ -942,9 +934,10 @@ impl ReplayCapture {
     pub fn grab(&mut self) -> Result<Frame> {
         // WGC applies the output scaling itself (set_output was forwarded above).
         if let Some(c) = self.wgc.as_mut() {
-            if let Ok(f) = c.grab() {
-                return Ok(f);
-            }
+            // Do not fall through to Desktop Duplication just because WGC has no *new* frame:
+            // that fallback can wait hundreds of milliseconds and defeat the fixed FPS clock.
+            // The replay worker keeps and repeats its last successful WGC frame instead.
+            return c.grab();
         }
         if let Some(d) = self.dup.as_mut() {
             // Crop straight out of the mapped staging texture: only the window-sized region is
