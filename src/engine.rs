@@ -691,12 +691,7 @@ impl Engine {
             };
             if let Some(f) = frame {
                 let pts = if unlimited { Some(now_us) } else { None };
-                let item = (
-                    frame_generation,
-                    f.clone(),
-                    std::mem::take(&mut pcm16),
-                    pts,
-                );
+                let item = (frame_generation, f.clone(), std::mem::take(&mut pcm16), pts);
                 let queued = if frame_writer.is_some() {
                     match frame_tx.try_send(item) {
                         Ok(()) => true,
