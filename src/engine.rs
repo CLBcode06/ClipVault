@@ -582,14 +582,23 @@ impl Engine {
         // JPEG compression is CPU-heavy at high resolutions. Keep it off the capture/audio
         // worker and bound the hand-off to a few frames so RAM cannot grow during a save stall.
         let (frame_tx, frame_rx) =
-            std::sync::mpsc::sync_channel::<(capture::Frame, Vec<i16>, Option<u64>)>(3);
+            std::sync::mpsc::sync_channel::<(u64, capture::Frame, Vec<i16>, Option<u64>)>(3);
         let writer_buffer = buffer.clone();
+        let writer_generation = Arc::new(AtomicU64::new(0));
+        let worker_generation = writer_generation.clone();
+        let mut frame_generation = 0u64;
         let frame_writer = std::thread::Builder::new()
             .name("clipvault-replay-jpeg".into())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
-                while let Ok((frame, audio, pts)) = frame_rx.recv() {
-                    crate::sync::lock(&writer_buffer).push_with_timing(&frame, audio, pts);
+                while let Ok((generation, frame, audio, pts)) = frame_rx.recv() {
+                    let mut b = crate::sync::lock(&writer_buffer);
+                    // Check while holding the buffer lock. A target switch increments the
+                    // generation before clearing the buffer, so queued frames from the old
+                    // target can never be appended after that clear.
+                    if generation == worker_generation.load(Ordering::Acquire) {
+                        b.push_with_timing(&frame, audio, pts);
+                    }
                 }
             })
             .ok();
@@ -633,6 +642,8 @@ impl Engine {
                     && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
                 {
                     current_target = fresh;
+                    frame_generation = frame_generation.wrapping_add(1);
+                    writer_generation.store(frame_generation, Ordering::Release);
                     capture = Self::open_replay_capture(&current_target, &s, &mode);
                     *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
                     last_frame = None;
@@ -677,18 +688,28 @@ impl Engine {
             };
             if let Some(f) = frame {
                 let pts = if unlimited { Some(now_us) } else { None };
-                let item = (f.clone(), std::mem::take(&mut pcm16), pts);
+                let item = (
+                    frame_generation,
+                    f.clone(),
+                    std::mem::take(&mut pcm16),
+                    pts,
+                );
                 let queued = if frame_writer.is_some() {
                     match frame_tx.try_send(item) {
                         Ok(()) => true,
                         Err(std::sync::mpsc::TrySendError::Full(_)) => false,
-                        Err(std::sync::mpsc::TrySendError::Disconnected((frame, audio, pts))) => {
+                        Err(std::sync::mpsc::TrySendError::Disconnected((
+                            _generation,
+                            frame,
+                            audio,
+                            pts,
+                        ))) => {
                             crate::sync::lock(&buffer).push_with_timing(&frame, audio, pts);
                             true
                         }
                     }
                 } else {
-                    let (frame, audio, pts) = item;
+                    let (_generation, frame, audio, pts) = item;
                     crate::sync::lock(&buffer).push_with_timing(&frame, audio, pts);
                     true
                 };
