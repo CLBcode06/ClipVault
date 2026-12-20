@@ -39,17 +39,18 @@ impl Drop for ComApartment {
 
 fn init_player() -> Result<ComApartment> {
     let must_uninitialize = unsafe {
-        match CoInitializeEx(None, COINIT_MULTITHREADED) {
-            Ok(()) => true, // S_OK or S_FALSE: this call owns one COM init count.
-            Err(error) if error.code().0 == 0x8001_0106u32 as i32 => {
-                // RPC_E_CHANGED_MODE: COM was already initialized on this
-                // thread (usually STA). Keep using that apartment without
-                // calling CoUninitialize for an initialization we did not own.
-                false
-            }
-            Err(error) => {
-                return Err(error).context("Initialize COM apartment for Media Foundation");
-            }
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if hr.is_ok() {
+            // S_OK or S_FALSE: this call owns one COM init count.
+            true
+        } else if hr.0 == 0x8001_0106u32 as i32 {
+            // RPC_E_CHANGED_MODE: COM was already initialized on this
+            // thread (usually STA). Keep using that apartment without
+            // calling CoUninitialize for an initialization we did not own.
+            false
+        } else {
+            return Err(windows::core::Error::from(hr))
+                .context("Initialize COM apartment for Media Foundation");
         }
     };
 
