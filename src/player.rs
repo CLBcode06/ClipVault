@@ -218,6 +218,9 @@ pub struct ClipPlayer {
     pub last_error: Option<String>,
     clock_started: Option<Instant>,
     clock_offset: f64,
+    /// A future-timestamped sample retained until the playback clock reaches it.
+    /// SourceReader samples must never be discarded merely because they arrived ahead of the clock.
+    pending_video_sample: Option<(IMFSample, i64)>,
     /// Short PCM16 playback queue (decoded ahead of the clock by a small margin).
     pcm: Vec<i16>,
     pcm_pos: usize,
@@ -338,6 +341,7 @@ impl ClipPlayer {
             last_error: None,
             clock_started: None,
             clock_offset: 0.0,
+            pending_video_sample: None,
             pcm: Vec::new(),
             pcm_pos: 0,
             audio_thread: None,
@@ -513,6 +517,7 @@ impl ClipPlayer {
             None
         };
         self.ended = false;
+        self.pending_video_sample = None;
         // A decode failure after seeking leaves the frame at the old position: keep the error
         // instead of silently dropping it (the UI shows `last_error`).
         self.last_error = self
@@ -537,48 +542,51 @@ impl ClipPlayer {
         }
         let now = self.compute_time();
         let mut reached_end = false;
-        // Decode video frames whose timestamp is due. Only pull samples we need so ReadSample never
-        // blocks waiting for far-future data; peek by timestamp after reading (SourceReader is sync).
+        // Decode only samples whose presentation timestamps are due. Media Foundation's
+        // synchronous SourceReader can return a future sample; retain it for the next tick rather
+        // than dropping it (the old code silently discarded one frame on almost every tick).
         unsafe {
+            let mut decoded = 0u32;
             let mut empty_reads = 0u32;
-            while empty_reads < 4 {
-                let mut flags = 0u32;
-                let mut ts = 0i64;
-                let mut sample: Option<IMFSample> = None;
-                if self
-                    .video
-                    .ReadSample(
+            while decoded < 4 && empty_reads < 4 {
+                let (flags, ts, sample) = if let Some((sample, ts)) = self.pending_video_sample.take() {
+                    (0u32, ts, Some(sample))
+                } else {
+                    let mut flags = 0u32;
+                    let mut ts = 0i64;
+                    let mut sample: Option<IMFSample> = None;
+                    if self.video.ReadSample(
                         VIDEO_STREAM,
                         0,
                         None,
                         Some(&mut flags),
                         Some(&mut ts),
                         Some(&mut sample),
-                    )
-                    .is_err()
-                {
-                    break;
-                }
+                    ).is_err() {
+                        break;
+                    }
+                    (flags, ts, sample)
+                };
                 if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     reached_end = true;
                     break;
                 }
-                if let Some(s) = sample {
-                    let st = ts as f64 / 10_000_000.0;
-                    if st <= now + 0.06 {
-                        if let Some((frame, fts)) =
-                            decode_frame(&self.video, VIDEO_STREAM, &s, self.display_size)
-                        {
-                            self.width = frame.width;
-                            self.height = frame.height;
-                            self.frame = Some(frame);
-                            self.current_time = self.current_time.max(fts);
-                        }
-                    } else {
-                        // This sample is in the future: the next ReadSample will block/sync only as
-                        // needed; keep the decoded frame and stop pulling until the next tick.
+                if let Some(sample) = sample {
+                    let sample_time = sample.GetSampleTime().ok().unwrap_or(ts);
+                    let sample_seconds = sample_time as f64 / 10_000_000.0;
+                    if sample_seconds > now + 0.002 {
+                        self.pending_video_sample = Some((sample, sample_time));
                         break;
                     }
+                    if let Some((frame, fts)) =
+                        decode_frame(&self.video, VIDEO_STREAM, &sample, self.display_size)
+                    {
+                        self.width = frame.width;
+                        self.height = frame.height;
+                        self.frame = Some(frame);
+                        self.current_time = self.current_time.max(fts);
+                    }
+                    decoded += 1;
                 } else {
                     empty_reads += 1;
                 }
