@@ -794,27 +794,40 @@ impl Engine {
                     let w = (rect.right - rect.left).max(2) as u32;
                     let h = (rect.bottom - rect.top).max(2) as u32;
                     let (nw, nh) = crate::capture_mode::output_size(w, h, &mode);
-                    if nw != video_enc.width() || nh != video_enc.height() {
-                        if let (Ok(ve), Ok(ae)) = (
-                            VideoEncoder::new(nw, nh, nominal_fps, bitrate, true),
-                            AudioEncoder::new(24_000 * 8),
-                        ) {
-                            if ve.is_hardware() {
-                                video_enc = ve;
-                                audio_enc = ae;
-                                sequence_header = video_enc.sequence_header().to_vec();
-                                let mut b = crate::sync::lock(&buffer);
-                                b.clear();
-                                b.set_codec_config(
-                                    video_enc.sequence_header(),
-                                    &audio_enc.user_data(),
-                                );
-                            } else {
-                                crate::log::warn(format!(
-                                    "Replay buffer: ignoring software H.264 encoder '{}' on target change; a hardware encoder is required",
-                                    ve.name()
-                                ));
-                            }
+                    // A target switch is a new media timeline even when the new target has
+                    // identical dimensions. Recreate BOTH encoders unconditionally so delayed
+                    // samples, timestamps and codec state from the previous target cannot leak
+                    // into the next clip.
+                    match (
+                        VideoEncoder::new(nw, nh, nominal_fps, bitrate, true),
+                        AudioEncoder::new(24_000 * 8),
+                    ) {
+                        (Ok(ve), Ok(ae)) if ve.is_hardware() => {
+                            video_enc = ve;
+                            audio_enc = ae;
+                            sequence_header = video_enc.sequence_header().to_vec();
+                            let mut b = crate::sync::lock(&buffer);
+                            b.clear();
+                            b.set_codec_config(
+                                video_enc.sequence_header(),
+                                &audio_enc.user_data(),
+                            );
+                        }
+                        (Ok(ve), Ok(_)) => {
+                            crate::log::error(format!(
+                                "Replay target changed, but replacement encoder '{}' is not hardware accelerated",
+                                ve.name()
+                            ));
+                        }
+                        (Err(e), _) => {
+                            crate::log::error(format!(
+                                "Could not recreate video encoder after replay target change: {e:#}"
+                            ));
+                        }
+                        (_, Err(e)) => {
+                            crate::log::error(format!(
+                                "Could not recreate audio encoder after replay target change: {e:#}"
+                            ));
                         }
                     }
                     capture = Self::open_replay_capture(&current_target, &s, &mode);
