@@ -24,7 +24,6 @@ pub struct Engine {
     pub recording_file: Mutex<Option<String>>,
     pub recording_started_ms: AtomicU64,
     pub recording_elapsed_ms: AtomicU64,
-    pub recording_config_ms: Mutex<u64>,
     /// Early-stop reason filled by the encoder (e.g. disk nearly full).
     pub recording_stop_note: Mutex<Option<Arc<Mutex<Option<String>>>>>,
     /// Continuous rolling replay buffer running whenever ClipVault is open (idle).
@@ -75,7 +74,6 @@ impl Engine {
             recording_file: Mutex::new(None),
             recording_started_ms: AtomicU64::new(0),
             recording_elapsed_ms: AtomicU64::new(0),
-            recording_config_ms: Mutex::new(0),
             recording_stop_note: Mutex::new(None),
             replay_buffer: Mutex::new(None),
             replay_encoded_buffer: Mutex::new(None),
@@ -1202,7 +1200,8 @@ impl Engine {
             hwnd: target.hwnd,
             rect,
             out_path: out_path.clone(),
-            duration: s.max_clip_seconds as f64,
+            // F9 is user-stopped; the encoder still terminates on disk/resource failure.
+            duration: f64::INFINITY,
             fps,
             bitrate_bps: bitrate,
             output,
@@ -1227,13 +1226,9 @@ impl Engine {
         *crate::sync::lock(&self.recording_stop_note) = Some(stop_note);
         self.recording_started_ms
             .store(now_millis().max(0) as u64, Ordering::Relaxed);
-        *crate::sync::lock(&self.recording_config_ms) = s.max_clip_seconds as u64 * 1000;
         self.recording_elapsed_ms.store(0, Ordering::Relaxed);
         self.capture_ready.store(false, Ordering::Relaxed);
-        self.set_status(format!(
-            "Recording {} · up to {}s",
-            target.title, s.max_clip_seconds
-        ));
+        self.set_status(format!("Recording {} · unlimited duration", target.title));
         true
     }
 
@@ -1401,16 +1396,15 @@ impl Engine {
             let now = now_millis().max(0) as u64;
             let elapsed = now.saturating_sub(start);
             self.recording_elapsed_ms.store(elapsed, Ordering::Relaxed);
-            let limit = *crate::sync::lock(&self.recording_config_ms);
-            // Finalize when the worker thread has finished encoding to the current limit.
-            // (The limit is read from the settings frozen at capture start.)
+            // F9 has no application duration limit; the worker ends on manual stop or a
+            // terminal capture/encoder/storage condition.
             let worker_done = {
                 crate::sync::lock(&self.recording)
                     .as_ref()
                     .map(|c| !c.is_running())
                     .unwrap_or(false)
             };
-            if worker_done || elapsed >= limit + 1500 {
+            if worker_done {
                 let mut control = match crate::sync::lock(&self.recording).take() {
                     Some(c) => c,
                     None => return,

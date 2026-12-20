@@ -4,14 +4,15 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Settings schema version. 1 (implicit) is the v0.1.x single-fps format; 2 adds the
-    /// independent F8/F9 frame rate and resolution settings, the bitrate mode and the scaling
-    /// choice. A file without the key deserializes as 0 (legacy) and is migrated by
-    /// `sanitized()`; files written by v0.2.0+ always contain `"schema_version": 2`.
+    /// Settings schema version. Version 3 adds the independent hover-preview FPS preference.
+    /// Older settings files are migrated by `sanitized()` and retain their existing options.
     #[serde(default)]
     pub schema_version: u32,
     pub storage_limit_gb: u64,
+    /// Maximum duration of the F8 rolling replay window (seconds). F9 recording is unlimited.
     pub max_clip_seconds: u32,
+    /// Hover-preview playback cadence; restricted to lightweight 10/15/30 FPS.
+    pub preview_fps: u32,
     /// Legacy single frame rate (v0.1.x). Kept so an old settings.json migrates: it becomes
     /// the F9 live-recording frame rate when `record_fps` is absent. New files mirror the F9
     /// value here for older viewers.
@@ -57,9 +58,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 3,
             storage_limit_gb: 40,
             max_clip_seconds: 30,
+            preview_fps: 15,
             fps: 60,
             record_fps: String::new(),
             replay_fps: "15".into(),
@@ -92,6 +94,9 @@ impl Settings {
     pub fn sanitized(mut self) -> Self {
         self.storage_limit_gb = self.storage_limit_gb.clamp(1, 2048);
         self.max_clip_seconds = self.max_clip_seconds.clamp(5, 300);
+        if ![10, 15, 30].contains(&self.preview_fps) {
+            self.preview_fps = 15;
+        }
         self.bitrate_mbps = self.bitrate_mbps.clamp(2, 200);
         // --- schema v2: independent F8/F9 frame rate + resolution, bitrate mode, scaling ---
         // Migration from a v0.1.x file (no schema_version key => 0): F9 keeps the old `fps`
@@ -115,7 +120,7 @@ impl Settings {
             self.replay_fps = "15".into();
         } else {
             let parsed = crate::capture_mode::parse_fps(&self.replay_fps, 15);
-            let n = parsed.nominal().unwrap_or(15).clamp(1, 120);
+            let n = parsed.nominal().unwrap_or(15).clamp(1, 512);
             self.replay_fps = if [10, 15, 30].contains(&n) {
                 n.to_string()
             } else {
@@ -139,7 +144,7 @@ impl Settings {
         self.bitrate_mode = crate::capture_mode::parse_bitrate_mode(&self.bitrate_mode)
             .key()
             .into();
-        self.schema_version = 2;
+        self.schema_version = 3;
         if !matches!(self.quality.as_str(), "Low" | "Medium" | "High" | "Ultra") {
             self.quality = "High".into();
         }
@@ -285,6 +290,27 @@ mod tests {
         let r = s.replay_mode();
         assert_eq!(r.fps, crate::capture_mode::FpsSetting::Fixed(15));
         assert_eq!(r.resolution, crate::capture_mode::Resolution::Native);
+    }
+
+    #[test]
+    fn preview_fps_and_f8_custom_rate_are_sanitized() {
+        let settings = Settings {
+            preview_fps: 12,
+            replay_fps: "custom:512".into(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.preview_fps, 15);
+        assert_eq!(
+            settings.replay_mode().fps,
+            crate::capture_mode::FpsSetting::Fixed(512)
+        );
+
+        let settings = Settings {
+            preview_fps: 30,
+            ..Settings::default()
+        };
+        assert_eq!(settings.sanitized().preview_fps, 30);
     }
 }
 

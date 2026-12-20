@@ -164,6 +164,7 @@ enum Action {
     /// Bitrate choice: "recommended" or "custom".
     SetBitrateMode(crate::capture_mode::BitrateMode),
     SetQuality(String),
+    SetPreviewFps(u32),
     SetToggle(u8, bool),
     EditField(FieldKey),
     /// Commit the text field being edited (same as pressing Enter).
@@ -266,6 +267,7 @@ pub struct AppState {
     player: Option<(String, PlayerState)>,
     /// Muted, lightweight player used only while a clip card is hovered.
     hover_player: Option<(String, crate::player::ClipPlayer)>,
+    hover_preview_last_tick: std::time::Instant,
     hit_clip: Option<i32>,
     clip_top: i32,
     clip_bottom: i32,
@@ -808,6 +810,7 @@ impl AppState {
             exit_requested: false,
             player: None,
             hover_player: None,
+            hover_preview_last_tick: std::time::Instant::now(),
             hit_clip: None,
             clip_top: 0,
             clip_bottom: 0,
@@ -1531,7 +1534,7 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                 st.draft().replay_mode().fps
             };
             match crate::capture_mode::validate_custom_fps(&text) {
-                Ok(n) if record || n <= 120 => {
+                Ok(n) => {
                     let fps = crate::capture_mode::FpsSetting::Fixed(n);
                     if fps != old {
                         let s = if record {
@@ -1552,18 +1555,8 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                         f.buffer = n.to_string();
                     }
                 }
-                Ok(_) => {
-                    st.error("Replay clip frame rate must be between 1 and 120 FPS.");
-                    if let Some(f) = st.fields.get_mut(&key) {
-                        f.buffer = custom_replay_fps_text(old);
-                    }
-                }
                 Err(msg) => {
-                    st.error(if record {
-                        msg
-                    } else {
-                        msg.replace("512", "120")
-                    });
+                    st.error(msg);
                     if let Some(f) = st.fields.get_mut(&key) {
                         f.buffer = if record {
                             custom_fps_text(old)
@@ -2108,6 +2101,12 @@ fn run_action(st: &mut AppState, action: Action) {
                         d.replay_mode().fps,
                     );
                 }
+                st.settings_dirty = true;
+            }
+        }
+        Action::SetPreviewFps(v) => {
+            if [10, 15, 30].contains(&v) && st.draft().preview_fps != v {
+                st.draft_mut().preview_fps = v;
                 st.settings_dirty = true;
             }
         }
@@ -2975,8 +2974,16 @@ unsafe extern "system" fn wnd_proc(
                 if pending > 0 && st.tab != Tab::Settings && st.selected.is_none() {
                     spawn_thumbs(st);
                 }
-                if let Some((_, preview)) = st.hover_player.as_mut() {
-                    preview.tick();
+                let preview_interval = std::time::Duration::from_secs_f64(
+                    1.0 / st.snapshot.settings.preview_fps.clamp(10, 30) as f64,
+                );
+                if st.hover_player.is_some()
+                    && st.hover_preview_last_tick.elapsed() >= preview_interval
+                {
+                    if let Some((_, preview)) = st.hover_player.as_mut() {
+                        preview.tick();
+                    }
+                    st.hover_preview_last_tick = std::time::Instant::now();
                     changed = true;
                 }
                 if let Some((_, ps)) = st.player.as_mut() {
@@ -3126,6 +3133,7 @@ unsafe extern "system" fn wnd_proc(
                             if let Ok(mut preview) = crate::player::ClipPlayer::open(&path) {
                                 preview.muted = true;
                                 preview.set_playing(true);
+                                st.hover_preview_last_tick = std::time::Instant::now();
                                 st.hover_player = Some((id, preview));
                             }
                         }
@@ -3145,6 +3153,7 @@ unsafe extern "system" fn wnd_proc(
             with_state(|st| {
                 st.hover = None;
                 st.hover_player = None;
+                st.hover_preview_last_tick = std::time::Instant::now();
                 st.invalidate();
             });
             LRESULT(0)
@@ -4529,8 +4538,7 @@ fn draw_home(
                 )
             } else {
                 format!(
-                    "Max {} ? {}",
-                    format_duration(st.snapshot.settings.max_clip_seconds as f64),
+                    "Unlimited duration ? {}",
                     st.snapshot.settings.shortcut_record
                 )
             },
@@ -4885,8 +4893,8 @@ fn draw_hero(
         )
     } else {
         format!(
-            "{}  ?  Recording stops automatically after {}s",
-            st.snapshot.status, st.snapshot.settings.max_clip_seconds
+            "{}  ?  Recording continues until stopped",
+            st.snapshot.status
         )
     };
     d.text(
@@ -5688,7 +5696,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         // Row helper closures can't borrow mutable state; laid out explicitly.
         // Clip length
         d.text(
-            "Clip length",
+            "F8 replay length",
             cx,
             sy,
             label_w,
@@ -5697,7 +5705,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             TEXT,
         );
         d.text(
-            "Maximum seconds saved for a clip or recording",
+            "Replay-window duration saved by F8 (F9 recording is unlimited)",
             cx,
             sy + d.sc(19),
             label_w,
@@ -5748,6 +5756,38 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         let rep = draft.replay_mode();
         sy = fps_mode_row(st, d, cx, sy, label_w, control_x, control_w, false, rep.fps);
         sy = fps_mode_row(st, d, cx, sy, label_w, control_x, control_w, true, rec.fps);
+        d.text(
+            "Hover preview FPS",
+            cx,
+            sy,
+            label_w,
+            d.sc(20),
+            &d.fonts.body_bold,
+            TEXT,
+        );
+        d.text(
+            "Playback rate for muted clip-card hover previews only",
+            cx,
+            sy + d.sc(19),
+            label_w,
+            d.sc(30),
+            &d.fonts.tiny,
+            MUTED,
+        );
+        let preview_rates = [10u32, 15, 30];
+        let preview_labels = ["10", "15", "30"];
+        let preview_active = preview_rates.map(|n| draft.preview_fps == n);
+        chips(
+            st,
+            d,
+            control_x,
+            sy - d.sc(2),
+            &preview_labels,
+            &preview_active,
+            |i| Action::SetPreviewFps(preview_rates[i]),
+            |_| false,
+        );
+        sy += d.sc(52);
         sy += d.sc(10);
         // Resolution (per mode)
         d.text(
@@ -6582,11 +6622,7 @@ fn fps_mode_row(
         &d.fonts.tiny,
         MUTED,
     );
-    let presets: Vec<u32> = if record {
-        FPS_PRESETS.to_vec()
-    } else {
-        vec![10, 15, 30]
-    };
+    let presets: Vec<u32> = FPS_PRESETS.to_vec();
     let labels: Vec<String> = presets.iter().map(|n| n.to_string()).collect();
     let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
     let active: Vec<bool> = presets
@@ -6610,11 +6646,7 @@ fn fps_mode_row(
         FieldKey::CustomFpsReplay
     };
     d.text(
-        if record {
-            "Custom (1-512)"
-        } else {
-            "Custom (1-120)"
-        },
+        "Custom (1-512)",
         control_x,
         row2,
         d.sc(104),
@@ -6644,18 +6676,10 @@ fn fps_mode_row(
         true,
     );
     let note = if let FpsSetting::Fixed(n) = fps {
-        if if record {
-            FPS_PRESETS.contains(&n)
-        } else {
-            [10, 15, 30].contains(&n)
-        } {
+        if FPS_PRESETS.contains(&n) {
             "Higher is smoother but uses more CPU and disk."
         } else {
-            if record {
-                "Custom fixed rate (1 to 512). Values outside that range are rejected."
-            } else {
-                "Custom fixed rate (1 to 120). Values outside that range are rejected."
-            }
+            "Custom fixed rate (1 to 512). Values outside that range are rejected."
         }
     } else {
         "Higher is smoother but uses more CPU and disk."
@@ -6737,6 +6761,7 @@ fn capture_section_height(draft: &Settings, snap: &Snapshot) -> i32 {
     h += 52; // clip length
     h += 50; // frame-rate header
     h += 98 + 98; // F8 + F9 fps rows (chips + custom field/note)
+    h += 52; // independent hover-preview FPS selector
     h += 10; // gap
     h += 50; // resolution header
     h += 48 + 48; // F8 + F9 resolution rows

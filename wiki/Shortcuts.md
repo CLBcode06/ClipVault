@@ -5,7 +5,7 @@
 | Key | Action |
 | --- | --- |
 | **F8** | Save a clip of the **previous** N seconds from the replay buffer |
-| **F9** | Start / stop a live recording |
+| **F9** | Start/stop an unlimited-duration live recording |
 | **F10** | Take a screenshot |
 | **F7** | Show / hide the ClipVault dashboard |
 

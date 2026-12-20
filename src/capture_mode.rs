@@ -783,7 +783,7 @@ mod tests {
             ..Settings::default()
         };
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("\"schema_version\":2"));
+        assert!(json.contains("\"schema_version\":3"));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.replay_fps, "120");
         assert_eq!(back.record_fps, "60");
@@ -791,7 +791,7 @@ mod tests {
         assert_eq!(back.record_resolution, "1440p");
         assert_eq!(back.resolution_scaling, "fit");
         assert_eq!(back.bitrate_mode, "custom");
-        assert_eq!(back.schema_version, 2);
+        assert_eq!(back.schema_version, 3);
         // Independence: changing F8 does not change F9 and vice versa.
         let mut only_f8 = back.clone();
         only_f8.replay_fps = "30".into();
@@ -810,7 +810,7 @@ mod tests {
         let old = r#"{"fps":120,"bitrate_mbps":12,"max_clip_seconds":30}"#;
         let parsed: Settings = serde_json::from_str(old).unwrap();
         let parsed = parsed.sanitized();
-        assert_eq!(parsed.schema_version, 2);
+        assert_eq!(parsed.schema_version, 3);
         assert_eq!(
             parsed.record_mode().fps,
             FpsSetting::Fixed(120),

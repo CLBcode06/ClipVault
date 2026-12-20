@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.4.1] - 2026-12-20
+
+### Added
+- **Unlimited F9 recording:** F9 now records until you press F9 again to stop and save. It keeps the existing capture, encoder, and low-disk failure handling and streams samples to the MP4 writer instead of buffering the whole session in memory.
+- **Expanded F8/F9 frame-rate controls:** F8 and F9 now share **24/30/60/120/144 FPS** presets and a custom **1–512 FPS** range while retaining independent frame-rate, resolution, and F8 replay-window settings.
+- **Configurable hover previews:** added a persisted **10/15/30 FPS** setting for muted clip-card hover previews only.
+
+### Changed
+- **Settings schema v3:** older settings files are migrated to version 3 and retain their existing options; a new hover-preview FPS preference is persisted.
+- **Copy and labels:** recording status and Settings now distinguish the F8 rolling replay window from unlimited-duration F9 recordings.
+- **Packaging workflow:** release validation runs on pull requests and release branches as well as tags, and package names derive from the Cargo version.
+
+### Security and release integrity
+- Added optional Authenticode signing to the Windows release workflow using the optional `WINDOWS_CERTIFICATE_BASE64` and `WINDOWS_CERTIFICATE_PASSWORD` Actions secrets. Signing is available only when a legitimate publisher certificate is configured; an unsigned build remains the default, and signing does not guarantee that Defender or SmartScreen will never warn.
+- Added `docs/WINDOWS_RELEASE_TRUST.md` with release controls and false-positive reporting guidance.
+
+### Fixed
+- Corrected legacy settings-migration tests for schema version 3.
+
+### Known limitations
+- F8 replay saving can still hit the open encoded-replay issues tracked in #37, #38, #39, and #49.
+- The 96 MiB replay payload budget is not a process-RAM cap; high-resolution or high-entropy footage can hold a shorter replay window than the configured clip length.
+- Audio remains one mixed 48 kHz stereo AAC track; separate microphone and system-audio tracks, trimming, and per-game profiles are not implemented.
+- Windows 10/11 x64 is the supported target. Real gameplay and hardware coverage remains limited to the test machine; extended sessions and every GPU/driver combination should be tested by users.
+
 All notable changes to ClipVault are documented here.
 
 ## [0.4.0-beta.1] - 2026-12-20

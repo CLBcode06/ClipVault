@@ -4,13 +4,13 @@ ClipVault is a **free, offline-first Windows gameplay recorder** with a rolling 
 
 - [Source code](https://github.com/CLBcode06/ClipVault) - [Releases](https://github.com/CLBcode06/ClipVault/releases) - [Wiki](https://github.com/CLBcode06/ClipVault/wiki) - [Changelog](CHANGELOG.md)
 
-> **Beta:** this release is `0.4.0-beta.1` (release tag `v0.4.0-beta.1`). The uploaded binary is a pre-release and should be treated as a beta while the known limitations below remain.
+> **Release:** this is ClipVault **0.4.1** (release tag `v0.4.1`) for Windows 10/11 x64. See the known limitations below before relying on a capture workflow.
 
 ## Download and run
 
-1. Download `ClipVault-0.4.0-beta.1-win64.zip` from the [v0.4.0-beta.1 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.4.0-beta.1), verify it with the accompanying SHA-256 checksum, extract it, and run `ClipVault.exe`.
+1. Download `ClipVault-0.4.1-win64.zip` from the [v0.4.1 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.4.1), verify it with the accompanying SHA-256 checksum, extract it, and run `ClipVault.exe`.
 2. ClipVault lives in the **system tray** (click the tray icon or press **F7** to show/hide the dashboard; closing the window hides it to the tray; the tray menu has Open, Save clip, Start/stop record, Take screenshot, and Exit).
-3. Default shortcuts: **F8** save a clip of the previous N seconds from the rolling replay buffer, **F9** start/stop a bounded live recording, **F10** take a screenshot, and **F7** show/hide the dashboard. All four are rebindable in **Settings > Shortcuts**.
+3. Default shortcuts: **F8** save a clip of the previous N seconds from the rolling replay buffer, **F9** start/stop an unlimited-duration live recording, **F10** take a screenshot, and **F7** show/hide the dashboard. All four are rebindable in **Settings > Shortcuts**.
 4. Captures are written under `%LOCALAPPDATA%\ClipVault\Library\CaptureLibrary\Captures\` by default, grouped by `Games`, `Browser`, `Applications`, `Desktop`, or `Other`, then by game/page/application. Change the library folder in **Settings > Storage** or with `--root`.
 5. Release zips contain `ClipVault.exe`, `README.md`, `CHANGELOG.md`, `LICENSE`, `SHA256SUMS.txt`, and a Windows x64 executable checksum file.
 
@@ -27,7 +27,7 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>
   - On a machine with a working **hardware H.264 encoder**, the replay ring continuously encodes H.264 video and AAC audio, then remuxes already-encoded samples into an MP4 on F8. A software H.264 selection is rejected for the continuous ring; the JPEG path is used instead.
   - Otherwise the replay path uses **JPEG-compressed frames plus PCM audio**, then re-encodes the saved clip to MP4. JPEG compression is handed off to a separate bounded worker so it does not block capture/audio.
 - **Bounded replay payload:** the live buffer and in-flight replay saves share a **96 MiB** replay payload budget. It counts encoded/JPEG video payload and audio, evicts the oldest data to stay within the limit, and is separate from total process RAM. High-resolution/high-entropy content can therefore hold a shorter window than the configured clip length.
-- **Manual recording (F9):** starts a bounded MP4 recording of the active target and stops on F9 or at **Clip length**. Media Foundation encodes H.264/HEVC + AAC and uses wall-clock timestamps so live recordings preserve duration when encoding is slower than the configured rate.
+- **Manual recording (F9):** starts an MP4 recording of the active target and continues until F9 is pressed again or a capture, encoder, or low-disk condition requires it to stop. Media Foundation encodes H.264/HEVC + AAC and streams samples to disk throughout the session.
 - **Screenshots (F10):** capture the active target as a **lossless PNG** compressed with zlib deflate and adaptive PNG filters. DXGI screenshot fallback crops to the requested window rectangle.
 
 ### Audio
@@ -39,17 +39,17 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>
 ### Player, previews and dashboard
 
 - **In-app player:** clips open in the built-in preview using Media Foundation video decoding and a dedicated WinMM audio path. Controls include play/pause (**Space**), seek bar and **−5 s/+5 s** (**Left/Right**), mute (**M**), replay (**R**), and close (**Esc**). Player open/seek errors include the underlying error chain.
-- **Video posters and hover preview:** clip cards get asynchronously decoded poster frames; hovering a clip card starts one muted preview and releases it when the pointer leaves.
+- **Video posters and hover preview:** clip cards get asynchronously decoded poster frames; hovering a clip card starts one muted preview and releases it when the pointer leaves. The preview cadence is configurable at 10, 15, or 30 FPS in Settings and does not affect F8/F9 capture frame rates.
 - **Screenshot previews:** screenshots preview at viewer resolution rather than upscaling gallery thumbnails.
 - **Native dashboard:** owner-drawn GDI interface with Home, Clips, Screenshots, Games & spaces, Favorites, Storage, Settings, search, folders, preview modal, context actions, and tray menu.
 
 ### Library and settings
 
 - **Local library:** index, sidecar metadata, favorites/star protection, storage usage, automatic cleanup of oldest unstarred items, library-folder switching, and unique temporary save names. **Show in folder** opens the file in Explorer.
-- **Settings:** clip length (5–300 seconds), independent F8/F9 frame rates and resolutions, resolution Fit/Keep-native choice, recommended/custom bitrate with warnings, quality preset, encoder preference, GPU adapter selection, direct WGC capture/cursor toggles, microphone/system-audio toggles and microphone device, **Clip on any target**, automatic cleanup, storage limit, library folder, and rebindable shortcuts.
-- **Frame-rate controls:** F8 replay presets are **10/15/30 fps** with custom **1–120**; F9 recording presets are **24/30/60/120/144 fps** with custom **1–512**. Defaults are F8 15 fps and F9 60 fps.
+- **Settings:** F8 replay length (5–300 seconds), independent F8/F9 frame rates and resolutions, hover-preview FPS (10/15/30), resolution Fit/Keep-native choice, recommended/custom bitrate with warnings, quality preset, encoder preference, GPU adapter selection, direct WGC capture/cursor toggles, microphone/system-audio toggles and microphone device, **Clip on any target**, automatic cleanup, storage limit, library folder, and rebindable shortcuts.
+- **Frame-rate controls:** F8 and F9 share presets **24/30/60/120/144 fps** and custom **1–512** ranges, while retaining independent values. Hover previews have a separate **10/15/30 FPS** setting. F9 records until manually stopped; F8's rolling replay window remains configurable.
 - **Settings profile:** export/import `settings-export.json` in the library folder.
-- **Diagnostics:** rolling `logs\clipvault.log` (about 1 MB with a `.1` backup) records capture/encoder/audio/settings errors, capture fallbacks, and panic reports. `--self-test` runs real screenshot, recording, replay, and player checks; audio endpoint availability is diagnostic rather than a hard requirement.
+- **Diagnostics:** rolling `logs\clipvault.log` (about 1 MB with a `.1` backup) records capture/encoder/audio/settings errors, capture fallbacks, and panic reports. `--self-test` runs real screenshot, recording, replay, and player checks; audio endpoint availability is diagnostic rather than a hard requirement. Report bugs with the log and exact reproduction steps on the [issue tracker](https://github.com/CLBcode06/ClipVault/issues); report Defender false positives through Microsoft's [file-submission portal](https://www.microsoft.com/en-us/wdsi/filesubmission) and see [Windows release trust](docs/WINDOWS_RELEASE_TRUST.md).
 - **Interrupted-recording recovery:** readable partial recordings from `Temp\` are imported as **Recovered recording** clips; unreadable partial files are kept and reported rather than silently deleted.
 
 ## Privacy and offline behavior
@@ -58,7 +58,7 @@ ClipVault captures the screen and microphone locally. Recordings, screenshots, s
 
 ## Important limitations and unfinished work
 
-- **Beta status:** this is a pre-release. Real gameplay coverage is limited to the test machine and automated/self-test checks; exclusive fullscreen, protected/DRM content, anti-cheat behavior, every GPU vendor/driver, and every resolution were not exhaustively validated.
+- **Validation status:** real gameplay coverage is limited to the test machine and automated/self-test checks; exclusive fullscreen, protected/DRM content, anti-cheat behavior, every GPU vendor/driver, and every resolution were not exhaustively validated. Extended sessions and hardware-specific capture behavior should be tested on your Windows machine.
 - **Audio is one mixed track:** microphone and system audio are mixed to one AAC track. Separate tracks and per-source synchronization beyond the worker's bounded mixing are not implemented.
 - **No trimming or editing workflow:** in-point/out-point selection, saving a trimmed copy, and per-game profiles are product-direction items, not available features in this beta. The original recording is never overwritten because no trim operation is exposed.
 - **Replay loop caveats:** the continuous encoded replay path is H.264-only even if F8 encoder preference is set to H.265. Known issues remain open for nominal pacing/timestamps and A/V drift (#37), swallowed encoded-loop errors (#38), F8/stop race safety (#39), and full encoder/audio timeline reset on target changes (#49). Do not assume those are fixed in the beta.
