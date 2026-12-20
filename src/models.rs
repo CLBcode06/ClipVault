@@ -299,7 +299,10 @@ mod tests {
         settings.replay_fps = "custom:512".into();
         let settings = settings.sanitized();
         assert_eq!(settings.preview_fps, 15);
-        assert_eq!(settings.replay_mode().fps, crate::capture_mode::FpsSetting::Fixed(512));
+        assert_eq!(
+            settings.replay_mode().fps,
+            crate::capture_mode::FpsSetting::Fixed(512)
+        );
 
         let mut settings = Settings::default();
         settings.preview_fps = 30;
