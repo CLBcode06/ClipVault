@@ -365,9 +365,9 @@ impl WgcCapture {
                 // recording). Do not wait here for the next compositor update. The recorder
                 // repeats its last good frame on a fixed-rate tick when this returns no frame.
                 let frame = if self.has_captured_frame {
-                    self.pool
-                        .TryGetNextFrame()
-                        .context("No new frame is currently available from Windows Graphics Capture")?
+                    self.pool.TryGetNextFrame().context(
+                        "No new frame is currently available from Windows Graphics Capture",
+                    )?
                 } else {
                     // Give capture startup a bounded opportunity to deliver its first surface.
                     let mut first = None;
@@ -380,7 +380,9 @@ impl WgcCapture {
                             std::thread::sleep(Duration::from_millis(4));
                         }
                     }
-                    first.ok_or_else(|| anyhow!("Initial Windows Graphics Capture frame did not arrive"))?
+                    first.ok_or_else(|| {
+                        anyhow!("Initial Windows Graphics Capture frame did not arrive")
+                    })?
                 };
                 let content = frame
                     .ContentSize()
