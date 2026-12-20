@@ -613,7 +613,10 @@ impl Engine {
             }
             if crate::sync::lock(&self.recording).is_some() {
                 // Live recording uses its own capture worker; pause buffering to avoid two captures.
-                // Clear so an F8 right after stopping a recording does not mix old and new footage.
+                // Invalidate queued JPEG work before clearing, so no pre-recording frame can be
+                // appended after the clear while the replay worker is paused.
+                frame_generation = frame_generation.wrapping_add(1);
+                writer_generation.store(frame_generation, Ordering::Release);
                 {
                     let mut b = crate::sync::lock(&buffer);
                     b.clear();
