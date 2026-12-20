@@ -796,7 +796,6 @@ impl Drop for AudioPipe {
     }
 }
 
-
 /// Probe microphone + system-loopback availability without keeping streams open.
 pub fn probe_capture(mic_name: &str) -> (bool, bool) {
     let mic = open_stream(false, mic_name).is_ok();
