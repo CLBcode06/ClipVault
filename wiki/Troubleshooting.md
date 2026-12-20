@@ -2,29 +2,45 @@
 
 ## ClipVault is running but I can't see the window
 
-ClipVault minimizes to the **system tray**. Click the tray icon (it may be in the overflow "^"
-area) or press **F7** to show the dashboard. Closing the window with the X also hides it to the
-tray; use **Exit** in the tray menu to quit.
+ClipVault can live in the **system tray**. Click the tray icon (it may be in the overflow "^"
+area) or press **F7** to show the dashboard. Whether closing with the X hides to the tray is
+controlled by **Close to system tray** in Settings: new 0.5.0 installations default it **off**
+(so X exits), while settings migrated from schema v3 or older enable it to preserve the old
+behaviour. If Close to system tray is on, use **Exit** in the tray menu to quit. When
+**Confirm exit while recording** is on and a recording is active as the window close would hide
+it, ClipVault asks before stopping/saving and exiting.
 
 ## F8 says "Replay buffer is still filling"
 
 The rolling buffer needs a moment after startup or after the foreground target changes. Wait a
 second or two (the status bar shows the buffer state) and press F8 again. The buffer also pauses
-while a live recording (F9) is running.
+while a live recording (F9) is running. If the buffer was stopped between the readiness check and
+the save, 0.5.0 reports that it stopped before the clip could be captured instead of panicking.
 
 ## A clip is shorter than expected
 
 The replay buffer holds at most **F8 replay length** seconds (default 30 s) at the configured F8
-frame rate. It is also limited by the **96 MiB replay payload budget** (video + audio, shared
-with in-flight F8 saves; it is not a total process RAM limit). High-resolution or high-entropy
-footage can reach the budget before the configured duration; Settings shows an amber warning
-when the estimated budget cannot hold full F8 length. If you change the target window, the
-buffer starts over so clips never mix different targets.
+frame rate. It is also limited by the **adaptive replay payload budget**: at startup 0.5.0 selects
+`min(physical RAM / 8, available RAM / 2)`, clamped to **64 MiB..1 GiB** (256 MiB fallback), for
+video payload plus audio shared with in-flight F8 saves. It is not a total process RAM limit.
+High-resolution or high-entropy footage can reach the budget before the configured duration;
+Settings shows an amber warning when the estimated budget cannot hold full F8 length. If you
+change the target window, the buffer starts over so clips never mix different targets.
 
 ## F9 recording does not stop by itself
 
-That is expected in 0.4.1. Press **F9** again to stop and save. ClipVault still stops early if
+That is expected in 0.5.0. Press **F9** again to stop and save. ClipVault still stops early if
 capture or encoding fails or the output volume runs low (below the low-disk guard threshold).
+
+## Start with Windows does not take effect
+
+Open **Settings > Storage** and check **Start ClipVault with Windows**, then save settings. It
+runs `reg.exe` against the current user's
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `ClipVault`; no administrator rights
+are required. Enabling stores the current executable path in quotes. If saving reports an error,
+check `<library>\logs\clipvault.log` for the startup registration error. Turning the setting off
+queries and removes the value; an absent value is treated as already disabled. If you uninstall
+ClipVault while this setting is on, review that Run entry manually.
 
 ## Audio is missing from a clip
 
@@ -47,30 +63,42 @@ always H.264 regardless of the encoder preference.
 ## Recording memory usage / performance
 
 Live recording streams samples directly to the Media Foundation MP4 writer, so the full session
-is not buffered in memory. Historical process measurements are around 160–200 MB working set;
-see [Performance](Performance). If a machine lacks a hardware H.264 encoder, encoding is slower
-and frames can become sparser; lower **FPS**, **Bitrate**, or **Quality** in Settings to reduce
-load. The 96 MiB replay payload budget is separate from process RAM.
+is not buffered in memory. Historical 0.4.0 process measurements are around 160–200 MB working
+set; see [Performance](Performance). If a machine lacks a hardware H.264 encoder, encoding is
+slower and frames can become sparser; lower **FPS**, **Bitrate**, or **Quality** in Settings to
+reduce load. The adaptive replay payload budget is separate from process RAM and is computed at
+startup, not dynamically resized.
 
 ## A recording stops unexpectedly
 
 If F9 stops without you pressing it, check `<library>\logs\clipvault.log` for the stop reason.
 Likely causes are capture/encoder failure or low free disk space (recording stops cleanly below
 the disk guard threshold and reports the reason). Partial recordings are recovered from
-`<library>\Temp` on next start when readable.
+`<library>\Temp` on next start when readable. Exiting ClipVault while recording stops the clip
+and waits up to about 30 seconds for finalisation to finish before the window closes.
 
 ## Hover preview is using CPU
 
 Open **Settings** and set **Hover preview FPS** to 10 or 15 FPS. The setting throttles only muted
 clip-card hover previews; it does not affect F8/F9 capture or the full in-app player.
 
-## Captures are going into the wrong folder or the wrong game
+## Captures are going into a different folder than expected
 
-ClipVault classifies the foreground window's executable and title. Games known by common window
-classes/exes or title keywords are grouped as Games; browser windows are grouped by the active
-site/page. Use the library's Move/re-classify options or edit `games.json` rules (and the
-Settings > Games & spaces page's catalog reset/export) to add a game. Exclusive fullscreen or
-protected (DRM) content may not be capturable with WGC/Desktop Duplication.
+0.5.0 separates new captures into
+`<root>\CaptureLibrary\Videos\Games|Other\<target>\` for clips/recordings and
+`<root>\CaptureLibrary\Screenshots\Games|Other\<target>\` for screenshots. New installations
+default the root to `<Windows Videos known folder>\ClipVault` (for example
+`%USERPROFILE%\Videos\ClipVault`), while upgrades keep the saved root pointer and can still show
+legacy files from `<root>\CaptureLibrary\Captures\<Category>\<slug>\`.
+
+Use **Settings > Storage > Library folder** to choose a custom root or **Restore** to return to
+the default Videos root. Changing the root is blocked while recording and does not delete the old
+root's files. ClipVault classifies the foreground window's executable and title; games known by
+common window classes/exes or title keywords are grouped as Games, while other targets go into
+Other for new captures. Use the library's Move/re-classify options or edit `games.json` rules
+(and the Settings > Games & spaces page's catalog reset/export) to adjust classification.
+Exclusive fullscreen or protected (DRM) content may not be capturable with WGC/Desktop
+Duplication.
 
 ## Hotkeys don't work
 
@@ -83,11 +111,24 @@ combination and save.
 
 ClipVault writes a rolling log to `<library>\logs\clipvault.log` (about 1 MB, with one
 `clipvault.log.1` backup) recording capture, encoder, audio and settings errors, the capture
-engine selected and the reason for fallbacks. If ClipVault crashes, a panic message and backtrace
-are written there too before the process exits. The log contains no audio data or file contents.
+engine selected and the reason for fallbacks. Replay encoder failures and recovery attempts are
+logged too. If ClipVault crashes, a panic message and backtrace are written there before the
+process exits. The log contains no audio data or file contents.
 Report bugs with the log and exact steps on the [issue tracker](https://github.com/CLBcode06/ClipVault/issues).
-For a Defender false positive, verify the published checksum and submit the exact executable to
-Microsoft's [Security Intelligence portal](https://www.microsoft.com/en-us/wdsi/filesubmission).
+For a Defender false positive, verify the published ZIP checksum and the installer SHA-256 listed
+on the release page, then submit the exact flagged executable or installer to Microsoft's
+[Security Intelligence portal](https://www.microsoft.com/en-us/wdsi/filesubmission). See
+[Windows release trust](https://github.com/CLBcode06/ClipVault/blob/main/docs/WINDOWS_RELEASE_TRUST.md).
+
+## `--self-test` reports live_clip failed or times out
+
+This is a known limitation of the automated self-test script in 0.5.0: its live-recording check
+starts unlimited-duration F9 recording and waits for a finalized clip, but does not issue the
+second F9 stop itself. It can therefore time out while the recording is still running and leave
+later replay checks incomplete. This does not by itself mean manual F9 recording is broken; check
+manual F9 stop/save behavior and the log. The unit test suite and Windows CI still run and pass
+independently. Do not treat a self-test failure as proof that every capture path is validated or
+as a substitute for manual testing.
 
 ## A recording was interrupted (crash or power loss)
 
@@ -98,21 +139,24 @@ is shown in the status bar and the log (it may not play because it was never fin
 
 ## Storage cleanup deleted a clip
 
-With **Auto delete** on, the oldest unstarred captures are removed to stay under **Max storage**.
-Star (favorite) items you want to keep. Turn auto delete off if you don't want automatic
-cleanup.
+With **Automatic cleanup** on, the oldest unstarred captures are removed to stay under **Maximum
+storage**. Star (favorite) items you want to keep. Turn automatic cleanup off if you don't want
+automatic cleanup.
 
 ## Known limitations
 
 - The continuous replay ring requires a hardware H.264 encoder; otherwise ClipVault falls back to
-  JPEG frames + PCM audio. Open replay-loop issues are tracked in #37, #38, #39 and #49.
-- The 96 MiB replay payload budget is not a process RAM cap; high-resolution/high-entropy content
-  can hold a much shorter window than the configured F8 length.
+  JPEG frames + PCM audio. Open replay-loop issues are tracked in **#37, #38, #39 and #49**;
+  0.5.0 includes related fixes, but they remain open pending broader validation.
+- The adaptive replay payload budget is not a process RAM cap; high-resolution/high-entropy content
+  can hold a much shorter window than the configured F8 length, and Windows reports available
+  memory at startup only.
 - Audio is one mixed 48 kHz stereo AAC track; separate microphone/system tracks are not
   implemented.
-- Trim/editing and per-game profiles are not available; **Start with Windows** is a stored
-  legacy field only.
+- Trim/editing and per-game profiles are not available.
 - GPU adapter selection is saved and attempted, but not validated on multi-GPU machines.
 - The release is generally tested on Windows 11 x64; extended gameplay, hardware/driver
   combinations, exclusive fullscreen and anti-cheat protected games should be tested on your
   machine.
+- No publisher signing certificate is configured by default; installer and executable can be
+  unsigned and Windows Defender/SmartScreen warnings are still possible.

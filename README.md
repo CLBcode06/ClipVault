@@ -4,15 +4,17 @@ ClipVault is a **free, offline-first Windows gameplay recorder** with a rolling 
 
 - [Source code](https://github.com/CLBcode06/ClipVault) - [Releases](https://github.com/CLBcode06/ClipVault/releases) - [Wiki](https://github.com/CLBcode06/ClipVault/wiki) - [Changelog](CHANGELOG.md)
 
-> **Release:** this is ClipVault **0.4.1** (release tag `v0.4.1`) for Windows 10/11 x64. See the known limitations below before relying on a capture workflow.
+> **Release:** this is ClipVault **0.5.0** (release tag `v0.5.0`) for Windows 10/11 x64. See the known limitations below before relying on a capture workflow.
 
 ## Download and run
 
-1. Download `ClipVault-0.4.1-win64.zip` from the [v0.4.1 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.4.1), verify it with the accompanying SHA-256 checksum, extract it, and run `ClipVault.exe`.
-2. ClipVault lives in the **system tray** (click the tray icon or press **F7** to show/hide the dashboard; closing the window hides it to the tray; the tray menu has Open, Save clip, Start/stop record, Take screenshot, and Exit).
-3. Default shortcuts: **F8** save a clip of the previous N seconds from the rolling replay buffer, **F9** start/stop an unlimited-duration live recording, **F10** take a screenshot, and **F7** show/hide the dashboard. All four are rebindable in **Settings > Shortcuts**.
-4. Captures are written under `%LOCALAPPDATA%\ClipVault\Library\CaptureLibrary\Captures\` by default, grouped by `Games`, `Browser`, `Applications`, `Desktop`, or `Other`, then by game/page/application. Change the library folder in **Settings > Storage** or with `--root`.
-5. Release zips contain `ClipVault.exe`, `README.md`, `CHANGELOG.md`, `LICENSE`, `SHA256SUMS.txt`, and a Windows x64 executable checksum file.
+1. **Windows installer (recommended):** download `ClipVault-0.5.0-Setup-x64.exe` from the [v0.5.0 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.5.0). Compare its SHA-256 with the value published on the release page. Run the installer; it installs per-user under `%LOCALAPPDATA%\Programs\ClipVault` without an administrator prompt, adds a Start Menu shortcut and an optional desktop shortcut, and can launch ClipVault when setup finishes. Re-running it upgrades the same installation; uninstall removes the app and its shortcuts but leaves your settings and recordings untouched.
+2. **Portable ZIP:** download `ClipVault-0.5.0-win64.zip` and `ClipVault-0.5.0-win64.zip.sha256`, verify the ZIP with `Get-FileHash .\ClipVault-0.5.0-win64.zip -Algorithm SHA256`, extract it, and run `ClipVault.exe`. No installer is required.
+3. ClipVault lives in the **system tray** (click the tray icon or press **F7** to show/hide the dashboard; the tray menu has Open ClipVault, Settings, Save clip, Start/stop record, Take screenshot, and Exit). **Close to system tray** is off by default for new installations and on for settings migrated from older schemas; **Confirm exit while recording** is on by default.
+4. Default shortcuts: **F8** save a clip of the previous N seconds from the rolling replay buffer, **F9** start/stop an unlimited-duration live recording, **F10** take a screenshot, and **F7** show/hide the dashboard. All four are rebindable in **Settings > Shortcuts**.
+5. **Start with Windows** is available in Settings. It registers ClipVault in the current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key and does not require administrator rights.
+6. New captures are stored in separate `Videos` and `Screenshots` trees under `CaptureLibrary` inside the library root. Fresh installations resolve the root through the Windows Videos Known Folder (typically `%USERPROFILE%\Videos\ClipVault`, or the redirected folder Windows reports), giving paths such as `...\ClipVault\CaptureLibrary\Videos\Games\<game>\` and `...\ClipVault\CaptureLibrary\Screenshots\Other\<target>\`. Existing installations keep their saved root and legacy `Captures\` content remains discoverable. Change the root in **Settings > Storage > Library folder** or with `--root`; **Restore** returns the root to the default Videos location. Root changes are blocked while recording and do not delete files at the previous root.
+7. The ZIP contains `ClipVault.exe`, `README.md`, `CHANGELOG.md`, `LICENSE`, and `SHA256SUMS.txt`; the release also publishes `ClipVault-0.5.0-win64.zip.sha256`.
 
 Command line: `ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>] [--version] [--help]`.
 
@@ -26,7 +28,7 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>
 - **Two replay paths:**
   - On a machine with a working **hardware H.264 encoder**, the replay ring continuously encodes H.264 video and AAC audio, then remuxes already-encoded samples into an MP4 on F8. A software H.264 selection is rejected for the continuous ring; the JPEG path is used instead.
   - Otherwise the replay path uses **JPEG-compressed frames plus PCM audio**, then re-encodes the saved clip to MP4. JPEG compression is handed off to a separate bounded worker so it does not block capture/audio.
-- **Bounded replay payload:** the live buffer and in-flight replay saves share a **96 MiB** replay payload budget. It counts encoded/JPEG video payload and audio, evicts the oldest data to stay within the limit, and is separate from total process RAM. High-resolution/high-entropy content can therefore hold a shorter window than the configured clip length.
+- **Adaptive replay payload budget:** the live replay buffer and in-flight replay saves share one adaptive payload budget, selected at startup from Windows memory information: one eighth of physical RAM, capped at half currently available RAM, and clamped between **64 MiB and 1 GiB** (256 MiB if Windows cannot report memory). It counts encoded/JPEG video payload and audio, evicts the oldest data to stay within the limit, and is separate from total process RAM. High-resolution/high-entropy content can therefore hold a shorter window than the configured clip length.
 - **Manual recording (F9):** starts an MP4 recording of the active target and continues until F9 is pressed again or a capture, encoder, or low-disk condition requires it to stop. Media Foundation encodes H.264/HEVC + AAC and streams samples to disk throughout the session.
 - **Screenshots (F10):** capture the active target as a **lossless PNG** compressed with zlib deflate and adaptive PNG filters. DXGI screenshot fallback crops to the requested window rectangle.
 
@@ -46,10 +48,14 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>
 ### Library and settings
 
 - **Local library:** index, sidecar metadata, favorites/star protection, storage usage, automatic cleanup of oldest unstarred items, library-folder switching, and unique temporary save names. **Show in folder** opens the file in Explorer.
-- **Settings:** F8 replay length (5–300 seconds), independent F8/F9 frame rates and resolutions, hover-preview FPS (10/15/30), resolution Fit/Keep-native choice, recommended/custom bitrate with warnings, quality preset, encoder preference, GPU adapter selection, direct WGC capture/cursor toggles, microphone/system-audio toggles and microphone device, **Clip on any target**, automatic cleanup, storage limit, library folder, and rebindable shortcuts.
+- **Storage layout:** new clips go into `CaptureLibrary\Videos\Games\<game>` or `CaptureLibrary\Videos\Other\<target>`; new screenshots go into `CaptureLibrary\Screenshots\Games\<game>` or `CaptureLibrary\Screenshots\Other\<target>`. Legacy `CaptureLibrary\Captures\<Category>\<slug>` and older direct-under-`CaptureLibrary` files are still scanned into the library and are not moved or deleted during upgrade. The default root is resolved through the Windows Videos Known Folder API; if that fails, ClipVault falls back to `%USERPROFILE%\Videos\ClipVault`.
+- **Library root and Restore:** **Settings > Storage** shows the library folder, lets you browse to or type a custom root, and provides **Restore** to switch back to the default Videos root. Root changes are refused while a recording is running; the previous root is left on disk rather than deleted.
+- **Settings:** F8 replay length (5–300 seconds), independent F8/F9 frame rates and resolutions, hover-preview FPS (10/15/30), resolution Fit/Keep-native choice, recommended/custom bitrate with warnings, quality preset, encoder preference, GPU adapter selection, direct WGC capture/cursor toggles, microphone/system-audio toggles and microphone device, **Clip on any target**, automatic cleanup, storage limit, library folder, **Start ClipVault with Windows**, **Close to system tray**, **Confirm exit while recording**, and rebindable shortcuts.
 - **Frame-rate controls:** F8 and F9 share presets **24/30/60/120/144 fps** and custom **1–512** ranges, while retaining independent values. Hover previews have a separate **10/15/30 FPS** setting. F9 records until manually stopped; F8's rolling replay window remains configurable.
+- **Settings migration:** settings schema is now **v4**. Existing settings files are migrated in place while preserving preferences; schema v3's hover-preview FPS is retained. New installs default to Close to system tray off and Confirm exit while recording on; settings from schema v3 and older enable Close to system tray to preserve the previous close behaviour, with Confirm exit while recording on. Unreadable settings files are preserved as `.corrupt` backups before defaults are restored.
+- **Close and exit behaviour:** when **Close to system tray** is on, closing the dashboard with the X hides it to the tray; explicit **Exit** from the tray always exits. If a recording is active (or settings are unsaved) when the close button would otherwise hide the window, ClipVault asks before stopping and exiting; **Confirm exit while recording** controls the recording prompt. When Close to system tray is off, the close button exits directly and stops any active recording, waiting for finalisation to finish. Exiting from the tray follows the explicit exit path.
 - **Settings profile:** export/import `settings-export.json` in the library folder.
-- **Diagnostics:** rolling `logs\clipvault.log` (about 1 MB with a `.1` backup) records capture/encoder/audio/settings errors, capture fallbacks, and panic reports. `--self-test` runs real screenshot, recording, replay, and player checks; audio endpoint availability is diagnostic rather than a hard requirement. Report bugs with the log and exact reproduction steps on the [issue tracker](https://github.com/CLBcode06/ClipVault/issues); report Defender false positives through Microsoft's [file-submission portal](https://www.microsoft.com/en-us/wdsi/filesubmission) and see [Windows release trust](docs/WINDOWS_RELEASE_TRUST.md).
+- **Diagnostics:** rolling `logs\clipvault.log` (about 1 MB with a `.1` backup) records capture/encoder/audio/settings errors, capture fallbacks, and panic reports. Report bugs with the log and exact reproduction steps on the [issue tracker](https://github.com/CLBcode06/ClipVault/issues); report Defender false positives through Microsoft's [file-submission portal](https://www.microsoft.com/en-us/wdsi/filesubmission) and see [Windows release trust](docs/WINDOWS_RELEASE_TRUST.md).
 - **Interrupted-recording recovery:** readable partial recordings from `Temp\` are imported as **Recovered recording** clips; unreadable partial files are kept and reported rather than silently deleted.
 
 ## Privacy and offline behavior
@@ -58,35 +64,38 @@ ClipVault captures the screen and microphone locally. Recordings, screenshots, s
 
 ## Important limitations and unfinished work
 
-- **Validation status:** real gameplay coverage is limited to the test machine and automated/self-test checks; exclusive fullscreen, protected/DRM content, anti-cheat behavior, every GPU vendor/driver, and every resolution were not exhaustively validated. Extended sessions and hardware-specific capture behavior should be tested on your Windows machine.
-- **Audio is one mixed track:** microphone and system audio are mixed to one AAC track. Separate tracks and per-source synchronization beyond the worker's bounded mixing are not implemented.
-- **No trimming or editing workflow:** in-point/out-point selection, saving a trimmed copy, and per-game profiles are product-direction items, not available features in this beta. The original recording is never overwritten because no trim operation is exposed.
-- **Replay loop caveats:** the continuous encoded replay path is H.264-only even if F8 encoder preference is set to H.265. Known issues remain open for nominal pacing/timestamps and A/V drift (#37), swallowed encoded-loop errors (#38), F8/stop race safety (#39), and full encoder/audio timeline reset on target changes (#49). Do not assume those are fixed in the beta.
+- **Validation status:** automated checks cover unit tests and Windows CI (including the installer build); the user also installed and tested the generated installer manually. Real gameplay/hardware coverage is limited to the test machine: exclusive fullscreen, protected/DRM content, anti-cheat behavior, every GPU vendor/driver, and every resolution were not exhaustively validated. Extended sessions and hardware-specific capture behavior should be tested on your Windows machine. CI does not establish that every gameplay scenario has been tested.
+- **Windows and hardware coverage:** Windows 10/11 x64 is the only supported target. Exclusive fullscreen capture may behave differently depending on the game and capture API. Protected/DRM content may not be capturable, and anti-cheat compatibility has not been exhaustively validated.
+- **Replay memory and duration:** the adaptive budget is a replay payload budget, not a total process RAM limit. Capture buffers, temporary JPEG/encoder buffers, decoded frames, and Media Foundation buffers are outside that account. High-resolution/high-entropy footage can hit the budget before the configured duration; Settings shows an amber replay-window warning when the estimated budget cannot hold the configured F8 length.
+- **Replay loop caveats:** the continuous encoded replay path requires hardware H.264 and is H.264-only even if F8 encoder preference is set to H.265; without hardware H.264 the JPEG + PCM fallback path is used. The branch includes changes for replay drain races, encoder error handling, capture-clock timestamps/pacing and target-switch timeline reset, but the previously tracked replay issues #37, #38, #39 and #49 remain open pending broader real-world validation. Do not assume they are fully resolved.
+- **Audio is one mixed track:** microphone and system audio are mixed to one 48 kHz stereo AAC track. Separate tracks and per-source synchronization beyond the worker's bounded mixing are not implemented.
+- **No trimming or editing workflow:** in-point/out-point selection, saving a trimmed copy, and per-game profiles are product-direction items, not available features. The original recording is never overwritten because no trim operation is exposed.
 - **Resolution and Fit:** resolution presets apply only when **Fit with letterbox** is selected; the default **Keep native size** leaves capture at native dimensions. Scaling is CPU-based and can limit high-resolution/high-FPS Fit capture. Native recommended bitrate is estimated using 1080p dimensions.
 - **Encoder display/logging:** the Settings page indicates whether a hardware H.264 encoder is available and whether F8 is using continuous H.264 or the JPEG fallback, but does not show the selected MFT's full name/vendor in the UI; the chosen encoder name is logged when replay starts.
-- **Memory:** the 96 MiB limit is a replay payload budget only, not a cap on process working set. Capture buffers, temporary JPEG/encoder buffers, decoded frames, and Media Foundation buffers are outside that account.
-- **Windows only:** Windows 10/11 x64 with Media Foundation is required. Some hardware/driver combinations may lack hardware H.264 and use the JPEG replay path.
-- **Not implemented:** Start-with-Windows is not exposed as a working feature in the current dashboard; the stored legacy field is not used to create a startup shortcut. There are no AI features, automatic event clipping, cloud uploads, sharing, accounts, social features, or mobile clients.
+- **Signing and Windows warnings:** no publisher signing certificate is configured by default. The v0.5.0 release assets are **unsigned** unless signing secrets are configured for a build, and unsigned builds can trigger SmartScreen or Microsoft Defender warnings. Check `Get-AuthenticodeSignature` and verify quoted SHA-256 checksums before running; report false positives through Microsoft's portal. See [docs/WINDOWS_RELEASE_TRUST.md](docs/WINDOWS_RELEASE_TRUST.md).
+- **Not implemented:** AI features, automatic event clipping, cloud uploads, sharing, accounts, social features, or mobile clients.
 
 ## Memory model: replay payload budget vs process RAM
 
-- **Replay payload budget: 96 MiB (hard cap).** This covers only replay-owned data: the encoded H.264/AAC payload of the live ring or the JPEG frames plus PCM audio on the fallback path, including an in-flight F8 save until its drain is dropped. Admission uses an atomic reservation so the accounted payload does not exceed the budget. Oldest data is evicted (keyframe-aligned groups on the encoded path, frame+audio pairs on the JPEG path).
-- **Process RAM is higher and is not capped by the budget.** Working set/private bytes include the dashboard, GDI/D3D resources, capture buffers, decoded frames, JPEG conversion buffers, Media Foundation working buffers, and allocator capacity. See [docs/memory-benchmarks.md](docs/memory-benchmarks.md) and [docs/memory-optimisation.md](docs/memory-optimisation.md) for prior measurements and the allocation model.
+- **Replay payload budget (adaptive, hard-capped at runtime).** At startup, ClipVault reads Windows memory status and chooses `min(physical RAM / 8, currently available RAM / 2)` clamped to **64 MiB..1 GiB**; if the memory query fails it uses **256 MiB**. The budget covers only replay-owned data: encoded H.264/AAC access units of the live ring or JPEG frames plus PCM audio on the fallback path, including an in-flight F8 save until its drain is dropped. Admission uses an atomic reservation so the accounted payload does not exceed the selected budget. Oldest data is evicted (keyframe-aligned groups on the encoded path, frame+audio pairs on the JPEG path).
+- **Process RAM is higher and is not capped by the budget.** Working set/private bytes include the dashboard, GDI/D3D resources, capture buffers, decoded frames, JPEG conversion buffers, Media Foundation working buffers, and allocator capacity. See [docs/memory-benchmarks.md](docs/memory-benchmarks.md) and [docs/memory-optimisation.md](docs/memory-optimisation.md) for prior historical measurements and the allocation model; those documents predate the v0.5.0 adaptive budget.
 
 ## Build and test
 
-Requirements: Windows 10/11 x64, Rust/Cargo (MSVC stable toolchain with `rustfmt` and `clippy`), Windows SDK/Media Foundation, and the crates in `Cargo.lock`.
+Requirements: Windows 10/11 x64, Rust/Cargo (MSVC stable toolchain with `rustfmt` and `clippy`), Windows SDK/Media Foundation, and the crates in `Cargo.lock`. Building the installer requires Inno Setup (the CI workflow installs it on the Windows runner).
 
 ```powershell
-cargo fmt --check
+cargo fmt --all
+cargo fmt --all -- --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
 cargo build --release --locked
 target\release\clipvault.exe --version
-target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 ```
 
-`--self-test` performs a real screenshot, a short MP4 recording with audio, a replay clip save from the rolling buffer, and in-app playback/seek checks, then prints diagnostics and exits non-zero for required check failures. `cargo test --locked` runs the unit tests covering lib/MP4 parsing, replay memory/pairing, audio conversion and bounds, capture crop/error handling, logging, locking, hotkeys, PNG/JPEG, and config migration. CI runs formatting, Clippy with warnings denied, unit tests, all-targets build, and `cargo audit` on Windows; the replay benchmark is manual/weekly. See [CONTRIBUTING.md](CONTRIBUTING.md) and `docs/OVERHAUL_TEST_PLAN.md` for the manual Windows capture matrix.
+CI runs formatting, Clippy with warnings denied, unit tests, all-targets build, `cargo audit`, the release executable build, Inno Setup installer compilation, and a `--version` smoke test on Windows. The test suite covers lib/MP4 parsing, replay memory/pairing and adaptive budget logic, settings migration to schema v4, storage roots, audio conversion and bounds, capture crop/error handling, logging, locking, hotkeys, PNG/JPEG, and config migration. See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/OVERHAUL_TEST_PLAN.md](docs/OVERHAUL_TEST_PLAN.md) for the manual Windows capture matrix.
+
+`--self-test` is intended to perform a real screenshot, a short live recording, an audio probe, a replay clip save, and in-app playback/seek checks and print diagnostics. **Known limitation:** in v0.5.0 the live-recording check starts unlimited-duration F9 recording but does not press stop itself, so that check can time out and the rest of the self-test may not complete; do not treat a failed self-test as proof that manual recording is broken, or a passing unit-test suite as full gameplay validation.
 
 ## Source layout
 
@@ -97,7 +106,8 @@ target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 - `src/encoder.rs`: Media Foundation H.264/HEVC + AAC MP4 sink writer and replay encode path
 - `src/live_encode.rs`: continuous hardware H.264/AAC replay ring encoders and pass-through mux
 - `src/audio.rs`: dedicated WASAPI microphone + system-loopback worker, resamplers and mixer
-- `src/replay.rs`, `src/replay_encoded.rs`, `src/replay_memory.rs`: rolling JPEG/PCM and encoded-sample replay buffers with shared budget accounting
+- `src/replay.rs`, `src/replay_encoded.rs`, `src/replay_memory.rs`: rolling JPEG/PCM and encoded-sample replay buffers with adaptive shared budget accounting
+- `src/startup.rs`, `src/storage.rs`: per-user Windows startup registration and Videos known-folder/storage layout helpers
 - `src/jpeg.rs`, `src/png.rs`: WIC JPEG and lossless PNG codecs
 - `src/player.rs`: Media Foundation + WinMM in-app clip player
 - `src/library.rs`, `src/models.rs`: local index/folders/metadata/settings and shared models
@@ -105,42 +115,9 @@ target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 - `src/log.rs`, `src/sync.rs`, `src/disk.rs`: diagnostics, lock recovery and disk-space guard
 - `src/winrt.rs`: capture capability probe
 - `benches/replay_memory.rs`: replay allocation/timing benchmark
-- `docs/`: product direction, overhaul test plan, and memory notes
+- `setup/ClipVault.iss`: per-user Inno Setup Windows installer
+- `docs/`: product direction, overhaul test plan, release trust, and memory notes
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
-
-
-## Windows installer and storage (v0.5.0)
-
-The Windows x64 installer is built from `setup/ClipVault.iss`. It installs per-user (no
-administrator prompt), creates a Start Menu shortcut, offers an optional desktop shortcut,
-and can launch ClipVault after setup. Re-running the installer upgrades the same AppId/install
-location. Uninstall removes the application files and shortcuts but deliberately leaves the
-user's settings and recordings untouched.
-
-Fresh installations use the Windows Videos Known Folder, including Windows/OneDrive folder
-redirection, as the default root:
-
-```text
-Videos/ClipVault/
-  Videos/<Games|Other>/<game>/
-  Screenshots/<Games|Other>/<game>/
-```
-
-The configured root can be changed in Settings. Existing installations retain their saved
-library-root pointer and existing `Captures/` files; no recordings are moved or deleted by
-upgrade. New captures use separate video and screenshot trees when the selected root is the
-new layout.
-
-The replay payload budget is selected from physical and currently available RAM (one eighth of
-physical RAM, no more than half of currently available RAM, bounded to 64 MiB..1 GiB). It is a
-hard cap for replay payloads, not a process-wide memory limit; a busy or low-memory machine can
-still hold less than the requested replay duration. The UI's replay-window warning reports the
-duration that currently fits.
-
-The application-level **Start ClipVault with Windows** option uses the current user's Run key.
-**Close to system tray** controls whether the window close button hides the dashboard or exits;
-an explicit Exit from the tray always exits. Existing v0.4.x settings migrate to preserve their
-previous close-to-tray behaviour.

@@ -16,9 +16,12 @@ menu's **Save clip**) saves what just happened, not the next N seconds.
   on F8. This is the preferred fast-save path.
 - Without hardware H.264, frames are **JPEG-compressed with WIC** and paired with PCM audio, then
   decoded and re-encoded to MP4 on F8. JPEG compression runs on a bounded background worker.
-- Both paths share a hard **96 MiB replay payload budget** covering video payload and audio,
-  including data drained by an in-flight save. It evicts the oldest data if needed and is not a
-  cap on total process RAM.
+- Both paths share one **adaptive replay payload budget** covering video payload and audio,
+  including data drained by an in-flight save. At startup it is selected from Windows memory
+  status as one eighth of physical RAM, capped at half currently available RAM, and clamped to
+  **64 MiB..1 GiB** (256 MiB fallback if the query fails). It evicts the oldest data when needed
+  and is not a cap on total process RAM. High-resolution/high-entropy footage can therefore hold
+  a shorter window than the configured F8 length.
 - Replay resolution is independently configurable (Native, 720p, 1080p, 1440p, 4K) and is scaled
   only when **Fit** is selected.
 
@@ -69,36 +72,51 @@ Screenshots are previewed with the same modal (decoded through WIC).
 ## Hover previews
 
 Clip cards load poster frames asynchronously. Hovering a clip card starts one muted preview and
-releases it when the pointer leaves. The new **Hover preview FPS** setting provides **10, 15, or
+releases it when the pointer leaves. The **Hover preview FPS** setting provides **10, 15, or
 30 FPS** and throttles only muted clip-card hover previews; it does not change F8 or F9 capture
 frame rates or in-app player playback.
 
-## System tray
+## System tray and closing behaviour
 
 ClipVault lives in the notification area:
 
 - Click the tray icon (or double-click) to show/hide the dashboard; **F7** toggles it too.
-- Closing the dashboard window hides it to the tray instead of exiting.
-- Tray menu: **Open**, **Save clip** (previous N seconds), **Start/stop record**,
-  **Take screenshot**, **Exit**.
+- **Close to system tray** (Settings): off by default for new installations, enabled automatically
+  when migrating settings from schema v3 or older to preserve the previous close behaviour. When
+  on, closing the window with X hides it to the tray; when off, closing the window exits ClipVault.
+- **Confirm exit while recording** (Settings, default on): when the window close would otherwise
+  hide ClipVault while a recording is running, ClipVault asks before stopping and exiting. Unsaved
+  settings also prompt before discarding changes. When Close to system tray is off, closing with
+  X exits directly, stops any active recording, and waits for finalisation before closing.
+- **Exit** in the tray menu is always an explicit exit action; it stops any active recording and
+  waits for finalisation rather than minimising to the tray.
+- Tray menu: **Open ClipVault**, **Settings**, **Save clip** (previous N seconds),
+  **Start/stop record**, **Take screenshot**, **Exit**.
+
+## Start with Windows
+
+**Settings > Storage > Start ClipVault with Windows** registers or removes ClipVault in the
+current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key. It requires no
+administrator privileges, is synchronised on startup and when settings are saved, and uses one
+stable value name so repeated saves do not create duplicate entries.
 
 ## Library, organization, and dashboard
 
-Captures are filed automatically under:
+New captures are filed separately for video and screenshots:
 
+```text
+<Library root>\CaptureLibrary\
+  Videos\Games\<game>\             (or Videos\Other\<target>\)
+  Screenshots\Games\<game>\        (or Screenshots\Other\<target>\)
+  Captures\<Category>\<slug>\      (legacy path; still scanned for existing files)
 ```
-<Library>\CaptureLibrary\Captures\<Category>\<slug>\
-    Games | Browser | Applications | Desktop | Other
-```
 
-- **Games** — matched by executable path/name, catalog rules, or known window classes/titles.
-- **Browser** — the active site/page for supported browsers.
-- **Applications** — common desktop apps, named by window title.
-- **Desktop** — the screen itself when no window is active.
-- **Other** — anything unrecognized.
-
-Files are named with a timestamp and sequence, e.g.
-`2026-12-19_00-38-43_shot_vault-001.png`.
+- New media uses **Games** for targets confidently identified as a game and **Other** for
+  everything else; the target/game display name becomes the folder slug.
+- Legacy captures under `CaptureLibrary\Captures\Games|Browser|Applications|Desktop|Other\<slug>`
+  remain supported and appear in the library. They are not moved or deleted by upgrade.
+- Files are named with a timestamp and sequence, e.g.
+  `2026-12-19_00-38-43_shot_vault-001.png`.
 
 The native owner-drawn GDI dashboard has **Home**, **Clips**, **Screenshots**, **Games &
 spaces**, **Favorites**, **Storage**, **Settings**, a preview modal, context menus, and search.
@@ -106,22 +124,25 @@ Thumbnails and posters are generated in the background via WIC.
 
 ## Storage and settings
 
+- **Library folder** can be changed via Browse/typed path or **Restore** in Settings; root changes
+  are disabled while recording. Existing files at the previous root are left in place.
 - **Max storage** (GB) with automatic cleanup: the oldest unstarred captures are removed when
   the limit is enforced; starred (favorite) items are protected.
 - **F8 replay length** (5–300 seconds), independent F8/F9 frame rates and resolutions,
   **Hover preview FPS** (10/15/30), resolution presets (720p/1080p/1440p/4K, Native by default)
   with keep-native/fit scaling, recommended or custom bitrate (2–200 Mbps), and quality presets
   (**Low** 0.5×, **Medium** 0.75×, **High** 1×, **Ultra** 1.5× encoder bitrate).
-- Settings schema version 3 migrates older settings files while preserving their existing options.
+- **Settings schema version 4** migrates older settings files while preserving their existing
+  options. Close to system tray defaults off for new installs and on for migrated older schemas;
+  Confirm exit while recording defaults on; hover-preview FPS is retained.
 - Encoder preference (Auto / H.264 / H.265), GPU adapter, direct WGC capture, cursor capture,
   microphone/system audio, and rebindable shortcuts.
 - Settings export/import to `settings-export.json` and reset of the game-rule catalog.
 
-## Not available in 0.4.1
+## Not available in 0.5.0
 
 - Separate microphone and system-audio tracks.
 - Trimming, in/out-point editing, or per-game capture profiles.
-- Automatic startup shortcut via **Start with Windows** (legacy field only).
 - Continuous H.265 replay (the encoded replay ring is H.264; H.265 preference applies to live
   recording where supported).
 - AI features, automatic event clipping, cloud uploads, sharing, accounts, social features, or
@@ -131,11 +152,16 @@ Thumbnails and posters are generated in the background via WIC.
 
 - The continuous encoded replay path requires hardware H.264; without it the JPEG + PCM fallback
   is used.
-- Open encoded-replay issues remain tracked in #37 (timestamps/pacing), #38 (swallowed encoder
-  errors), #39 (F8 stop/race guard), and #49 (encoder/audio timeline reset on target change).
-- The 96 MiB replay budget is a payload cap, not a process RAM cap; high-resolution or
-  high-entropy footage can hold a shorter replay window than the configured length.
+- Replay reliability changes in 0.5.0 (drain locking, encoder error handling/recovery,
+  capture-clock timestamps, target-switch encoder reset, exit finalisation wait) reduce several
+  known failure modes, but open replay issues **#37** (timestamps/pacing/drift), **#38** (encoder
+  error handling), **#39** (F8 stop/race safety), and **#49** (timeline reset on target change)
+  remain open pending broader real-world validation. Do not treat them as fully resolved.
+- The adaptive replay budget is a payload cap, not a process RAM cap; high-resolution or
+  high-entropy footage can still hold a shorter replay window than the configured length.
 - Resolution presets apply only with Fit; CPU scaling can limit high-resolution Fit capture.
 - Windows 10/11 x64 is the supported target. Extended sessions and every GPU/driver/game should
-  be tested on your own machine; exclusive fullscreen and DRM-protected content may not be
-  capturable.
+  be tested on your own machine; exclusive fullscreen, DRM-protected content and anti-cheat
+  combinations have not been exhaustively validated and may not be capturable.
+- No publisher signing certificate is configured by default: builds are unsigned unless signing
+  secrets are supplied, and SmartScreen/Defender warnings remain possible.

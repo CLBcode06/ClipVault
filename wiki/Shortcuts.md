@@ -33,8 +33,9 @@ the modal.
 
 Right-click the notification-area icon:
 
-- **Open** — show the dashboard
+- **Open ClipVault** — show the dashboard
+- **Settings** — open the Settings page
 - **Save clip** — same as F8
 - **Start/stop record** — same as F9
 - **Take screenshot** — same as F10
-- **Exit** — quit ClipVault (waits briefly for any recording to finish)
+- **Exit** — explicit exit; stops any active recording and waits for clip finalisation to finish before exiting

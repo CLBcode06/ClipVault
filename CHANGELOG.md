@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.5.0] - 2026-12-20
+
+### Added
+- **Adaptive replay-memory budget:** the replay payload budget uses Windows `GlobalMemoryStatusEx` to choose one eighth of physical RAM, capped at half currently available RAM and clamped to 64 MiB–1 GiB, with a 256 MiB fallback when the query fails. Live replay buffers and in-flight F8 saves share the budget.
+- **Per-user Windows installer:** `setup/ClipVault.iss` builds an x64 Inno Setup installer under `%LOCALAPPDATA%\Programs\ClipVault` without administrator rights, with Start Menu and optional desktop shortcuts, upgrade support through a stable AppId, and an option to launch ClipVault after setup. Uninstall leaves user settings and recordings outside the app directory.
+- **Start with Windows:** **Start ClipVault with Windows** registers the current executable under the current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key, synchronised on start and when settings are saved.
+- **Close and exit behaviour:** **Close to system tray** and **Confirm exit while recording** are configurable. New installations default to close-to-tray off and exit confirmation on; settings from schemas older than v4 migrate to close-to-tray on and exit confirmation on to preserve the old behaviour. Explicit tray Exit remains an exit action.
+- **Separate Videos and Screenshots storage:** new captures use separate `CaptureLibrary\Videos\Games\|Other\<game>` and `CaptureLibrary\Screenshots\Games\|Other\<game>` trees. Fresh roots default beneath the Windows Videos Known Folder (`Videos\ClipVault`), respecting folder redirection where the API resolves it.
+- **Storage controls:** Settings can change the library root or use **Restore** to return to the default Videos root; root changes are blocked during recording. Existing library roots, legacy `Captures\` content and metadata remain supported without moving or deleting files.
+- **Settings schema v4:** existing settings files migrate to version 4 while preserving preferences, including the schema v3 hover-preview FPS (10/15/30).
+
+### Changed
+- Replay memory no longer defaults to a fixed 96 MiB ceiling; the adaptive payload budget replaces it. Accounting still bounds replay payloads only (encoded/JPEG video, PCM audio, and an in-flight save drain), not process RAM.
+- New installations use the separate Videos/Screenshots structure and resolve the default root through the Windows known-folder API, falling back to `%USERPROFILE%\Videos\ClipVault` if needed. Existing library roots and legacy `Captures\` content remain discoverable and are not moved or deleted by upgrade.
+- Saving settings synchronises startup registration, and exiting with an active recording waits for recorder finalisation before the window is destroyed.
+- Release packaging now compiles and uploads `ClipVault-<version>-Setup-x64.exe` alongside the portable ZIP and its SHA-256 file. Tag builds require the tag to match `Cargo.toml` and still do not automatically publish a GitHub Release.
+
+### Fixed / reliability
+- **Replay buffer drain race:** F8 clip saves hold the buffer-container lock from readiness check through draining, preventing a target/settings transition from removing the buffer between the check and the drain on both JPEG and encoded replay paths.
+- **Replay encoder failures:** encoded-replay video and audio encoder errors are logged rather than silently discarded; failed video GOPs are cleared, hardware video and audio encoders attempt recovery, and the ring is cleared when continuity cannot be guaranteed.
+- **Replay timing and target switches:** encoded-replay frames and audio use monotonic capture-clock timestamps and pace from the start of each capture/encode cycle; on target switches both replay encoders are recreated and the ring is cleared even when dimensions match. These reduce the conditions tracked in #37, #38, #39, and #49, but those issues remain open pending broader real-world validation.
+- **Recording exit finalisation:** stopping a recording on application exit waits for the clip finalisation status rather than exiting as soon as an older clip exists.
+
+### Testing
+- Automated validation on the release branch: **96 unit tests passed** and **0 failed**; Rust formatting, Clippy with warnings denied, all-targets Windows build, `cargo audit`, release build, Inno Setup installer compilation, and the executable `--version` smoke test passed in Windows GitHub Actions (https://github.com/CLBcode06/ClipVault/actions/runs/50692154937 and https://github.com/CLBcode06/ClipVault/actions/runs/50692155004).
+- Manual installer installation was performed and confirmed working by the user. CI and unit tests do not establish that every GPU, driver, fullscreen, anti-cheat, resolution or long-duration gameplay scenario has been tested.
+
+### Upgrade notes
+- Existing users keep their existing library root pointer, settings and recordings during upgrade. Settings migrate to schema v4; unreadable settings files are preserved with a `.corrupt` backup before defaults are used.
+- The Windows installer installs per-user and does not require administrator privileges. Re-running it upgrades the same AppId/install location. Uninstall removes application files and shortcuts but leaves user settings and recordings outside the installation directory.
+- Legacy `Captures\` content remains discoverable in the library and is not moved or deleted by upgrade. **Restore** changes the root back to the default without deleting recordings in the old root.
+
+### Known limitations
+- Windows 10/11 x64 is the supported target. Exclusive fullscreen, DRM-protected content, anti-cheat combinations, GPU vendors/drivers, resolutions and extended gameplay sessions have not been exhaustively validated.
+- Adaptive replay memory is a replay payload budget, not a total process RAM limit; high-resolution/high-entropy footage may still produce a shorter replay window than configured under memory pressure.
+- The continuous encoded replay path uses hardware H.264; without it ClipVault uses the JPEG + PCM fallback. Replay timestamp/pacing, encoder error handling, stop/save races and target-change timeline reset require careful cross-hardware review; #37, #38, #39 and #49 remain open.
+- Microphone and system audio are mixed into one 48 kHz stereo AAC track; separate tracks are not implemented. Trimming/editing and per-game capture profiles are not implemented.
+- No publisher signing certificate is configured by default: installer and executable are unsigned unless legitimate release secrets are supplied, and SmartScreen/Defender warnings remain possible. Verify published SHA-256 checksums and use Microsoft's false-positive reporting process when needed.
+
+All notable changes to ClipVault are documented here.
+
 ## [0.4.1] - 2026-12-20
 
 ### Added

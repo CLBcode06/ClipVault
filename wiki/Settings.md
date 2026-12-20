@@ -1,22 +1,40 @@
 # Settings
 
 Open **Settings** in the dashboard sidebar. Changes apply when you press **Save changes**
-(shortcuts and some capture settings restart the replay buffer).
+(shortcuts and some capture settings restart the replay buffer). Saving settings also synchronises
+the per-user **Start with Windows** registration.
 
-Settings files use **schema version 3**. Existing files from older schemas are migrated on load
-and retain their existing options; the new hover-preview preference defaults to 15 FPS.
+Settings files use **schema version 4**. Existing files from older schemas are migrated on load
+and retain their existing options, including the schema v3 hover-preview FPS preference. Settings
+from schema v3 and older enable **Close to system tray** to preserve the previous window-close
+behaviour and enable **Confirm exit while recording**. New installations default to Close to
+system tray off and Confirm exit while recording on. Unreadable settings files are preserved as
+`settings.json.corrupt` before defaults are used.
 
-## General
+## Storage and application behaviour
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| Start with Windows | Off | Stored only: not implemented yet (no Startup shortcut is created). |
+| Maximum storage | 40 GB (1–2048) | Storage limit. When exceeded, the oldest unstarred captures are deleted; favorites are protected. |
+| Library folder | `<Videos known folder>\ClipVault` | Root for `CaptureLibrary` (media, index, settings, game rules) and `Temp`. Browse to or type a path, or press **Restore** to return to the default Videos Known Folder root. Changing the root is disabled while recording; existing files at the old root are left in place. |
+| Automatic cleanup (Auto delete) | On | Remove the oldest unstarred captures when the limit is exceeded; starred items stay. |
+| Start ClipVault with Windows | Off | Registers the current executable in the current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key under `ClipVault`. No administrator rights are required. The registration is synchronised on startup and when settings are saved. |
+| Close to system tray | Off (new); On after migration from schema < 4 | When on, the window X button hides ClipVault to the tray. When off, the X button exits (stopping any active recording and waiting for finalisation). An explicit tray Exit always exits. |
+| Confirm exit while recording | On | When Close to system tray is on, asks before the window close stops an active recording and exits. Unsaved settings changes also prompt before being discarded. Explicit tray Exit is an exit action and follows the direct exit path. |
+
+The Storage page also shows usage, lets you enforce cleanup now, and reset the game-rule
+catalog. Settings export/import (`settings-export.json`) lives in the library folder.
+
+The actual media folders are inside the root's `CaptureLibrary`:
+`<root>\CaptureLibrary\Videos\Games|Other\<target>\` and
+`<root>\CaptureLibrary\Screenshots\Games|Other\<target>\`. Legacy `Captures\` files remain
+indexed and are not moved.
 
 ## Capture
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| F8 replay length | 30 s (5–300) | Rolling replay-window duration saved by F8. It also bounds how much history can be held and is separate from F9 duration. |
+| F8 replay length | 30 s (5–300) | Rolling replay-window duration saved by F8. It also bounds how much history can be held and is separate from F9 duration. The adaptive replay budget may hold a shorter window at high resolution/high entropy; Settings shows an amber warning when estimated capacity is below the configured length. |
 | Replay frame rate (F8) | 15 fps | Frame rate of the rolling replay buffer: **24/30/60/120/144** presets or a custom **1–512** value. Independent of F9. |
 | Recording frame rate (F9) | 60 fps | Frame rate for live recording: the same **24/30/60/120/144** presets and custom **1–512** range. Independent of F8. |
 | Hover preview FPS | 15 fps | **10, 15, or 30 FPS** for muted clip-card hover previews only. It does not change F8/F9 capture or player playback. |
@@ -33,7 +51,7 @@ and retain their existing options; the new hover-preview preference defaults to 
 
 Frame rates are chosen from the presets (24/30/60/120/144) or a custom value from 1 to 512;
 there is no "Unlimited" frame-rate option. F9 recording duration is unlimited until stopped;
-F8's replay window remains bounded by **F8 replay length**.
+F8's replay window remains bounded by **F8 replay length** and the adaptive replay payload budget.
 
 ## Audio
 
@@ -45,16 +63,13 @@ F8's replay window remains bounded by **F8 replay length**.
 Both sources are mixed to 48 kHz stereo and written as one AAC track. Separate tracks are not
 implemented. If a device is unavailable the other source still records.
 
-## Storage
+## Replay memory budget
 
-| Setting | Default | Description |
-| --- | --- | --- |
-| Library folder | `%LOCALAPPDATA%\ClipVault\Library` | Root folder for captures, index, and settings. Can be changed with the folder picker or typed. |
-| Max storage | 40 GB (1–2048) | Storage limit. |
-| Auto delete | On | When the limit is exceeded, the oldest unstarred captures are deleted; favorites are protected. |
-
-The Storage page also shows usage, lets you enforce cleanup now, and reset the game-rule
-catalog / export or import settings (`settings-export.json` in the library folder).
+The replay payload budget is computed once at startup using Windows `GlobalMemoryStatusEx`:
+`min(physical RAM / 8, currently available RAM / 2)`, clamped to **64 MiB..1 GiB**, with a
+**256 MiB** fallback if the query fails. The live replay buffer and any in-flight F8 save share
+this single budget. It counts replay payload only (encoded/JPEG video bytes and PCM audio), not
+total process RAM. The previous fixed **96 MiB** default is no longer used in 0.5.0.
 
 ## Shortcuts
 
