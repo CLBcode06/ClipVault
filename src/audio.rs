@@ -535,6 +535,12 @@ impl Resampler {
     }
 }
 
+/// True when one active source does not yet have a complete chunk. Keep sources independent:
+/// their FIFO lengths must never be added together to decide whether either can be read.
+fn source_needs_pump(active: bool, ready_samples: usize, wanted_samples: usize) -> bool {
+    active && ready_samples < wanted_samples
+}
+
 /// Shared between capture thread and encoder: both microphone and system audio are mixed here.
 /// The encoder calls `next_chunk` in lockstep with frames it writes so audio/video stay aligned.
 pub struct AudioPipe {
@@ -620,13 +626,13 @@ impl AudioPipe {
     /// Poll only sources that are short of the next encoder chunk. Runtime polling is
     /// non-blocking: waiting for WASAPI packets here stalls the video capture thread.
     fn pump_missing(&mut self, want_pcm: usize) {
-        if self.mic.is_some() && self.mic_resampler.fifo.len() < want_pcm {
+        if source_needs_pump(self.mic.is_some(), self.mic_resampler.fifo.len(), want_pcm) {
             if let Some(mic) = self.mic.as_mut() {
                 mic.pump(&mut self.mic_resampler, None);
                 self.mic_resampler.canonicalize();
             }
         }
-        if self.system.is_some() && self.sys_resampler.fifo.len() < want_pcm {
+        if source_needs_pump(self.system.is_some(), self.sys_resampler.fifo.len(), want_pcm) {
             if let Some(sys) = self.system.as_mut() {
                 sys.pump(&mut self.sys_resampler, None);
                 self.sys_resampler.canonicalize();
@@ -706,6 +712,16 @@ pub fn probe_capture(mic_name: &str) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_sources_are_checked_independently_for_chunk_underruns() {
+        // Two half-full sources must each be topped up; their combined length is not enough.
+        assert!(source_needs_pump(true, 400, 800));
+        assert!(source_needs_pump(true, 400, 800));
+        // An inactive source must not trigger polling, and a complete source needs no poll.
+        assert!(!source_needs_pump(false, 0, 800));
+        assert!(!source_needs_pump(true, 800, 800));
+    }
 
     #[test]
     fn pcm_24bit_is_little_endian_signed_and_normalised() {
