@@ -5,6 +5,8 @@ use anyhow::{anyhow, Context, Result};
 use std::path::Path;
 use std::time::Instant;
 use windows::core::{GUID, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::Win32::Media::Audio::{
     waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutWrite, HWAVEOUT,
     MIDI_WAVE_OPEN_TYPE, WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
@@ -220,6 +222,7 @@ enum AudioCmd {
     Play(Vec<u8>),
     Stop,
     Shutdown,
+    SetNotifyWindow(isize),
 }
 
 impl AudioThread {
@@ -1096,6 +1099,17 @@ impl ClipPlayer {
         Self::open_internal(path, true, interval_ms)
     }
 
+    /// Open the main player and notify the UI thread as soon as each new frame is published.
+    pub fn open_for_window(path: &Path, hwnd: HWND) -> Result<Self> {
+        let mut player = Self::open_internal(path, false, 1)?;
+        player.set_frame_notify_window(hwnd);
+        Ok(player)
+    }
+
+    pub fn set_frame_notify_window(&mut self, hwnd: HWND) {
+        let _ = self.tx.send(PlayerCommand::SetNotifyWindow(hwnd.0 as isize));
+    }
+
     fn open_internal(path: &Path, silent: bool, worker_interval_ms: u64) -> Result<Self> {
         let path = path.to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel::<PlayerCommand>();
@@ -1125,6 +1139,7 @@ impl ClipPlayer {
                 let mut timer_resolution: Option<PlaybackTimerResolution> = None;
                 let mut published_frame: Option<std::sync::Arc<VideoFrame>> = None;
                 let mut published_ptr = 0usize;
+                let mut notify_hwnd = 0isize;
                 let make_snapshot = |core: &PlayerCore,
                                      frame: &mut Option<std::sync::Arc<VideoFrame>>,
                                      frame_ptr: &mut usize| {
@@ -1161,6 +1176,7 @@ impl ClipPlayer {
                         Ok(PlayerCommand::Toggle) => core.toggle(),
                         Ok(PlayerCommand::Seek(t)) => core.seek_to(t),
                         Ok(PlayerCommand::ToggleMute) => core.toggle_mute(),
+                        Ok(PlayerCommand::SetNotifyWindow(hwnd)) => notify_hwnd = hwnd,
                         Ok(PlayerCommand::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             if core.playing { core.tick(); }
@@ -1173,8 +1189,22 @@ impl ClipPlayer {
                     } else if (!core.playing || silent) && timer_resolution.is_some() {
                         timer_resolution.take();
                     }
+                    let previous_frame_generation = published_ptr;
                     let state = make_snapshot(&core, &mut published_frame, &mut published_ptr);
                     if let Ok(mut current) = worker_snapshot.lock() { *current = state; }
+                    if published_ptr != previous_frame_generation && notify_hwnd != 0 {
+                        // Wake the UI for each newly decoded frame instead of waiting for its
+                        // coalesced WM_TIMER. The UI reads the newest snapshot, so stale frames
+                        // are naturally skipped if it is briefly busy.
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(notify_hwnd as _)),
+                                0x8000 + 5,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
                 }
                 // PlayerCore and its audio output thread are dropped here, away from the UI.
                 drop(core);
