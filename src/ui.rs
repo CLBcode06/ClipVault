@@ -278,9 +278,8 @@ pub struct AppState {
     hover_requested: Option<String>,
     hover_request_since: std::time::Instant,
     /// Media Foundation open runs off the window thread; the timer adopts completed players.
-    hover_open_rx: Option<
-        std::sync::mpsc::Receiver<(String, Result<crate::player::ClipPlayer, String>)>,
-    >,
+    hover_open_rx:
+        Option<std::sync::mpsc::Receiver<(String, Result<crate::player::ClipPlayer, String>)>>,
     hover_preview_last_tick: std::time::Instant,
     hit_clip: Option<i32>,
     clip_top: i32,
@@ -3180,7 +3179,9 @@ unsafe extern "system" fn wnd_proc(
                 // Adopt a completed preview open without ever waiting on Media Foundation here.
                 if let Some(rx) = st.hover_open_rx.take() {
                     match rx.try_recv() {
-                        Ok((id, Ok(mut preview))) if st.hover_requested.as_deref() == Some(id.as_str()) => {
+                        Ok((id, Ok(mut preview)))
+                            if st.hover_requested.as_deref() == Some(id.as_str()) =>
+                        {
                             crate::log::info(format!(
                                 "Hover preview opened at {} FPS for {}",
                                 st.snapshot.settings.preview_fps, id
@@ -3190,7 +3191,9 @@ unsafe extern "system" fn wnd_proc(
                             st.hover_player = Some((id, preview));
                         }
                         Ok((id, Err(error))) => {
-                            crate::log::warn(format!("Hover preview failed to open for {id}: {error}"));
+                            crate::log::warn(format!(
+                                "Hover preview failed to open for {id}: {error}"
+                            ));
                         }
                         Ok((_id, Ok(_preview))) => {}
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -3207,9 +3210,13 @@ unsafe extern "system" fn wnd_proc(
                     && st.hover_request_since.elapsed() >= std::time::Duration::from_millis(300)
                 {
                     let id = st.hover_requested.clone().unwrap_or_default();
-                    if let Some(item) = st.snapshot.library.items.iter().find(|i| {
-                        i.id == id && i.kind == "clip" && i.exists
-                    }) {
+                    if let Some(item) = st
+                        .snapshot
+                        .library
+                        .items
+                        .iter()
+                        .find(|i| i.id == id && i.kind == "clip" && i.exists)
+                    {
                         let path = st.item_path(item);
                         let fps = st.snapshot.settings.preview_fps;
                         let (tx, rx) = std::sync::mpsc::channel();
