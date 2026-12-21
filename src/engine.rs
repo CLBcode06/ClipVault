@@ -1851,11 +1851,19 @@ impl Engine {
         if crate::sync::lock(&self.replay_buffer).is_none() {
             let target = crate::sync::lock(&self.target).clone();
             if !self.replay_allowed_for(&target) {
+                crate::log::warn(format!(
+                    "F8 rejected: no eligible replay target (title='{}', process='{}', is_game={})",
+                    target.title, target.process, target.is_game
+                ));
                 self.set_status(
                     "No game identified - clipping is off (enable 'Clip on any target' in Settings)",
                 );
                 return false;
             }
+            crate::log::warn(format!(
+                "F8 rejected: eligible target '{}' ({}) has no active replay buffer",
+                target.title, target.process
+            ));
             self.set_status("Replay buffer is not ready yet - try again in a moment");
             return false;
         }
@@ -1999,6 +2007,9 @@ impl Engine {
                 None => {
                     return {
                         self.replay_save_gate.release();
+                        crate::log::error(
+                            "F8 failed: encoded replay buffer disappeared before the drain lock was acquired",
+                        );
                         self.set_status(
                             "Replay buffer stopped before the clip could be captured - try again",
                         );
