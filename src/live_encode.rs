@@ -351,9 +351,7 @@ unsafe fn build_video_encoder(
             // The caller owns IMFActivate shutdown even when activation fails; some vendor
             // activators partially initialise before returning an HRESULT.
             let _ = activate.ShutdownObject();
-            return Err(anyhow!(
-                "activate transform '{friendly_name}': {error}"
-            ));
+            return Err(anyhow!("activate transform '{friendly_name}': {error}"));
         }
     };
     let attrs = transform
