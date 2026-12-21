@@ -3288,20 +3288,17 @@ unsafe extern "system" fn wnd_proc(
                                 // Snapshots are already produced on this worker. Always post
                                 // the latest one so UI actions that change library metadata (not
                                 // just item counts/status) are reflected without a window-thread clone.
-                                let changed = true;
-                                if changed {
-                                    let payload = Box::into_raw(Box::new(snap));
-                                    let posted = unsafe {
-                                        PostMessageW(
-                                            Some(HWND(hwnd as *mut _)),
-                                            WM_BACKGROUND_POLL_DONE,
-                                            WPARAM(1),
-                                            LPARAM(payload as isize),
-                                        )
-                                    };
-                                    if posted.is_err() {
-                                        unsafe { drop(Box::from_raw(payload)); }
-                                    }
+                                let payload = Box::into_raw(Box::new(snap));
+                                let posted = unsafe {
+                                    PostMessageW(
+                                        Some(HWND(hwnd as *mut _)),
+                                        WM_BACKGROUND_POLL_DONE,
+                                        WPARAM(1),
+                                        LPARAM(payload as isize),
+                                    )
+                                };
+                                if posted.is_err() {
+                                    unsafe { drop(Box::from_raw(payload)); }
                                 }
                             });
                         if let Err(e) = spawned {
