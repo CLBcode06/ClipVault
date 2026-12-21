@@ -449,7 +449,9 @@ pub(crate) fn test_encoded_drain() -> EncodedDrain {
         width: 640,
         height: 480,
         video_codec: "H264".into(),
-        sequence_header: vec![1,0x42,0,0x1e,0xff,0xe1,0,4,0x67,0x42,0,0x1e,1,0,2,0x68,0xce],
+        sequence_header: vec![
+            1, 0x42, 0, 0x1e, 0xff, 0xe1, 0, 4, 0x67, 0x42, 0, 0x1e, 1, 0, 2, 0x68, 0xce,
+        ],
         audio_user_data: Vec::new(),
         memory: None,
         charged: 0,
