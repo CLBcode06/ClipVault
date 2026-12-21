@@ -177,6 +177,10 @@ impl ReplayMemory {
         }
         let mut cur = self.accounted.load(Ordering::Acquire);
         loop {
+            debug_assert!(
+                cur >= bytes,
+                "ReplayMemory release exceeds reserved bytes: releasing {bytes} from {cur}"
+            );
             let next = cur.saturating_sub(bytes);
             match self.accounted.compare_exchange_weak(
                 cur,
@@ -202,6 +206,15 @@ impl ReplayMemory {
 mod tests {
     use super::{audio_bytes, frame_bytes, reuse_audio_chunk, take_replay_queues, ReplayMemory};
     use std::collections::VecDeque;
+
+    #[test]
+    #[should_panic(expected = "ReplayMemory release exceeds reserved bytes")]
+    fn release_detects_double_release_in_debug_builds() {
+        let memory = ReplayMemory::new(1024);
+        assert!(memory.try_reserve(16));
+        memory.release(16);
+        memory.release(16);
+    }
 
     #[test]
     fn queue_transfer_moves_capacity_and_values() {
