@@ -195,6 +195,14 @@ impl Engine {
     }
 
     pub fn refresh_target(&self) {
+        // Do not translate ClipVault's own foreground window into a synthetic Desktop target.
+        // On first launch there is no previous target to retain; doing so used to start a
+        // full-screen DXGI replay capture of the desktop while the dashboard was foreground.
+        // That needlessly exercises the display driver's duplication path during startup and
+        // can stall the entire desktop on affected hybrid-GPU systems.
+        if game::foreground_is_self() {
+            return;
+        }
         let mut t = game::current_target();
         if !t.is_game {
             // User-added executable rules are stored with the library and supplement the
@@ -209,15 +217,7 @@ impl Engine {
                 t.color = rule.accent;
             }
         }
-        let prev = crate::sync::lock(&self.target).clone();
-        // Never capture ClipVault's own dashboard/tray window as the target: keep the last real
-        // target while ClipVault is in front. Desktop and unknown application targets remain
-        // visible so the replay worker can pause during alt-tab and users can mark unknown apps.
-        let self_fg = game::foreground_is_self();
-        let keep = self_fg && !prev.title.is_empty();
-        if !keep {
-            *crate::sync::lock(&self.target) = t;
-        }
+        *crate::sync::lock(&self.target) = t;
     }
 
     /// Start or stop the replay buffer as the foreground target changes and the
@@ -483,7 +483,9 @@ impl Engine {
     /// By default (clip_any_target = false) only game targets are buffered, so F8 has nothing
     /// to save on the desktop or in apps. F9 live recording is unaffected.
     pub fn replay_allowed_for(&self, target: &CaptureTarget) -> bool {
-        self.active_settings().replay_allowed(target.is_game)
+        // An empty target means ClipVault is still foreground (or target discovery has not
+        // completed). Never start a capture worker against a synthetic 0x0/desktop target.
+        !target.title.trim().is_empty() && self.active_settings().replay_allowed(target.is_game)
     }
 
     /// Stop the rolling replay buffer (if running) and release its audio pipe. The worker
@@ -541,6 +543,10 @@ impl Engine {
         let target = self.active_target();
         self.replay_disallowed_since_ms.store(0, Ordering::Release);
         if !self.replay_allowed_for(&target) {
+            crate::log::info(format!(
+                "Replay startup skipped: no eligible foreground target (title='{}', process='{}', is_game={})",
+                target.title, target.process, target.is_game
+            ));
             self.stop_replay_buffer();
             return;
         }
@@ -561,9 +567,15 @@ impl Engine {
             mode.resolution, s.mode_bitrate_bps(&mode), s.encoder, s.gpu,
             s.direct_capture, s.capture_cursor, s.microphone, s.system_audio
         ));
+        crate::log::info("Replay startup: creating audio capture pipeline");
         let mut audio_pipe =
             crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
-        let _ = audio_pipe.start();
+        match audio_pipe.start() {
+            Ok(()) => crate::log::info("Replay startup: audio capture pipeline started"),
+            Err(error) => crate::log::error(format!(
+                "Replay startup: audio capture pipeline failed to start: {error:#}"
+            )),
+        }
         let audio = Arc::new(Mutex::new(audio_pipe));
         // One shared replay memory account across the live buffer and any in-flight save jobs.
         let (out_w, out_h) = crate::capture_mode::output_size(w, h, &mode);
