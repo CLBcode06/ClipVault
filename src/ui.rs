@@ -132,6 +132,10 @@ struct PlayerState {
     player: crate::player::ClipPlayer,
     last_render: std::time::Instant,
     error: Option<String>,
+    paint_window_started: std::time::Instant,
+    paint_frames: u64,
+    paint_total: std::time::Duration,
+    paint_max: std::time::Duration,
 }
 
 #[derive(Clone)]
@@ -1768,6 +1772,10 @@ fn save_settings(st: &mut AppState) {
         Ok(_) => {
             st.settings_draft = None;
             st.settings_dirty = false;
+            // A hover player captures its worker cadence at open time. Drop it so the next
+            // hover opens with the newly saved preview_fps instead of retaining the old rate.
+            st.hover_player = None;
+            st.hover_preview_last_tick = std::time::Instant::now();
             st.reset_editable_fields();
             st.refresh();
             register_hotkeys(st);
@@ -1995,6 +2003,10 @@ fn run_action(st: &mut AppState, action: Action) {
                                     player: p,
                                     last_render: std::time::Instant::now(),
                                     error: None,
+                                    paint_window_started: std::time::Instant::now(),
+                                    paint_frames: 0,
+                                    paint_total: std::time::Duration::ZERO,
+                                    paint_max: std::time::Duration::ZERO,
                                 },
                             ));
                         }
@@ -3223,6 +3235,10 @@ unsafe extern "system" fn wnd_proc(
                                 &path,
                                 st.snapshot.settings.preview_fps,
                             ) {
+                                crate::log::info(format!(
+                                    "Hover preview opened at {} FPS for {}",
+                                    st.snapshot.settings.preview_fps, id
+                                ));
                                 preview.set_playing(true);
                                 st.hover_preview_last_tick = std::time::Instant::now();
                                 st.hover_player = Some((id, preview));
@@ -7304,6 +7320,7 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
             );
             let ix = vx + (vw - iw as i32) / 2;
             let iy = vy + (stage_h - ih as i32) / 2;
+            let paint_started = std::time::Instant::now();
             draw_bgra_frame(
                 hdc,
                 ix,
@@ -7314,6 +7331,25 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
                 frame.width,
                 frame.height,
             );
+            let paint_elapsed = paint_started.elapsed();
+            if let Some((_, ps)) = st.player.as_mut() {
+                ps.paint_frames += 1;
+                ps.paint_total += paint_elapsed;
+                ps.paint_max = ps.paint_max.max(paint_elapsed);
+                if ps.paint_window_started.elapsed() >= std::time::Duration::from_secs(5) {
+                    let seconds = ps.paint_window_started.elapsed().as_secs_f64().max(0.001);
+                    crate::log::info(format!(
+                        "Player GDI diagnostics: {:.1} frame paints/s, avg/max StretchDIBits {:.2}/{:.2} ms",
+                        ps.paint_frames as f64 / seconds,
+                        ps.paint_total.as_secs_f64() * 1000.0 / ps.paint_frames.max(1) as f64,
+                        ps.paint_max.as_secs_f64() * 1000.0,
+                    ));
+                    ps.paint_window_started = std::time::Instant::now();
+                    ps.paint_frames = 0;
+                    ps.paint_total = std::time::Duration::ZERO;
+                    ps.paint_max = std::time::Duration::ZERO;
+                }
+            }
             if !playing && !ended {
                 let px = vx + vw / 2;
                 let py = vy + stage_h / 2;
