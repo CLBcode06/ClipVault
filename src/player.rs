@@ -777,7 +777,7 @@ impl PlayerCore {
         let audio_elapsed = audio_started.elapsed();
         self.diag_ticks += 1;
         self.diag_samples += samples_this_tick;
-        self.diag_frames += u64::from(published_frame);
+        self.diag_frames += if published_frame { 1 } else { 0 };
         self.diag_read_total += read_elapsed;
         self.diag_read_max = self.diag_read_max.max(read_elapsed);
         self.diag_convert_total += convert_elapsed;
