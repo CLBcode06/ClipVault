@@ -82,6 +82,7 @@ const WM_COPYDATA_LITE: u32 = WM_APP + 3;
 const WM_CLIPVAULT_FOLDER_PICKED: u32 = WM_APP + 4;
 const WM_CLIPVAULT_PLAYER_FRAME: u32 = WM_APP + 5;
 const WM_BACKGROUND_POLL_DONE: u32 = WM_APP + 6;
+const WM_CAPTURE_ACCESS_DONE: u32 = WM_APP + 7;
 static BACKGROUND_POLL_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 const TIMER_TICK: usize = 1;
@@ -899,7 +900,7 @@ impl AppState {
             last_background_tick: std::time::Instant::now(),
             hotkeys: [false; 4],
             hotkey_errors: [None, None, None, None],
-            capture_access: winrt::probe_capture_access(),
+            capture_access: winrt::CaptureAccess::default(),
             exit_requested: false,
             player: None,
             hover_player: None,
@@ -3048,6 +3049,31 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
             // is running and never hold up the window thread.
             st.refresh();
             st.invalidate();
+            // WinRT capability probing can block during COM/graphics startup. Run it away
+            // from the window thread and deliver the result as a posted message.
+            let probe_hwnd = st.hwnd.0 as usize;
+            let probe = std::thread::Builder::new()
+                .name("clipvault-capture-access-probe".into())
+                .spawn(move || {
+                    let access = winrt::probe_capture_access();
+                    let payload = Box::into_raw(Box::new(access));
+                    let posted = unsafe {
+                        PostMessageW(
+                            Some(HWND(probe_hwnd as *mut _)),
+                            WM_CAPTURE_ACCESS_DONE,
+                            WPARAM(0),
+                            LPARAM(payload as isize),
+                        )
+                    };
+                    if posted.is_err() {
+                        unsafe {
+                            drop(Box::from_raw(payload));
+                        }
+                    }
+                });
+            if let Err(e) = probe {
+                crate::log::warn(format!("Could not start capture-access probe: {e}"));
+            }
             if !BACKGROUND_POLL_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 let engine = Arc::clone(&st.engine);
                 let hwnd = st.hwnd.0 as usize;
@@ -3316,6 +3342,17 @@ unsafe extern "system" fn wnd_proc(
                     st.invalidate();
                 }
             });
+            LRESULT(0)
+        }
+        WM_CAPTURE_ACCESS_DONE => {
+            let payload = lparam.0 as *mut winrt::CaptureAccess;
+            if !payload.is_null() {
+                let access = unsafe { *Box::from_raw(payload) };
+                with_state(|st| {
+                    st.capture_access = access;
+                    st.invalidate();
+                });
+            }
             LRESULT(0)
         }
         WM_CLIPVAULT_FOLDER_PICKED => {
@@ -3954,10 +3991,6 @@ fn render_all(st: &mut AppState, hdc: HDC, w: i32, h: i32, scale: f32, fonts: &F
     d.fill(0, 0, w, h, BG);
     let sidebar_w = d.sc(SIDEBAR_W);
     let top_h = d.sc(TOPBAR_H);
-    // Initial status: check the capture subsystem once and reflect it in the Settings panel.
-    if !st.capture_access.checked {
-        st.capture_access = winrt::probe_capture_access();
-    }
     draw_topbar(st, &d, w, top_h);
     draw_sidebar(st, &d, sidebar_w, top_h, h);
     let content_x = sidebar_w + d.sc(26);
