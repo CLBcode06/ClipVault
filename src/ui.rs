@@ -5831,7 +5831,6 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         sy += d.sc(50);
         sy = res_mode_row(st, d, cx, sy, label_w, control_x, false, rep.resolution);
         sy = res_mode_row(st, d, cx, sy, label_w, control_x, true, rec.resolution);
-        let scaling = crate::capture_mode::parse_scaling(&draft.resolution_scaling);
         d.text(
             "Preset scaling",
             cx,
