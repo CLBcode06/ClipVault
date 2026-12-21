@@ -23,6 +23,8 @@ struct ReplaySaveGuard(Arc<Engine>);
 impl Drop for ReplaySaveGuard {
     fn drop(&mut self) {
         self.0.replay_save_gate.release();
+        self.0.replay_save_active.store(false, Ordering::Release);
+        self.0.post_refresh();
     }
 }
 
@@ -82,6 +84,10 @@ pub struct Engine {
     pub replay_target: Mutex<Option<CaptureTarget>>,
     /// One F8 replay save at a time; a second press while a save is running is rejected.
     pub replay_save_gate: SaveGate,
+    /// Whether an F8 clip is currently being written/finalized.
+    pub replay_save_active: AtomicBool,
+    /// Determinate progress through muxing/finalization (0-100).
+    pub replay_save_progress: AtomicU64,
     /// Monotonic counter used to give each F8 save its own temporary MP4 path.
     pub replay_save_seq: AtomicU64,
     pub status: Mutex<String>,
@@ -138,6 +144,8 @@ impl Engine {
             replay_audio: Mutex::new(None),
             replay_target: Mutex::new(None),
             replay_save_gate: SaveGate::new(),
+            replay_save_active: AtomicBool::new(false),
+            replay_save_progress: AtomicU64::new(0),
             replay_save_seq: AtomicU64::new(0),
             status: Mutex::new(status),
             started_at: now_millis(),
@@ -189,6 +197,8 @@ impl Engine {
             recording_elapsed: elapsed,
             replay: crate::sync::lock(&self.replay_buffer).is_some(),
             replay_encoded: crate::sync::lock(&self.replay_encoded_buffer).is_some(),
+            replay_save_active: self.replay_save_active.load(Ordering::Acquire),
+            replay_save_progress: self.replay_save_progress.load(Ordering::Relaxed).min(100) as u8,
             replay_elapsed: if self.replay_started_ms.load(Ordering::Relaxed) > 0 {
                 ((now_millis().max(0) as u64)
                     .saturating_sub(self.replay_started_ms.load(Ordering::Relaxed)))
@@ -1857,6 +1867,8 @@ impl Engine {
     /// capture worker while it appends frames, so even draining the ring must never block
     /// the native message pump.
     pub fn capture_replay_clip_async(self: &Arc<Self>) -> bool {
+        self.replay_save_active.store(true, Ordering::Release);
+        self.replay_save_progress.store(0, Ordering::Release);
         self.set_status("Preparing replay clip…");
         let engine = Arc::clone(self);
         match std::thread::Builder::new()
@@ -1868,11 +1880,15 @@ impl Engine {
                 crate::log::info(format!(
                     "F8: replay clip preparation finished (save_started={started})"
                 ));
+                if !started {
+                    engine.replay_save_active.store(false, Ordering::Release);
+                }
                 engine.post_refresh();
             }) {
             Ok(_) => true,
             Err(e) => {
                 crate::log::error(format!("Could not start F8 replay request thread: {e}"));
+                self.replay_save_active.store(false, Ordering::Release);
                 self.set_status(format!("Could not start clip capture: {e}"));
                 false
             }
@@ -2103,29 +2119,51 @@ impl Engine {
                 let bitrate = s.mode_bitrate_bps(&s.replay_mode());
                 let fps = drain.fps.max(1);
                 let seconds = drain.seconds;
-                let result = crate::live_encode::mux_drain_to_mp4(&out_path, &drain, bitrate, fps);
+                crate::log::info(format!(
+                    "F8 save: remux started (video_samples={}, audio_samples={}, duration={:.1}s)",
+                    drain.video.len(), drain.audio.len(), seconds
+                ));
+                let progress_engine = engine.clone();
+                let result = crate::live_encode::mux_drain_to_mp4_with_progress(
+                    &out_path, &drain, bitrate, fps,
+                    move |percent| {
+                        let previous = progress_engine.replay_save_progress.swap(percent as u64, Ordering::Relaxed);
+                        if previous != percent as u64 {
+                            progress_engine.post_refresh();
+                        }
+                    },
+                );
                 match result {
-                    Ok(()) => match engine.finalize_clip(&out_path, &target, seconds) {
-                        Ok(item) => engine.set_status(format!(
-                            "Clip saved from previous {:.1}s - {}",
-                            item.duration_seconds, item.game
-                        )),
+                    Ok(()) => {
+                        engine.replay_save_progress.store(99, Ordering::Relaxed);
+                        crate::log::info("F8 save: MP4 remux complete; finalizing library entry");
+                        match engine.finalize_clip(&out_path, &target, seconds) {
+                        Ok(item) => {
+                            engine.replay_save_progress.store(100, Ordering::Release);
+                            engine.set_status(format!(
+                                "Clip saved from previous {:.1}s - {}",
+                                item.duration_seconds, item.game
+                            ))
+                        },
                         Err(e) => {
                             crate::log::error(format!("Could not save clip: {e:#}"));
                             let _ = std::fs::remove_file(&out_path);
                             engine.set_status(format!("Could not save clip: {e}"));
                         }
+                    }
                     },
                     Err(e) => {
-                        crate::log::error(format!("Replay remux failed: {e:#}"));
+                        crate::log::error(format!("F8 save: MP4 remux failed: {e:#}"));
                         let _ = std::fs::remove_file(&out_path);
                         engine.set_status(format!("Clip encoding failed: {e}"));
                     }
                 }
+                crate::log::info("F8 save: worker finished");
                 engine.post_refresh();
             });
         if let Err(e) = spawned {
             self.replay_save_gate.release();
+            self.replay_save_active.store(false, Ordering::Release);
             crate::log::error(format!("Could not start replay mux thread: {e}"));
             self.set_status(format!("Could not start replay encoder: {e}"));
             return false;
