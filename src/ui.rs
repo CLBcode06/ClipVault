@@ -1845,10 +1845,8 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                     if let Some(f) = st.fields.get_mut(&key) {
                         f.buffer = current;
                     }
-                } else if start_engine_action(
-                    st,
-                    EngineAction::SwitchRoot(PathBuf::from(&target)),
-                ) {
+                } else if start_engine_action(st, EngineAction::SwitchRoot(PathBuf::from(&target)))
+                {
                     if let Some(f) = st.fields.get_mut(&key) {
                         f.buffer = target;
                     }
@@ -1986,7 +1984,9 @@ fn start_engine_action(st: &mut AppState, action: EngineAction) -> bool {
         });
     if let Err(error) = spawned {
         ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
-        st.error(format!("Could not start background library operation: {error}"));
+        st.error(format!(
+            "Could not start background library operation: {error}"
+        ));
         return false;
     }
     st.toast("Working in the background…");
@@ -3457,11 +3457,8 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_ENGINE_ACTION_DONE => {
-            let payload = lparam.0 as *mut (
-                EngineAction,
-                Snapshot,
-                std::result::Result<String, String>,
-            );
+            let payload =
+                lparam.0 as *mut (EngineAction, Snapshot, std::result::Result<String, String>);
             if !payload.is_null() {
                 let (action, snapshot, result) = unsafe { *Box::from_raw(payload) };
                 ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
