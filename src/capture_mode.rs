@@ -371,14 +371,14 @@ pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> 
         let sx = sw / dw.max(1) as f32;
         let sy = sh / dh.max(1) as f32;
         for oy in 0..dh {
-            let fy = ((oy as f32 + 0.5) * sy - 0.5)
-                .clamp(0.0, frame.height.saturating_sub(1) as f32);
+            let fy =
+                ((oy as f32 + 0.5) * sy - 0.5).clamp(0.0, frame.height.saturating_sub(1) as f32);
             let y0 = fy.floor() as usize;
             let y1 = (y0 + 1).min(frame.height.saturating_sub(1) as usize);
             let ty = fy - y0 as f32;
             for ox in 0..dw {
-                let fx = ((ox as f32 + 0.5) * sx - 0.5)
-                    .clamp(0.0, frame.width.saturating_sub(1) as f32);
+                let fx =
+                    ((ox as f32 + 0.5) * sx - 0.5).clamp(0.0, frame.width.saturating_sub(1) as f32);
                 let x0 = fx.floor() as usize;
                 let x1 = (x0 + 1).min(frame.width.saturating_sub(1) as usize);
                 let tx = fx - x0 as f32;
