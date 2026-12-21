@@ -33,6 +33,8 @@ pub struct Engine {
     pub recording_starting: AtomicBool,
     /// Prevent concurrent replay-buffer initialisation from the UI timer/settings path.
     pub replay_starting: AtomicBool,
+    /// Number of replay capture/encoder workers that have not fully shut down.
+    pub replay_workers: AtomicU64,
     pub recording_target: Mutex<Option<CaptureTarget>>,
     pub recording_file: Mutex<Option<String>>,
     pub recording_started_ms: AtomicU64,
@@ -90,6 +92,7 @@ impl Engine {
             recording: Mutex::new(None),
             recording_starting: AtomicBool::new(false),
             replay_starting: AtomicBool::new(false),
+            replay_workers: AtomicU64::new(0),
             recording_target: Mutex::new(None),
             recording_file: Mutex::new(None),
             recording_started_ms: AtomicU64::new(0),
@@ -476,6 +479,12 @@ impl Engine {
     }
 
     pub fn start_replay_buffer(self: &Arc<Self>) {
+        // Never initialise a second encoder while an F9 start or recording owns the pipeline.
+        if self.recording_starting.load(Ordering::Acquire)
+            || crate::sync::lock(&self.recording).is_some()
+        {
+            return;
+        }
         if self.replay_starting.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -500,6 +509,11 @@ impl Engine {
 
     fn start_replay_buffer_inner(self: &Arc<Self>) {
         crate::log::info("Replay buffer initialisation started on background thread");
+        if self.recording_starting.load(Ordering::Acquire)
+            || crate::sync::lock(&self.recording).is_some()
+        {
+            return;
+        }
         let s = self.active_settings();
         let target = self.active_target();
         self.replay_disallowed_since_ms.store(0, Ordering::Release);
@@ -540,6 +554,12 @@ impl Engine {
         } else {
             Err(anyhow!("H.265 replay uses the JPEG buffer so F8 can encode HEVC"))
         };
+        // F9 may have been pressed while the hardware encoder was being initialised.
+        if self.recording_starting.load(Ordering::Acquire)
+            || crate::sync::lock(&self.recording).is_some()
+        {
+            return;
+        }
         match encoded {
             Ok((video_enc, audio_enc)) if video_enc.is_hardware() => {
                 crate::log::info(format!(
@@ -558,6 +578,11 @@ impl Engine {
                 {
                     let mut b = crate::sync::lock(&buffer);
                     b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
+                }
+                if self.recording_starting.load(Ordering::Acquire)
+                    || crate::sync::lock(&self.recording).is_some()
+                {
+                    return;
                 }
                 *crate::sync::lock(&self.replay_encoded_buffer) = Some(buffer.clone());
                 *crate::sync::lock(&self.replay_buffer) = None;
@@ -596,6 +621,11 @@ impl Engine {
         }
 
         // Falling back to JPEG: make sure a stale encoded ring cannot be used by F8.
+        if self.recording_starting.load(Ordering::Acquire)
+            || crate::sync::lock(&self.recording).is_some()
+        {
+            return;
+        }
         *crate::sync::lock(&self.replay_encoded_buffer) = None;
         let buffer = Arc::new(Mutex::new(ReplayBuffer::with_memory(
             s.max_clip_seconds as f64,
@@ -604,6 +634,11 @@ impl Engine {
             out_h,
             self.replay_memory.clone(),
         )));
+        if self.recording_starting.load(Ordering::Acquire)
+            || crate::sync::lock(&self.recording).is_some()
+        {
+            return;
+        }
         *crate::sync::lock(&self.replay_buffer) = Some(buffer.clone());
         *crate::sync::lock(&self.replay_audio) = Some(audio.clone());
         *crate::sync::lock(&self.replay_target) = Some(target.clone());
@@ -1285,6 +1320,25 @@ impl Engine {
             .clone()
             .unwrap_or_else(|| self.active_target());
         let _fps = drain.fps.max(1);
+        // The rolling replay worker owns its own Media Foundation encoder. Stop it and wait
+        // for the worker to release that encoder before opening the F9 recording pipeline.
+        crate::log::info("F9: stopping replay buffer before live recording");
+        self.stop_replay_buffer();
+        let replay_shutdown_started = std::time::Instant::now();
+        while self.replay_starting.load(Ordering::Acquire)
+            || self.replay_workers.load(Ordering::Acquire) != 0
+        {
+            if replay_shutdown_started.elapsed() >= Duration::from_secs(5) {
+                let message = "Could not start recording because the replay encoder did not shut down in time. Try again after restarting ClipVault.";
+                crate::log::error(message);
+                self.set_status(message);
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Clear once more in case replay initialisation completed just before the first stop.
+        self.stop_replay_buffer();
+        crate::log::info("F9: replay buffer stopped; opening live recording pipeline");
         let tmp_dir = crate::sync::lock(&self.lib).temp_dir();
         let _ = std::fs::create_dir_all(&tmp_dir);
         // Unique temporary file per save: saves can take tens of seconds and the replay buffer
