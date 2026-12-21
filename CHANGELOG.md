@@ -4,7 +4,7 @@
 
 ### Improved
 - **Replay audio interval alignment:** JPEG and encoded replay loops timestamp each audio interval after capture returns, so capture stalls are included in the matching interval; audio chunk sizing is elapsed-time based, independent of video FPS, and bounded to ten seconds for recovery.
-- **Audio capture allocations:** WASAPI packet conversion, mixer output, resampler queues and consumer PCM storage now retain reusable capacity; resampler and mixed queues are bounded and trimmed on complete stereo-frame boundaries.
+- **Audio capture allocations:** WASAPI packet conversion, mixer output, resampler queues and consumer PCM storage now retain reusable capacity; resampler and mixed queues are bounded and trimmed on complete stereo-frame boundaries. Elapsed-time chunks can span slow capture ticks up to a ten-second safety bound.
 - **Replay memory diagnostics:** debug builds now detect replay-memory releases larger than the outstanding reservation, helping expose double-release/accounting bugs.
 - **Replay-window warning:** Settings uses the active encoded H.264 bitrate plus AAC rate when the continuous encoded ring is running, and retains the JPEG + PCM estimate for the fallback path.
 - **First-run target policy:** new settings schema records whether the Clip on any target explanation has been shown. On first launch, users can enable F8 on any foreground target or retain the recognised-games-only default.
