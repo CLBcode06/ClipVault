@@ -1522,8 +1522,10 @@ impl Engine {
             .spawn(move || {
                 crate::log::info("F8: replay clip preparation started on background thread");
                 let started = engine.capture_replay_clip();
+                let status = engine.snapshot().status;
                 crate::log::info(format!(
-                    "F8: replay clip preparation finished (save_started={started})"
+                    "F8: replay clip preparation finished (save_started={started}, status='{}')",
+                    status.replace('\'', "\\'")
                 ));
                 engine.post_refresh();
             })
