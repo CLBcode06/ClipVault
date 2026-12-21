@@ -3142,17 +3142,15 @@ unsafe extern "system" fn wnd_proc(
                     st.hover_preview_last_tick = std::time::Instant::now();
                     changed = true;
                 }
+                let mut present_frame = false;
                 if let Some((_, ps)) = st.player.as_mut() {
                     let previous_frame = ps.player.frame.clone();
                     ps.player.tick();
-                    let frame_changed = match (&previous_frame, &ps.player.frame) {
+                    present_frame = match (&previous_frame, &ps.player.frame) {
                         (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
                         (None, Some(_)) => true,
                         _ => false,
                     };
-                    if frame_changed {
-                        present_player_frame(st, hwnd);
-                    }
                     // Playback controls and timestamps need only a modest refresh cadence.
                     // Video pixels are presented independently above at the decoder cadence.
                     if ps.player.playing && ps.last_render.elapsed() >= std::time::Duration::from_millis(250) {
@@ -3161,6 +3159,9 @@ unsafe extern "system" fn wnd_proc(
                     } else if !ps.player.playing && ps.last_render.elapsed().as_millis() < 500 {
                         changed = true;
                     }
+                }
+                if present_frame {
+                    present_player_frame(st, hwnd);
                 }
                 changed || st.snapshot.recording
             })
