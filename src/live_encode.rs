@@ -528,8 +528,15 @@ impl VideoEncoder {
                 MFVideoFormat_H264,
                 true,
                 |activate, hardware| {
-                    let first =
-                        build_video_encoder(activate, width, height, fps, bitrate, hardware, d3d_device)?;
+                    let first = build_video_encoder(
+                        activate,
+                        width,
+                        height,
+                        fps,
+                        bitrate,
+                        hardware,
+                        d3d_device,
+                    )?;
                     let candidate = probe_candidate(
                         hardware,
                         first,
@@ -544,7 +551,15 @@ impl VideoEncoder {
                             activate
                                 .ShutdownObject()
                                 .map_err(|e| anyhow!("shutdown probe transform: {e}"))?;
-                            build_video_encoder(activate, width, height, fps, bitrate, hardware, d3d_device)
+                            build_video_encoder(
+                                activate,
+                                width,
+                                height,
+                                fps,
+                                bitrate,
+                                hardware,
+                                d3d_device,
+                            )
                         },
                     )?;
                     crate::log::info(format!(
