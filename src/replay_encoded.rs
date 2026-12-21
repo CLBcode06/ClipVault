@@ -465,7 +465,7 @@ pub(crate) fn test_encoded_drain_with_audio() -> EncodedDrain {
         data: vec![0x21, 0x10],
         pts_100ns: 0,
     }];
-    drain.audio_user_data = vec![0; 12].into_iter().chain([0x11, 0x90]).collect();
+    drain.audio_user_data = [0; 12].into_iter().chain([0x11, 0x90]).collect();
     drain
 }
 
