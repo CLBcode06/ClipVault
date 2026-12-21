@@ -1781,7 +1781,7 @@ impl Engine {
             Err(Some(secs)) => {
                 self.replay_save_gate.release();
                 crate::log::warn(format!(
-                    "F8 rejected: encoded replay buffer still filling ({secs:.1}s available, {}s requested)",
+                    "F8 rejected: JPEG replay buffer still filling ({secs:.1}s available, {}s requested)",
                     self.active_settings().max_clip_seconds
                 ));
                 self.set_status(format!(
@@ -1907,11 +1907,22 @@ impl Engine {
             }
         };
         let drain = match drain_result {
+            Ok(drain) if drain.video.is_empty() => {
+                self.replay_save_gate.release();
+                crate::log::error(format!(
+                    "F8 failed: encoded replay drain could not reserve its copy (buffered={:.2}s); live ring retained",
+                    drain.seconds
+                ));
+                self.set_status(
+                    "Not enough replay memory to copy this clip - wait for the buffer to trim and try again",
+                );
+                return false;
+            }
             Ok(drain) => drain,
             Err(secs) => {
                 self.replay_save_gate.release();
                 crate::log::warn(format!(
-                    "F8 rejected: JPEG replay buffer still filling ({secs:.1}s available, {}s requested)",
+                    "F8 rejected: encoded replay buffer still filling ({secs:.1}s available, {}s requested)",
                     self.active_settings().max_clip_seconds
                 ));
                 self.set_status(format!(
