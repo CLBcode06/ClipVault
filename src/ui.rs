@@ -6203,7 +6203,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         let target = &st.snapshot.target;
         let src = (target.width.max(2) as u32, target.height.max(2) as u32);
         let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
-        let encoded_bitrate = if crate::sync::lock(&engine.replay_encoded_buffer).is_some() {
+        let encoded_bitrate = if crate::sync::lock(&st.engine.replay_encoded_buffer).is_some() {
             Some(draft.mode_bitrate_bps(&rep))
         } else {
             None
@@ -6212,7 +6212,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             draft.max_clip_seconds as f64,
             &rep,
             src,
-            engine.replay_memory.budget(),
+            st.engine.replay_memory.budget(),
             encoded_bitrate,
         ) {
             d.text(
@@ -7078,7 +7078,7 @@ fn capture_section_height(
         snap.target.height.max(2) as u32,
     );
     let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
-    let encoded_bitrate = if crate::sync::lock(&st.engine.replay_encoded_buffer).is_some() {
+    let encoded_bitrate = if crate::sync::lock(&engine.replay_encoded_buffer).is_some() {
         Some(draft.mode_bitrate_bps(&rep))
     } else {
         None
@@ -7087,7 +7087,7 @@ fn capture_section_height(
         draft.max_clip_seconds as f64,
         &rep,
         src,
-        st.engine.replay_memory.budget(),
+        engine.replay_memory.budget(),
         encoded_bitrate,
     )
     .is_some()
