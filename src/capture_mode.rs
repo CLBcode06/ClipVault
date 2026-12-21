@@ -98,10 +98,9 @@ impl BitrateMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scaling {
-    /// Keep the native capture size (the chosen resolution is ignored for the output size).
+    /// Legacy setting value retained for backward-compatible settings deserialization.
     Native,
-    /// Scale/fit the captured frame into the chosen resolution, preserving aspect ratio with
-    /// black bars (letterbox / pillarbox); never stretch or crop.
+    /// Legacy setting value retained for backward-compatible settings deserialization.
     Fit,
 }
 
@@ -345,11 +344,9 @@ pub fn fit_rect(src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> (u32, u32, u3
 }
 
 /// Convert a BGRA frame (any size, any stride) into a tightly packed BGRA frame of exactly
-/// `out_w x out_h` using the chosen scaling mode. Native keeps the captured pixels 1:1 (crops
-/// to the aligned top-left output size when the frame is larger, or pads with black when it is
-/// smaller - no interpolation). Fit scales the frame into the output frame preserving aspect
-/// ratio with black bars on the other sides. Pure so the scaling/aspect logic can be
-/// unit-tested on any machine.
+/// `out_w x out_h`. Native copies pixels 1:1 and pads with black; a resolution preset fits the
+/// source into the output frame preserving aspect ratio with black bars. Pure so the
+/// scaling/aspect logic can be unit-tested on any machine.
 pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> Frame {
     let (ow, oh) = (out_w.max(2) & !1, out_h.max(2) & !1);
     let mut out = vec![0u8; ow as usize * oh as usize * 4];
