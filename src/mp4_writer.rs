@@ -269,6 +269,7 @@ fn edit_list(first_pts: u64, duration: u64) -> Result<Vec<u8>> {
     container(b"edts",vec![atom(b"elst",elst)?])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_track(
     track_id: u32, audio: bool, samples: &[Sample], offsets: &[u32],
     duration: u64, first_pts: u64, avcc: &[u8], asc: &[u8], width: u32, height: u32,
@@ -295,6 +296,7 @@ fn make_track(
     container(b"trak",parts)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_moov(samples: &[Sample], video_count: usize, audio_count: usize, avcc: &[u8], asc: &[u8], drain: &EncodedDrain, offsets: &[u32]) -> Result<Vec<u8>> {
     let mut vi=Vec::new(); let mut ai=Vec::new(); let mut vo=Vec::new(); let mut ao=Vec::new();
     for (s,off) in samples.iter().zip(offsets) {
