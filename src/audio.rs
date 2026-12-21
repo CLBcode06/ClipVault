@@ -264,6 +264,8 @@ struct Stream {
     format: *mut WAVEFORMATEX,
     layout: SampleLayout,
     sample_rate: u32,
+    /// Reused endpoint-packet conversion storage; avoids allocating one Vec per WASAPI packet.
+    scratch: Vec<(f32, f32)>,
     started: bool,
 }
 
@@ -369,6 +371,7 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
             format,
             layout,
             sample_rate,
+            scratch: Vec::with_capacity(4096),
             started: true,
         })
     }
@@ -410,11 +413,12 @@ impl Stream {
                     let bytes = unsafe {
                         std::slice::from_raw_parts(data, n as usize * self.layout.block_align)
                     };
-                    let mut mono: Vec<(f32, f32)> = Vec::with_capacity(n as usize);
+                    self.scratch.clear();
+                    self.scratch.reserve(n as usize);
                     for fi in 0..n as usize {
-                        mono.push(decode_frame(&self.layout, bytes, fi));
+                        self.scratch.push(decode_frame(&self.layout, bytes, fi));
                     }
-                    resampler.push_stereo(&mono, self.sample_rate, self.layout.channels);
+                    resampler.push_stereo(&self.scratch, self.sample_rate, self.layout.channels);
                 }
             }
             unsafe {
