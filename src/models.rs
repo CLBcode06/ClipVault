@@ -360,17 +360,15 @@ mod tests {
 
     #[test]
     fn schema_seven_migrates_any_target_clipping_to_game_only() {
-        let old: Settings = serde_json::from_str(
-            r#"{ "schema_version": 6, "clip_any_target": true }"#
-        ).unwrap();
+        let old: Settings =
+            serde_json::from_str(r#"{ "schema_version": 6, "clip_any_target": true }"#).unwrap();
         let migrated = old.sanitized();
         assert_eq!(migrated.schema_version, 7);
         assert!(!migrated.clip_any_target);
 
         // Once on schema 7, an explicit user choice is preserved on subsequent loads.
-        let configured: Settings = serde_json::from_str(
-            r#"{ "schema_version": 7, "clip_any_target": true }"#
-        ).unwrap();
+        let configured: Settings =
+            serde_json::from_str(r#"{ "schema_version": 7, "clip_any_target": true }"#).unwrap();
         assert!(configured.sanitized().clip_any_target);
     }
 
