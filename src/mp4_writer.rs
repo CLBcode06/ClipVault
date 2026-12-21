@@ -337,10 +337,20 @@ where F: FnMut(u32) {
         ensure!(dur>0 && dur<=u32::MAX as u64,"unsupported H.264 sample duration");
         samples.push(Sample{data:to_avcc_sample(&s.data)?,pts:s.pts_100ns.max(0) as u64,duration:dur as u32,sync:s.keyframe,track:Track::Video});
     }
-    let audio_duration=((1024u64*MEDIA_TIMESCALE as u64)+24_000)/48_000;
-    for s in &drain.audio {
+    let audio_duration = ((1024u64 * MEDIA_TIMESCALE as u64) + 24_000) / 48_000;
+    for (i, s) in drain.audio.iter().enumerate() {
         ensure!(s.data.len() <= u32::MAX as usize, "AAC sample exceeds 4 GiB");
-        samples.push(Sample{data:s.data.clone(),pts:s.pts_100ns.max(0) as u64,duration:audio_duration as u32,sync:true,track:Track::Audio});
+        let duration = drain.audio.get(i + 1)
+            .map(|next| next.pts_100ns.saturating_sub(s.pts_100ns) as u64)
+            .unwrap_or(audio_duration);
+        ensure!(duration > 0 && duration <= u32::MAX as u64, "unsupported AAC sample duration");
+        samples.push(Sample {
+            data: s.data.clone(),
+            pts: s.pts_100ns.max(0) as u64,
+            duration: duration as u32,
+            sync: true,
+            track: Track::Audio,
+        });
     }
     samples.sort_by_key(|s|s.pts);
     let media_bytes=samples.iter().try_fold(0u64,|n,s|n.checked_add(s.data.len() as u64))
