@@ -163,7 +163,7 @@ impl Drop for WaveOut {
 /// Dedicated audio playback thread: receives PCM16 blocks and plays them through WinMM waveOut
 /// so the UI thread never blocks on device writes.
 struct AudioThread {
-    tx: std::sync::mpsc::Sender<AudioCmd>,
+    tx: std::sync::mpsc::SyncSender<AudioCmd>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -175,7 +175,8 @@ enum AudioCmd {
 
 impl AudioThread {
     fn spawn(rate: u32, channels: u16) -> Option<Self> {
-        let (tx, rx) = std::sync::mpsc::channel::<AudioCmd>();
+        // Bound queued PCM so decode cannot run ahead of real-time playback and build latency.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(3);
         let handle = std::thread::Builder::new()
             .name("clipvault-audio-play".into())
             .stack_size(4 * 1024 * 1024)
