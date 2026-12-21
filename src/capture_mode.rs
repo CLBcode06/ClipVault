@@ -370,19 +370,28 @@ pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> 
         let sh = frame.height.max(1) as f32;
         let sx = sw / dw.max(1) as f32;
         let sy = sh / dh.max(1) as f32;
-        for oy in 0..dh {
-            let fy =
-                ((oy as f32 + 0.5) * sy - 0.5).clamp(0.0, frame.height.saturating_sub(1) as f32);
-            let y0 = fy.floor() as usize;
-            let y1 = (y0 + 1).min(frame.height.saturating_sub(1) as usize);
-            let ty = fy - y0 as f32;
-            for ox in 0..dw {
-                let fx =
-                    ((ox as f32 + 0.5) * sx - 0.5).clamp(0.0, frame.width.saturating_sub(1) as f32);
+        // Precompute source coordinates once per output row/column rather than doing
+        // floor/clamp/coordinate arithmetic for every output pixel. The maps are tiny compared
+        // with the frame buffer and particularly reduce CPU work at 1440p/4K.
+        let x_map: Vec<(usize, usize, f32)> = (0..dw)
+            .map(|ox| {
+                let fx = ((ox as f32 + 0.5) * sx - 0.5)
+                    .clamp(0.0, frame.width.saturating_sub(1) as f32);
                 let x0 = fx.floor() as usize;
-                let x1 = (x0 + 1).min(frame.width.saturating_sub(1) as usize);
-                let tx = fx - x0 as f32;
-                let dst = ((dy + oy) as usize * ow as usize + (dx + ox) as usize) * 4;
+                (x0, (x0 + 1).min(frame.width.saturating_sub(1) as usize), fx - x0 as f32)
+            })
+            .collect();
+        let y_map: Vec<(usize, usize, f32)> = (0..dh)
+            .map(|oy| {
+                let fy = ((oy as f32 + 0.5) * sy - 0.5)
+                    .clamp(0.0, frame.height.saturating_sub(1) as f32);
+                let y0 = fy.floor() as usize;
+                (y0, (y0 + 1).min(frame.height.saturating_sub(1) as usize), fy - y0 as f32)
+            })
+            .collect();
+        for (oy, &(y0, y1, ty)) in y_map.iter().enumerate() {
+            for (ox, &(x0, x1, tx)) in x_map.iter().enumerate() {
+                let dst = ((dy as usize + oy) * ow as usize + (dx as usize + ox)) * 4;
                 for c in 0..4 {
                     let p00 = frame.bgra[y0 * frame.stride + x0 * 4 + c] as f32;
                     let p10 = frame.bgra[y0 * frame.stride + x1 * 4 + c] as f32;
