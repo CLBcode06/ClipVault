@@ -3696,10 +3696,8 @@ unsafe extern "system" fn wnd_proc(
                     // has been finalized.
                     let wait = std::time::Instant::now();
                     while wait.elapsed() < std::time::Duration::from_secs(30) {
-                        let finished = with_state(|st| {
-                            st.snapshot.status != "Finishing clip…"
-                        })
-                        .unwrap_or(true);
+                        let finished = with_state(|st| st.snapshot.status != "Finishing clip…")
+                            .unwrap_or(true);
                         if finished {
                             break;
                         }
