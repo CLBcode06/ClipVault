@@ -1868,19 +1868,20 @@ impl Engine {
         }
         if crate::sync::lock(&self.replay_buffer).is_none() {
             let target = crate::sync::lock(&self.target).clone();
-            if !self.replay_allowed_for(&target) {
+            let settings = self.active_settings();
+            if let Some(reason) =
+                replay_target_rejection_reason(&target, settings.clip_any_target)
+            {
                 crate::log::warn(format!(
-                    "F8 rejected: no eligible replay target (title='{}', process='{}', is_game={})",
-                    target.title, target.process, target.is_game
+                    "F8 rejected: {reason} (title='{}', process='{}', is_game={}, clip_any_target={})",
+                    target.title, target.process, target.is_game, settings.clip_any_target
                 ));
-                self.set_status(
-                    "No game identified - clipping is off (enable 'Clip on any target' in Settings)",
-                );
+                self.set_status(reason);
                 return false;
             }
             crate::log::warn(format!(
-                "F8 rejected: eligible target '{}' ({}) has no active replay buffer",
-                target.title, target.process
+                "F8 rejected: eligible target '{}' ({}) has no active replay buffer (clip_any_target={})",
+                target.title, target.process, settings.clip_any_target
             ));
             self.set_status("Replay buffer is not ready yet - try again in a moment");
             return false;
@@ -2590,9 +2591,13 @@ impl SaveGate {
     }
 }
 
-/// Whether a foreground window is a valid rolling-replay target. OS shell surfaces and
-/// system-hosted windows are never eligible, even when the user opts into ordinary apps.
-fn replay_target_allowed(target: &CaptureTarget, clip_any_target: bool) -> bool {
+/// Explain why a foreground window cannot own a rolling replay buffer. Keep this
+/// separate from the boolean gate so F8 can report the actual reason instead of telling
+/// users to enable Clip on any target when the focused window is a Windows shell surface.
+fn replay_target_rejection_reason(
+    target: &CaptureTarget,
+    clip_any_target: bool,
+) -> Option<&'static str> {
     let title = target.title.trim();
     let process_l = target.process.trim().to_ascii_lowercase();
     let title_l = title.to_ascii_lowercase();
@@ -2610,7 +2615,21 @@ fn replay_target_allowed(target: &CaptureTarget, clip_any_target: bool) -> bool 
                 | "textinputhost.exe"
                 | "dwm.exe"
         );
-    !title.is_empty() && target.hwnd != 0 && !system_surface && (target.is_game || clip_any_target)
+
+    if title.is_empty() || target.hwnd == 0 {
+        Some("No capturable foreground window was found - focus an app window and try again")
+    } else if system_surface {
+        Some("Windows system surfaces (such as Search or the Desktop) cannot be clipped - focus an app window")
+    } else if !target.is_game && !clip_any_target {
+        Some("This window is not identified as a game - enable 'Clip on any target' in Settings")
+    } else {
+        None
+    }
+}
+
+/// Whether a foreground window is a valid rolling-replay target.
+fn replay_target_allowed(target: &CaptureTarget, clip_any_target: bool) -> bool {
+    replay_target_rejection_reason(target, clip_any_target).is_none()
 }
 
 /// Temporary MP4 name for an F8 save. Each save gets a fresh sequence number so concurrent or
@@ -2668,6 +2687,10 @@ mod tests {
             ..CaptureTarget::default()
         };
         assert!(!replay_target_allowed(&settings, true));
+        assert_eq!(
+            replay_target_rejection_reason(&settings, true),
+            Some("Windows system surfaces (such as Search or the Desktop) cannot be clipped - focus an app window")
+        );
 
         let shell = CaptureTarget {
             title: "Program Manager".into(),
