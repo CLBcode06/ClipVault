@@ -3079,7 +3079,9 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                         let _reset = StartupReset;
                         engine.set_target_now();
                         engine.refresh_target();
-                        engine.start_replay_buffer();
+                        // Route startup through the same five-second stable-foreground
+                        // debounce used by the periodic target poll.
+                        engine.sync_replay_buffer_with_target();
                         let payload = Box::into_raw(Box::new(engine.snapshot()));
                         let posted = PostMessageW(
                             Some(HWND(hwnd as *mut _)),
