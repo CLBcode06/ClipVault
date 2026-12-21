@@ -76,12 +76,11 @@ pub struct VideoFrame {
 
 struct WaveOut {
     handle: HWAVEOUT,
-    format: WAVEFORMATEX,
 }
 
 /// Owns both the PCM allocation and its stable waveOut header until playback completes.
 struct QueuedWaveBuffer {
-    data: Vec<u8>,
+    _data: Vec<u8>,
     header: Box<WAVEHDR>,
 }
 
@@ -110,10 +109,7 @@ impl WaveOut {
             if r != 0 {
                 return Err(anyhow!("waveOutOpen failed ({r})"));
             }
-            Ok(Self {
-                handle,
-                format: fmt,
-            })
+            Ok(Self { handle })
         }
     }
     fn reset(&self) {
@@ -155,7 +151,7 @@ impl WaveOut {
                 );
                 return None;
             }
-            Some(QueuedWaveBuffer { data, header })
+            Some(QueuedWaveBuffer { _data: data, header })
         }
     }
 
