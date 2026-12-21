@@ -991,9 +991,7 @@ impl Engine {
             // Preserve the previous game buffer briefly while focus is on another app.
             // Do not append desktop frames/audio during this grace period.
             if first_loop_diagnostics {
-                crate::log::info(
-                    "Replay worker [JPEG]: waiting to check foreground-target mutex",
-                );
+                crate::log::info("Replay worker [JPEG]: waiting to check foreground-target mutex");
             }
             let target_wait = std::time::Instant::now();
             let foreground_target = crate::sync::lock(&self.target).clone();
