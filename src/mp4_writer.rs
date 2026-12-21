@@ -331,7 +331,7 @@ where F: FnMut(u32) {
     let first_video=drain.video.first().unwrap();
     let avcc=avcc_from_header_or_sample(&drain.sequence_header,&first_video.data)?;
     let asc=if drain.audio.is_empty(){Vec::new()}else{audio_specific_config(&drain.audio_user_data)?};
-    let frame_default=(MEDIA_TIMESCALE/drain.fps.max(1)) as u32;
+    let frame_default = MEDIA_TIMESCALE / drain.fps.max(1);
     let mut samples=Vec::with_capacity(drain.video.len()+drain.audio.len());
     for (i,s) in drain.video.iter().enumerate() {
         let dur=drain.video.get(i+1).map(|n|(n.pts_100ns-s.pts_100ns) as u64)
