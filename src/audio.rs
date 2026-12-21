@@ -528,10 +528,15 @@ impl Resampler {
 /// Bound a canonical interleaved-stereo FIFO, dropping the oldest complete frames.
 fn bound_stereo_fifo(fifo: &mut std::collections::VecDeque<f32>, max_samples: usize) {
     let max_samples = max_samples - (max_samples % CHANNELS);
-    if fifo.len() > max_samples {
-        let excess = fifo.len() - max_samples;
-        let drop = (excess + (excess % CHANNELS)).min(fifo.len());
-        for _ in 0..drop {
+
+    // A malformed/partial capture can leave one unmatched channel sample. Discard
+    // that tail first so trimming from the front always removes complete stereo frames.
+    if fifo.len() % CHANNELS != 0 {
+        let _ = fifo.pop_back();
+    }
+
+    while fifo.len() > max_samples {
+        for _ in 0..CHANNELS {
             let _ = fifo.pop_front();
         }
     }
