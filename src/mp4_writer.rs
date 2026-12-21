@@ -18,14 +18,12 @@ struct Sample {
     duration: u32,
     sync: bool,
     track: Track,
-    offset: u32,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Track { Video, Audio }
 
 fn be16(out: &mut Vec<u8>, n: u16) { out.extend_from_slice(&n.to_be_bytes()); }
 fn be32(out: &mut Vec<u8>, n: u32) { out.extend_from_slice(&n.to_be_bytes()); }
-fn be64(out: &mut Vec<u8>, n: u64) { out.extend_from_slice(&n.to_be_bytes()); }
 fn fullbox(out: &mut Vec<u8>, version: u8, flags: u32) {
     out.push(version); out.extend_from_slice(&[(flags >> 16) as u8, (flags >> 8) as u8, flags as u8]);
 }
@@ -337,7 +335,7 @@ where F: FnMut(u32) {
         let dur=drain.video.get(i+1).map(|n|(n.pts_100ns-s.pts_100ns) as u64)
             .unwrap_or(frame_default as u64);
         ensure!(dur>0 && dur<=u32::MAX as u64,"unsupported H.264 sample duration");
-        samples.push(Sample{data:to_avcc_sample(&s.data)?,pts:s.pts_100ns.max(0) as u64,duration:dur as u32,sync:s.keyframe,track:Track::Video,offset:0});
+        samples.push(Sample{data:to_avcc_sample(&s.data)?,pts:s.pts_100ns.max(0) as u64,duration:dur as u32,sync:s.keyframe,track:Track::Video});
     }
     let audio_duration=((1024u64*MEDIA_TIMESCALE as u64)+24_000)/48_000;
     for s in &drain.audio {
@@ -353,7 +351,6 @@ where F: FnMut(u32) {
     let mdat_start=(ftyp.len()+moov0.len()+8) as u64;
     ensure!(mdat_start+media_bytes<=u32::MAX as u64,"MP4 chunk offset exceeds 4 GiB; use Media Foundation fallback");
     let offsets=sample_offsets(mdat_start,&samples)?;
-    for (sample, offset) in samples.iter_mut().zip(&offsets) { sample.offset=*offset; }
     let moov=build_moov(&samples,drain.video.len(),drain.audio.len(),&avcc,&asc,drain,&offsets)?;
     ensure!(moov.len()==moov0.len(),"MP4 moov size changed while resolving offsets");
     if let Some(parent)=path.parent(){std::fs::create_dir_all(parent)?;}
