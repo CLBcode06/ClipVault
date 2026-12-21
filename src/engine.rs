@@ -25,6 +25,15 @@ impl Drop for ReplaySaveGuard {
     }
 }
 
+/// Decrements the live replay-worker count even if the worker exits by unwinding.
+struct ReplayWorkerGuard(Arc<Engine>);
+
+impl Drop for ReplayWorkerGuard {
+    fn drop(&mut self) {
+        self.0.replay_workers.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub struct Engine {
     pub lib: Mutex<Library>,
     pub target: Mutex<CaptureTarget>,
@@ -592,16 +601,20 @@ impl Engine {
                     .store(now_millis().max(0) as u64, Ordering::Relaxed);
                 self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
                 let engine = Arc::clone(self);
+                self.replay_workers.fetch_add(1, Ordering::AcqRel);
+                let guard_engine = Arc::clone(&engine);
                 let spawned = std::thread::Builder::new()
                     .name("clipvault-replay".into())
                     .stack_size(32 * 1024 * 1024)
                     .spawn(move || {
+                        let _worker_guard = ReplayWorkerGuard(guard_engine);
                         engine.replay_loop_encoded(
                             buffer, audio, target, rect, fps, mode, video_enc, audio_enc, out_w,
                             out_h, bitrate,
                         );
                     });
                 if let Err(e) = spawned {
+                    self.replay_workers.fetch_sub(1, Ordering::AcqRel);
                     crate::log::error(format!("Replay buffer could not start: {e}"));
                     self.set_status(format!("Replay buffer could not start: {e}"));
                 }
@@ -646,13 +659,17 @@ impl Engine {
             .store(now_millis().max(0) as u64, Ordering::Relaxed);
         self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
         let engine = Arc::clone(self);
+        self.replay_workers.fetch_add(1, Ordering::AcqRel);
+        let guard_engine = Arc::clone(&engine);
         let spawned = std::thread::Builder::new()
             .name("clipvault-replay".into())
             .stack_size(32 * 1024 * 1024)
             .spawn(move || {
+                let _worker_guard = ReplayWorkerGuard(guard_engine);
                 engine.replay_loop(buffer, audio, target, rect, fps, mode);
             });
         if let Err(e) = spawned {
+            self.replay_workers.fetch_sub(1, Ordering::AcqRel);
             crate::log::error(format!("Replay buffer could not start: {e}"));
             self.set_status(format!("Replay buffer could not start: {e}"));
         }
