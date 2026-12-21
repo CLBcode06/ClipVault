@@ -32,8 +32,8 @@ use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
-use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
@@ -279,8 +279,12 @@ struct WgcComApartment;
 
 impl WgcComApartment {
     fn initialize() -> Result<Self> {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-            .context("Could not initialise the replay worker's COM MTA for Windows Graphics Capture")?;
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_err() {
+            return Err(anyhow!(
+                "Could not initialise the replay worker's COM MTA for Windows Graphics Capture: {hr:?}"
+            ));
+        }
         Ok(Self)
     }
 }
