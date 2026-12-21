@@ -207,7 +207,9 @@ impl Engine {
     /// clip-any-target setting allows. Called from the UI tick, so it never spawns more than
     /// one buffer: it only acts on an actual state change.
     pub fn sync_replay_buffer_with_target(self: &Arc<Self>) {
-        if crate::sync::lock(&self.recording).is_some() {
+        if crate::sync::lock(&self.recording).is_some()
+            || self.recording_starting.load(Ordering::Acquire)
+        {
             // Live recording owns the capture pipeline; the replay buffer stays paused.
             return;
         }
@@ -1434,6 +1436,7 @@ impl Engine {
             self.set_status("Recording is already starting…");
             return false;
         }
+        self.set_status("Starting recording…");
         let engine = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("clipvault-record-start".into())
@@ -1454,7 +1457,6 @@ impl Engine {
             self.set_status(format!("Could not start recording: {e}"));
             return false;
         }
-        self.set_status("Starting recording…");
         true
     }
 
