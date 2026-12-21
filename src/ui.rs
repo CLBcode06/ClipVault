@@ -3180,7 +3180,7 @@ unsafe extern "system" fn wnd_proc(
                 // Adopt a completed preview open without ever waiting on Media Foundation here.
                 if let Some(rx) = st.hover_open_rx.take() {
                     match rx.try_recv() {
-                        Ok((id, Ok(mut preview))) if st.hover_requested.as_deref() == Some(&id) => {
+                        Ok((id, Ok(mut preview))) if st.hover_requested.as_deref() == Some(id.as_str()) => {
                             crate::log::info(format!(
                                 "Hover preview opened at {} FPS for {}",
                                 st.snapshot.settings.preview_fps, id
@@ -3189,7 +3189,10 @@ unsafe extern "system" fn wnd_proc(
                             st.hover_preview_last_tick = std::time::Instant::now();
                             st.hover_player = Some((id, preview));
                         }
-                        Ok((_id, _result)) => {}
+                        Ok((id, Err(error))) => {
+                            crate::log::warn(format!("Hover preview failed to open for {id}: {error}"));
+                        }
+                        Ok((_id, Ok(_preview))) => {}
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
                             st.hover_open_rx = Some(rx);
                         }
