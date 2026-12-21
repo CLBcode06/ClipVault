@@ -266,7 +266,15 @@ impl EncodedReplayBuffer {
     /// Copy the ring for a save job, rebasing timestamps so the clip starts at 0. The copied
     /// bytes stay charged to the shared budget until the returned drain is dropped.
     pub fn drain(&mut self) -> EncodedDrain {
-        let base = self.video.front().map(|s| s.pts_100ns).unwrap_or(0);
+        // AAC may begin slightly before the first video PTS because its first packet
+        // covers the audio interval ending at that frame. Keep that packet and rebase both
+        // tracks from the earlier start rather than dropping the clip's leading audio.
+        let base = match (self.video.front(), self.audio.front()) {
+            (Some(v), Some(a)) => v.pts_100ns.min(a.pts_100ns),
+            (Some(v), None) => v.pts_100ns,
+            (None, Some(a)) => a.pts_100ns,
+            (None, None) => 0,
+        };
         let video: Vec<EncodedSample> = self
             .video
             .iter()
@@ -279,7 +287,6 @@ impl EncodedReplayBuffer {
         let audio: Vec<EncodedAudio> = self
             .audio
             .iter()
-            .filter(|a| a.pts_100ns >= base)
             .map(|a| EncodedAudio {
                 data: a.data.clone(),
                 pts_100ns: a.pts_100ns.saturating_sub(base),
@@ -427,6 +434,18 @@ mod tests {
             d.video.iter().map(|s| s.data.len()).sum::<usize>()
                 + d.audio.iter().map(|a| a.data.len()).sum::<usize>()
         );
+    }
+
+    #[test]
+    fn drain_keeps_audio_that_starts_before_first_video_frame() {
+        let mut b = EncodedReplayBuffer::new(5.0, 30, 640, 480, "H.264", mem());
+        b.push_audio(audio(0, 5));
+        b.push_video(sample(50_000, true, 10));
+        b.push_audio(audio(100_000, 5));
+        let d = b.drain();
+        assert_eq!(d.audio.len(), 2, "leading AAC packet must not be discarded");
+        assert_eq!(d.audio[0].pts_100ns, 0);
+        assert_eq!(d.video[0].pts_100ns, 50_000);
     }
 
     #[test]
