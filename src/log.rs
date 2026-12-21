@@ -315,7 +315,16 @@ mod tests {
         info("hello world");
         warn("careful\nnow");
         error("boom");
-        let text = fs::read_to_string(&path).unwrap();
+        // Logging is intentionally asynchronous so callers never wait for disk I/O.
+        // Wait for the writer thread instead of racing it with the assertions.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let text = loop {
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            if text.contains("[ERROR] boom") || std::time::Instant::now() >= deadline {
+                break text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         assert!(text.contains("[INFO] hello world"), "log: {text}");
         assert!(text.contains("[WARN] careful now"), "log: {text}"); // newline collapsed to a space
         assert!(text.contains("[ERROR] boom"), "log: {text}");
