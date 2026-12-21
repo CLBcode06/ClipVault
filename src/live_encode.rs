@@ -19,14 +19,15 @@ use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 use windows::core::{IUnknown, Interface, GUID, HRESULT};
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncMPVGOPSize, IMFActivate, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType,
-    IMFSample, IMFTransform, METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
+    CODECAPI_AVEncMPVGOPSize, IMFActivate, IMFDXGIDeviceManager, IMFMediaEvent,
+    IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformDrainComplete,
+    METransformHaveOutput, METransformNeedInput,
     MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
     MFMediaType_Audio, MFMediaType_Video, MFSampleExtension_CleanPoint, MFTEnumEx,
     MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFVideoInterlace_Progressive, MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_FLAG_ALL, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_SET_D3D_MANAGER,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NO_WAIT, MF_E_NO_EVENTS_AVAILABLE,
@@ -38,6 +39,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA, MF_TRANSFORM_ASYNC,
     MF_TRANSFORM_ASYNC_UNLOCK,
 };
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
 
@@ -259,6 +261,8 @@ pub struct VideoEncoder {
     drain_complete: bool,
     /// Maximum time to wait for one asynchronous encoder event before declaring it stalled.
     event_timeout: Duration,
+    /// Keeps the capture adapter's D3D11 manager alive for hardware MFTs.
+    _d3d_manager: Option<IMFDXGIDeviceManager>,
 }
 
 // ICodecAPI is declared by codecapi.h but is not exposed by the windows 0.62 metadata.
@@ -339,6 +343,7 @@ unsafe fn build_video_encoder(
     fps: u32,
     bitrate: u32,
     hardware: bool,
+    d3d_device: Option<&ID3D11Device>,
 ) -> Result<VideoEncoder> {
     let friendly_name = mft_friendly_name(activate);
     let transform: IMFTransform = activate
@@ -347,6 +352,39 @@ unsafe fn build_video_encoder(
     let attrs = transform
         .GetAttributes()
         .map_err(|e| anyhow!("get attributes on '{friendly_name}': {e}"))?;
+    // Bind the hardware MFT to the same D3D11 adapter used by WGC/Desktop Duplication.
+    // Without this, a hybrid laptop can capture on one GPU and silently encode on another.
+    let d3d_manager = if hardware {
+        if let Some(device) = d3d_device {
+            let mut reset_token = 0u32;
+            let mut manager: Option<IMFDXGIDeviceManager> = None;
+            MFCreateDXGIDeviceManager(&mut reset_token, &mut manager)
+                .map_err(|e| anyhow!("create DXGI device manager for '{friendly_name}': {e}"))?;
+            let manager = manager.ok_or_else(|| {
+                anyhow!("DXGI device manager creation returned no manager for '{friendly_name}'")
+            })?;
+            let unknown: IUnknown = device
+                .cast()
+                .map_err(|e| anyhow!("query capture D3D11 device for '{friendly_name}': {e}"))?;
+            manager
+                .ResetDevice(&unknown, reset_token)
+                .map_err(|e| anyhow!("bind capture GPU to '{friendly_name}': {e}"))?;
+            transform
+                .ProcessMessage(
+                    MFT_MESSAGE_SET_D3D_MANAGER,
+                    Interface::as_raw(&manager) as usize,
+                )
+                .map_err(|e| anyhow!("set capture GPU on '{friendly_name}': {e}"))?;
+            crate::log::info(format!(
+                "H.264 encoder '{friendly_name}' bound to the capture D3D11 adapter"
+            ));
+            Some(manager)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let is_async = attrs
         .GetUINT32(&MF_TRANSFORM_ASYNC)
         .map(|v| v != 0)
@@ -438,6 +476,7 @@ unsafe fn build_video_encoder(
         input_credits: 0,
         drain_complete: false,
         event_timeout: Duration::from_secs(5),
+        _d3d_manager: d3d_manager,
     })
 }
 
@@ -463,6 +502,18 @@ fn probe_candidate<T>(
 impl VideoEncoder {
     /// Create an encoder for an even-sized NV12 frame. Odd dimensions are padded, not cropped.
     pub fn new(width: u32, height: u32, fps: u32, bitrate: u32, prefer_h264: bool) -> Result<Self> {
+        Self::new_with_device(width, height, fps, bitrate, prefer_h264, None)
+    }
+
+    /// Create an encoder pinned to the D3D11 adapter used by the replay capture backend.
+    pub fn new_with_device(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate: u32,
+        prefer_h264: bool,
+        d3d_device: Option<&ID3D11Device>,
+    ) -> Result<Self> {
         crate::encoder::init_media()?;
         let width = width.max(2).saturating_add(width % 2);
         let height = height.max(2).saturating_add(height % 2);
@@ -478,7 +529,7 @@ impl VideoEncoder {
                 true,
                 |activate, hardware| {
                     let first =
-                        build_video_encoder(activate, width, height, fps, bitrate, hardware)?;
+                        build_video_encoder(activate, width, height, fps, bitrate, hardware, d3d_device)?;
                     let candidate = probe_candidate(
                         hardware,
                         first,
@@ -493,7 +544,7 @@ impl VideoEncoder {
                             activate
                                 .ShutdownObject()
                                 .map_err(|e| anyhow!("shutdown probe transform: {e}"))?;
-                            build_video_encoder(activate, width, height, fps, bitrate, hardware)
+                            build_video_encoder(activate, width, height, fps, bitrate, hardware, d3d_device)
                         },
                     )?;
                     crate::log::info(format!(
