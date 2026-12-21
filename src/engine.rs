@@ -755,6 +755,7 @@ impl Engine {
         // Keep the last raw frame for static-screen repeats and error recovery; raw BGRA is only
         // retained for one frame, not the whole buffer.
         let mut last_frame: Option<capture::Frame> = None;
+        let mut first_capture = true;
         let unlimited = matches!(fps, crate::capture_mode::FpsSetting::Unlimited);
         // Temporal target checks run roughly once a second at any frame rate (Unlimited would
         // otherwise check many times per frame).
@@ -875,6 +876,28 @@ impl Engine {
             // Timestamp after capture returns so a slow Desktop Duplication/WGC grab is included
             // in this interval rather than shifting its audio into the following video packet.
             let captured = capture.grab();
+            if first_capture && captured.is_err() {
+                let reason = captured
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("{e:#}"))
+                    .unwrap_or_else(|| "capture returned no frame".into());
+                crate::log::info(format!(
+                    "Replay worker [JPEG]: initial capture frame unavailable; stopping this replay session cleanly ({reason})"
+                ));
+                crate::sync::lock(&buffer).clear();
+                self.replay_retry_after_ms.store(
+                    (now_millis().max(0) as u64).saturating_add(15_000),
+                    Ordering::Release,
+                );
+                self.stop_replay_buffer();
+                self.set_status("Replay paused because Windows did not provide a capture frame");
+                return;
+            }
+            if first_capture {
+                self.replay_retry_after_ms.store(0, Ordering::Release);
+                first_capture = false;
+            }
             let now_us = clock_start
                 .elapsed()
                 .saturating_sub(paused_total)
@@ -1097,6 +1120,8 @@ impl Engine {
                         return;
                     }
                     capture = Self::open_replay_capture(&current_target, &s, &mode);
+                    // A changed target gets a fresh first-frame deadline.
+                    first_capture = true;
                     *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
                     last_frame = None;
                     let mut b = crate::sync::lock(&buffer);
