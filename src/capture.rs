@@ -86,7 +86,7 @@ unsafe fn map_staging_read(
             texture,
             0,
             D3D11_MAP_READ,
-            D3D11_MAP_FLAG_DO_NOT_WAIT.0,
+            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
             Some(&mut mapped),
         ) {
             Ok(()) => return Ok(mapped),
