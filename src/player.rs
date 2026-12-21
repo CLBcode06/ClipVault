@@ -444,7 +444,7 @@ impl PlayerCore {
                             self.width = frame.width;
                             self.height = frame.height;
                             self.frame = Some(frame);
-                        self.frame_generation = self.frame_generation.wrapping_add(1);
+
                             self.frame_generation = self.frame_generation.wrapping_add(1);
                             self.current_time = self.current_time.max(fts);
                         } else {
@@ -644,6 +644,8 @@ impl PlayerCore {
                         self.width = frame.width;
                         self.height = frame.height;
                         self.frame = Some(frame);
+
+                        self.frame_generation = self.frame_generation.wrapping_add(1);
                         self.current_time = self.current_time.max(fts);
                     }
                     decoded += 1;
