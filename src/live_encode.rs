@@ -1403,6 +1403,7 @@ where
             IMFAttributes, MFCreateAttributes, MFCreateFile, MFCreateMPEG4MediaSink,
             MFCreateSinkWriterFromMediaSink, MF_ACCESSMODE_WRITE, MF_FILEFLAGS_NONE,
             MF_MPEG4SINK_MOOV_BEFORE_MDAT, MF_OPENMODE_DELETE_IF_EXIST,
+            MF_SINK_WRITER_DISABLE_THROTTLING,
         };
         let stream = MFCreateFile(
             MF_ACCESSMODE_WRITE,
@@ -1415,6 +1416,12 @@ where
         MFCreateAttributes(&mut attrs_opt, 2)?;
         if let Some(attrs) = &attrs_opt {
             let _ = attrs.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1);
+            // Replay clips are offline remuxes, not real-time recordings. The default
+            // Sink Writer throttles WriteSample to a media clock and can make a 20-30s
+            // clip take roughly its full playback duration to mux. Disable that pacing
+            // so already-encoded H.264/AAC samples are written as quickly as the sink
+            // and storage can accept them.
+            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
         }
         let writer = MFCreateSinkWriterFromMediaSink(&sink, attrs_opt.as_ref())?;
         let video_stream = writer.AddStream(video_type)?;
