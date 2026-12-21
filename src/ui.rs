@@ -3228,7 +3228,6 @@ unsafe extern "system" fn wnd_proc(
                     if !BACKGROUND_POLL_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
                         let engine = Arc::clone(&st.engine);
                         let hwnd = st.hwnd.0 as usize;
-                        let before = st.snapshot.clone();
                         let poll_number = BACKGROUND_POLL_COUNT.fetch_add(
                             1,
                             std::sync::atomic::Ordering::Relaxed,
@@ -3286,25 +3285,10 @@ unsafe extern "system" fn wnd_proc(
                                         snap.recording
                                     ));
                                 }
-                                let changed = (
-                                    snap.target.title.as_str(),
-                                    snap.target.process.as_str(),
-                                    snap.target.category.as_str(),
-                                    snap.library.items.len(),
-                                    snap.recording,
-                                    snap.replay,
-                                    snap.hotkeys_ok,
-                                    snap.status.as_str(),
-                                ) != (
-                                    before.target.title.as_str(),
-                                    before.target.process.as_str(),
-                                    before.target.category.as_str(),
-                                    before.library.items.len(),
-                                    before.recording,
-                                    before.replay,
-                                    before.hotkeys_ok,
-                                    before.status.as_str(),
-                                );
+                                // Snapshots are already produced on this worker. Always post
+                                // the latest one so UI actions that change library metadata (not
+                                // just item counts/status) are reflected without a window-thread clone.
+                                let changed = true;
                                 if changed {
                                     let payload = Box::into_raw(Box::new(snap));
                                     let posted = unsafe {
