@@ -667,6 +667,13 @@ impl Engine {
             self.stop_replay_buffer();
             return;
         }
+        // Retain the initial target rectangle for the worker's capture backend; encoder
+        // dimensions below are taken from the first actual captured frame instead.
+        let rect: RECT = if target.hwnd != 0 {
+            game::target_rect(&target)
+        } else {
+            game::highlighted_rect(0)
+        };
         // F8 replay mode: its own frame rate (default 15 fps, migrated from the fixed replay
         // rate) and resolution, independent of the F9 live-recording mode.
         let mode = s.replay_mode();
