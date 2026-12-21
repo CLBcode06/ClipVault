@@ -1360,37 +1360,62 @@ where
             };
         let total_samples = total_samples.max(1);
         let mut written = 0usize;
+        let mut video_index = 0usize;
+        let mut audio_index = 0usize;
+        let mut last_progress_log = Instant::now();
+        let write_started = Instant::now();
         progress(0);
-        for (i, s) in drain.video.iter().enumerate() {
-            let dur = drain
-                .video
-                .get(i + 1)
-                .map(|n| (n.pts_100ns - s.pts_100ns).max(1))
-                .unwrap_or(frame_dur);
-            write_encoded_sample(&writer, video_stream, &s.data, s.pts_100ns, dur)?;
+
+        // Media Foundation's sink writer has bounded per-stream queues. Feeding the entire
+        // video stream before audio can block WriteSample while the sink waits for the other
+        // stream to advance. Interleave by presentation timestamp so neither queue starves.
+        while video_index < drain.video.len() || (audio_stream.is_some() && audio_index < drain.audio.len()) {
+            let write_video = match (drain.video.get(video_index), drain.audio.get(audio_index).filter(|_| audio_stream.is_some())) {
+                (Some(video), Some(audio)) => video.pts_100ns <= audio.pts_100ns,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+
+            if write_video {
+                let sample = &drain.video[video_index];
+                let dur = drain.video.get(video_index + 1)
+                    .map(|next| (next.pts_100ns - sample.pts_100ns).max(1))
+                    .unwrap_or(frame_dur);
+                write_encoded_sample(&writer, video_stream, &sample.data, sample.pts_100ns, dur)?;
+                video_index += 1;
+            } else if let Some(stream) = audio_stream {
+                let sample = &drain.audio[audio_index];
+                let dur = drain.audio.get(audio_index + 1)
+                    .map(|next| (next.pts_100ns - sample.pts_100ns).max(1))
+                    .unwrap_or(1024 * 10_000_000 / crate::audio::SAMPLE_RATE as i64);
+                write_encoded_sample(&writer, stream, &sample.data, sample.pts_100ns, dur)?;
+                audio_index += 1;
+            }
+
             written += 1;
             if written.is_multiple_of(16) || written == total_samples {
                 progress(1 + (written * 89 / total_samples) as u32);
             }
-        }
-        if let Some(stream) = audio_stream {
-            for (i, a) in drain.audio.iter().enumerate() {
-                let dur = drain
-                    .audio
-                    .get(i + 1)
-                    .map(|n| (n.pts_100ns - a.pts_100ns).max(1))
-                    .unwrap_or(1024 * 10_000_000 / crate::audio::SAMPLE_RATE as i64);
-                write_encoded_sample(&writer, stream, &a.data, a.pts_100ns, dur)?;
-                written += 1;
-                if written.is_multiple_of(16) || written == total_samples {
-                    progress(1 + (written * 89 / total_samples) as u32);
-                }
+            if written.is_multiple_of(256) && last_progress_log.elapsed() >= Duration::from_secs(1) {
+                crate::log::info(format!(
+                    "F8 save: mux sample writes {written}/{total_samples} (video={video_index}/{}, audio={audio_index}/{}, elapsed={:.1}s)",
+                    drain.video.len(), drain.audio.len(), write_started.elapsed().as_secs_f64()
+                ));
+                last_progress_log = Instant::now();
             }
         }
+        crate::log::info(format!(
+            "F8 save: mux sample writes complete (video={}, audio={}, elapsed={:.2}s)",
+            video_index, audio_index, write_started.elapsed().as_secs_f64()
+        ));
         // SinkWriter::Finalize has no progress callback; reserve this phase honestly rather
         // than claiming 100% while the MP4 index/container is still being written.
         progress(95);
+        let finalize_started = Instant::now();
+        crate::log::info(format!("F8 save: MP4 finalization started after {:.2}s of sample writes", write_started.elapsed().as_secs_f64()));
         writer.Finalize()?;
+        crate::log::info(format!("F8 save: MP4 finalization completed in {:.2}s", finalize_started.elapsed().as_secs_f64()));
         progress(97);
     }
     if std::fs::metadata(out_path)
