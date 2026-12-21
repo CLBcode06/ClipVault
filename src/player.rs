@@ -1053,6 +1053,16 @@ impl ClipPlayer {
                         return;
                     }
                 };
+                // Wake the playback worker at least twice per source frame. This reduces
+                // scheduler wait overhead for 60 FPS clips while leaving low-rate previews
+                // on their configured cadence.
+                let tick_interval_ms = if silent {
+                    worker_interval_ms
+                } else if core.nominal_fps > 0.0 {
+                    (250.0 / core.nominal_fps).round().clamp(1.0, 8.0) as u64
+                } else {
+                    4
+                };
                 let mut published_frame: Option<std::sync::Arc<VideoFrame>> = None;
                 let mut published_ptr = 0usize;
                 let make_snapshot = |core: &PlayerCore,
@@ -1086,7 +1096,7 @@ impl ClipPlayer {
                 }
                 let _ = ready_tx.send(Ok(initial));
                 loop {
-                    match rx.recv_timeout(std::time::Duration::from_millis(worker_interval_ms)) {
+                    match rx.recv_timeout(std::time::Duration::from_millis(tick_interval_ms)) {
                         Ok(PlayerCommand::SetPlaying(play)) => core.set_playing(play),
                         Ok(PlayerCommand::Toggle) => core.toggle(),
                         Ok(PlayerCommand::Seek(t)) => core.seek_to(t),
