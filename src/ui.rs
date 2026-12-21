@@ -3399,7 +3399,11 @@ unsafe extern "system" fn wnd_proc(
                                 item.game,
                                 item.width,
                                 item.height,
-                                if evicted { " - older items cleared" } else { "" }
+                                if evicted {
+                                    " - older items cleared"
+                                } else {
+                                    ""
+                                }
                             ));
                         }
                         Err(error) => st.error(format!("Screenshot failed: {error}")),
