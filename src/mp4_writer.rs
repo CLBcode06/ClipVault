@@ -319,7 +319,7 @@ fn build_moov(samples: &[Sample], video_count: usize, audio_count: usize, avcc: 
 pub fn write_encoded_drain<F>(path: &Path, drain: &EncodedDrain, mut progress: F) -> Result<()>
 where F: FnMut(u32) {
     ensure!(!drain.video.is_empty(),"replay buffer has no H.264 frames");
-    ensure!(drain.video_codec.to_ascii_lowercase().contains("h264"),"direct MP4 writer only supports H.264");
+    ensure!(drain.video_codec.to_ascii_lowercase().contains("264"),"direct MP4 writer only supports H.264");
     let first_key=drain.video.iter().position(|s|s.keyframe).ok_or_else(||anyhow!("no H.264 sync sample"))?;
     ensure!(first_key==0,"drained H.264 clip does not start on a keyframe");
     ensure!(timestamps_in_order(drain.video.iter().map(|s|s.pts_100ns)),
@@ -339,7 +339,7 @@ where F: FnMut(u32) {
     }
     let audio_duration=((1024u64*MEDIA_TIMESCALE as u64)+24_000)/48_000;
     for s in &drain.audio {
-        samples.push(Sample{data:s.data.clone(),pts:s.pts_100ns.max(0) as u64,duration:audio_duration as u32,sync:true,track:Track::Audio,offset:0});
+        samples.push(Sample{data:s.data.clone(),pts:s.pts_100ns.max(0) as u64,duration:audio_duration as u32,sync:true,track:Track::Audio});
     }
     samples.sort_by_key(|s|s.pts);
     let media_bytes=samples.iter().try_fold(0u64,|n,s|n.checked_add(s.data.len() as u64))
@@ -394,7 +394,7 @@ mod tests {
 
     #[test] fn sample_offsets_follow_interleaved_mdat_layout(){
         let samples=vec![
-            Sample{data:vec![1,2,3],pts:0,duration:1,sync:true,track:Track::Video,offset:0},
+            Sample{data:vec![1,2,3],pts:0,duration:1,sync:true,track:Track::Video},
             Sample{data:vec![4,5],pts:1,duration:1,sync:true,track:Track::Audio,offset:0},
         ];
         assert_eq!(sample_offsets(100,&samples).unwrap(),vec![100,103]);
