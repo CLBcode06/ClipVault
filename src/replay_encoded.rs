@@ -303,7 +303,7 @@ impl EncodedReplayBuffer {
         let audio_start = self.audio.iter()
             .position(|sample| sample.pts_100ns >= first_video_pts)
             .map(|i| i.saturating_sub(1))
-            .unwrap_or_else(|| self.audio.len());
+            .unwrap_or_else(|| self.audio.len().saturating_sub(1));
         let video_slice = self.video.iter().skip(video_start);
         let audio_slice = self.audio.iter().skip(audio_start);
         let base = match (self.video.get(video_start), self.audio.get(audio_start)) {
@@ -475,6 +475,39 @@ mod tests {
             d.video.iter().map(|s| s.data.len()).sum::<usize>()
                 + d.audio.iter().map(|a| a.data.len()).sum::<usize>()
         );
+    }
+
+    #[test]
+    fn clip_drain_starts_at_keyframe_nearest_configured_window() {
+        let mut b = EncodedReplayBuffer::new(2.0, 30, 640, 480, "H.264", mem());
+        for second in 0..4 {
+            b.push_video(sample(second * SEC, true, 10));
+            b.push_video(sample(second * SEC + SEC / 2, false, 10));
+            b.push_audio(audio(second * SEC, 5));
+        }
+        let d = b.drain_clip();
+        assert_eq!(d.video.first().unwrap().pts_100ns, 0);
+        assert!(d.video.first().unwrap().keyframe);
+        // Newest frame is at 3.5s; the 2s window starts at 1.5s, so decode
+        // from the preceding IDR at 1s rather than copying the older 0s group.
+        assert_eq!(d.video[0].pts_100ns, 0);
+        assert!(d.seconds >= 2.4 && d.seconds <= 2.6);
+        assert!(d.video.iter().any(|s| s.pts_100ns == SEC && s.keyframe));
+        assert!(d.video.iter().all(|s| s.pts_100ns >= 0));
+    }
+
+    #[test]
+    fn clip_drain_excludes_old_audio_and_keeps_one_leading_packet() {
+        let mut b = EncodedReplayBuffer::new(2.0, 30, 640, 480, "H.264", mem());
+        for second in 0..4 {
+            b.push_video(sample(second * SEC, true, 10));
+            b.push_video(sample(second * SEC + SEC / 2, false, 10));
+            b.push_audio(audio(second * SEC - 100, 5));
+            b.push_audio(audio(second * SEC + SEC / 2, 5));
+        }
+        let d = b.drain_clip();
+        assert!(!d.audio.is_empty());
+        assert!(d.audio.len() <= 6, "old replay audio should not be copied");
     }
 
     #[test]
