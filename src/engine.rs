@@ -689,16 +689,16 @@ impl Engine {
             // interval and a nominal 60 fps replay can run substantially slower.
             crate::sync::lock(&buffer).mark_capture_started();
             let now_us = clock_start.elapsed().as_micros() as u64;
-            // Audio for this frame: one nominal chunk at a fixed rate, or the real elapsed
-            // samples at Unlimited (bounded to one second so a stall cannot balloon a chunk).
-            let want_frames = if unlimited {
+            // Pair audio with the actual interval since the previous accepted frame.
+            // This keeps fixed-FPS clips in real time when capture/JPEG work overruns.
+            let want_frames = if last_pts_us == 0 {
+                chunk_frames
+            } else {
                 (((now_us.saturating_sub(last_pts_us)) as usize
                     * crate::audio::SAMPLE_RATE as usize
                     / 1_000_000)
                     .max(1))
                 .min(crate::audio::SAMPLE_RATE as usize)
-            } else {
-                chunk_frames
             };
             pcm_f32.clear();
             // A poisoned audio lock is recovered and logged instead of silently dropping the
@@ -720,7 +720,7 @@ impl Engine {
                 Err(_) => last_frame.as_ref(),
             };
             if let Some(f) = frame {
-                let pts = if unlimited { Some(now_us) } else { None };
+                let pts = Some(now_us);
                 let item = (frame_generation, f.clone(), std::mem::take(&mut pcm16), pts);
                 let queued = if frame_writer.is_some() {
                     match frame_tx.try_send(item) {
@@ -741,9 +741,9 @@ impl Engine {
                     crate::sync::lock(&buffer).push_with_timing(&frame, audio, pts);
                     true
                 };
-                // In Unlimited mode, keep the audio interval open across dropped queue frames:
-                // the next accepted frame receives the whole elapsed audio span.
-                if unlimited && queued {
+                // Keep the audio interval open across dropped queue frames: the next
+                // accepted frame receives the whole elapsed audio span in every FPS mode.
+                if queued {
                     last_pts_us = now_us;
                 }
             } else {
