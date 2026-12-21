@@ -16,6 +16,15 @@ use std::time::Duration;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::RECT;
 
+/// Releases the single-save permit even if a replay save worker exits by unwinding.
+struct ReplaySaveGuard(Arc<Engine>);
+
+impl Drop for ReplaySaveGuard {
+    fn drop(&mut self) {
+        self.0.replay_save_gate.release();
+    }
+}
+
 pub struct Engine {
     pub lib: Mutex<Library>,
     pub target: Mutex<CaptureTarget>,
@@ -1245,6 +1254,7 @@ impl Engine {
             .name("clipvault-replay-save".into())
             .stack_size(48 * 1024 * 1024)
             .spawn(move || {
+                let _save_guard = ReplaySaveGuard(engine.clone());
                 let prefer_h264 = s.encoder != "H.265";
                 let bitrate = s.mode_bitrate_bps(&s.replay_mode());
                 let seconds = drain.seconds;
@@ -1273,7 +1283,6 @@ impl Engine {
                         engine.set_status(format!("Clip encoding failed: {e}"));
                     }
                 }
-                engine.replay_save_gate.release();
                 engine.post_refresh();
             });
         if let Err(e) = spawned {
@@ -1340,6 +1349,7 @@ impl Engine {
             .name("clipvault-replay-mux".into())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
+                let _save_guard = ReplaySaveGuard(engine.clone());
                 let bitrate = s.mode_bitrate_bps(&s.replay_mode());
                 let fps = drain.fps.max(1);
                 let seconds = drain.seconds;
@@ -1362,7 +1372,6 @@ impl Engine {
                         engine.set_status(format!("Clip encoding failed: {e}"));
                     }
                 }
-                engine.replay_save_gate.release();
                 engine.post_refresh();
             });
         if let Err(e) = spawned {
