@@ -17,7 +17,8 @@ use crate::replay_encoded::{EncodedAudio, EncodedSample};
 use anyhow::{anyhow, Result};
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
-use windows::core::Interface;
+use windows::core::{GUID, HRESULT, IUnknown, Interface};
+use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
     METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MFAudioFormat_AAC,
@@ -260,6 +261,80 @@ pub struct VideoEncoder {
     event_timeout: Duration,
 }
 
+// ICodecAPI is declared by codecapi.h but is not exposed by the windows 0.62 metadata.
+#[repr(transparent)]
+#[derive(Clone)]
+struct ICodecApi(IUnknown);
+
+unsafe impl Interface for ICodecApi {
+    type Vtable = ICodecApi_Vtbl;
+    const IID: GUID = GUID::from_u128(0x901db4c7_31ce_41a2_85dc_8fa0bf41b8da);
+}
+
+#[repr(C)]
+#[allow(non_snake_case)]
+struct ICodecApi_Vtbl {
+    base__: windows::core::IUnknown_Vtbl,
+    IsSupported: usize,
+    IsModifiable: usize,
+    GetParameterRange: usize,
+    GetParameterValues: usize,
+    GetDefaultValue: usize,
+    GetValue: usize,
+    SetValue: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const GUID,
+        *const VARIANT,
+    ) -> HRESULT,
+    RegisterForEvent: usize,
+    UnregisterForEvent: usize,
+    SetAllDefaults: usize,
+    SetValueWithNotify: usize,
+    SetAllDefaultsWithNotify: usize,
+    GetAllSettings: usize,
+    SetAllSettings: usize,
+    SetAllSettingsWithNotify: usize,
+}
+
+fn set_encoder_gop(transform: &IMFTransform, fps: u32, name: &str) {
+    let codec: ICodecApi = match transform.cast() {
+        Ok(codec) => codec,
+        Err(error) => {
+            crate::log::warn(format!(
+                "H.264 encoder '{name}' does not expose ICodecAPI; one-second GOP could not be requested: {error}"
+            ));
+            return;
+        }
+    };
+    let value = VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_UI4,
+                Anonymous: VARIANT_0_0_0 { ulVal: fps.max(1) },
+                ..Default::default()
+            }),
+        },
+    };
+    let result = unsafe {
+        (Interface::vtable(&codec).SetValue)(
+            Interface::as_raw(&codec),
+            &CODECAPI_AVEncMPVGOPSize,
+            &value,
+        )
+        .ok()
+    };
+    match result {
+        Ok(()) => crate::log::info(format!(
+            "H.264 encoder '{name}': requested GOP={} frames (~1 second)",
+            fps.max(1)
+        )),
+        Err(error) => crate::log::warn(format!(
+            "H.264 encoder '{name}' rejected one-second GOP request ({} frames): {error}",
+            fps.max(1)
+        )),
+    }
+}
+
 unsafe fn build_video_encoder(
     activate: &IMFActivate,
     width: u32,
@@ -287,6 +362,9 @@ unsafe fn build_video_encoder(
             .map_err(|e| anyhow!("unlock async transform '{friendly_name}': {e}"))?;
     }
     let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+    // Configure the GOP before media-type negotiation; several hardware MFTs ignore
+    // codec properties applied after SetInputType/SetOutputType.
+    set_encoder_gop(&transform, fps, &friendly_name);
 
     let out = MFCreateMediaType()?;
     out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
