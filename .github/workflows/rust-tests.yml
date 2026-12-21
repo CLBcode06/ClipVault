@@ -40,18 +40,51 @@ jobs:
         run: cargo audit
       - name: Build optimized Windows executable
         run: cargo build --release --locked
-      - name: Package downloadable Windows build
+      - name: Package portable ZIP and checksum
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path package | Out-Null
-          Copy-Item target/release/clipvault.exe package/
-          Copy-Item README.md, CHANGELOG.md, LICENSE package/
-          Compress-Archive -Path package/* -DestinationPath ClipVault-windows-x64.zip -Force
-      - name: Upload Windows build artifact
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $stage = "ClipVault-$version-win64"
+          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          Copy-Item target/release/clipvault.exe "$stage/ClipVault.exe"
+          foreach ($f in @("README.md", "CHANGELOG.md", "LICENSE")) {
+            if (Test-Path $f) { Copy-Item $f "$stage/$f" }
+          }
+          $exeHash = (Get-FileHash "$stage/ClipVault.exe" -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  ClipVault.exe" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
+          $zip = "dist/ClipVault-$version-win64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+          $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  ClipVault-$version-win64.zip" | Set-Content "$zip.sha256" -Encoding ascii
+      - name: Upload portable download (ZIP only)
         uses: actions/upload-artifact@v4
         with:
-          name: ClipVault-windows-x64
-          path: ClipVault-windows-x64.zip
+          name: ClipVault-portable-win64
+          path: |
+            dist/ClipVault-*-win64.zip
+            dist/ClipVault-*-win64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+      - name: Build installer and checksum
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
+          & iscc "/DAppVersion=$version" "setup/ClipVault.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
+          $installer = "dist/ClipVault-$version-Setup-x64.exe"
+          if (-not (Test-Path $installer)) { throw "Expected installer was not produced: $installer" }
+          $installerHash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          "$installerHash  ClipVault-$version-Setup-x64.exe" | Set-Content "$installer.sha256" -Encoding ascii
+      - name: Upload installer download (EXE only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClipVault-installer-win64
+          path: |
+            dist/ClipVault-*-Setup-x64.exe
+            dist/ClipVault-*-Setup-x64.exe.sha256
           if-no-files-found: error
           retention-days: 14
 
