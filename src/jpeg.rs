@@ -81,7 +81,7 @@ pub fn encode_jpeg_with_scratch(
                 rgb[dst + x * 3 + 2] = bgra[p + 2];
             }
         }
-        frame.WritePixels(height, width * 3, &rgb)?;
+        frame.WritePixels(height, width * 3, rgb.as_slice())?;
         frame.Commit()?;
         encoder.Commit()?;
         // Read the in-memory JPEG stream back out from position 0.
