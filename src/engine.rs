@@ -654,7 +654,13 @@ impl Engine {
                 paused_total += start.elapsed();
             }
             if crate::sync::lock(&self.recording).is_some() {
-                // Live recording uses its own capture worker; pause buffering to avoid two captures.
+                // Live recording owns the capture pipeline. Pause the replay media clock and
+                // discard its audio while F9 runs so stale audio cannot leak into the next clip.
+                if paused_at.is_none() {
+                    paused_at = Some(std::time::Instant::now());
+                }
+                let _ = crate::sync::lock(&audio)
+                    .next_chunk((crate::audio::SAMPLE_RATE / 30) as usize);
                 // Invalidate queued JPEG work before clearing, so no pre-recording frame can be
                 // appended after the clear while the replay worker is paused.
                 frame_generation = frame_generation.wrapping_add(1);
@@ -835,6 +841,13 @@ impl Engine {
                 paused_total += start.elapsed();
             }
             if crate::sync::lock(&self.recording).is_some() {
+                // Live recording owns the capture pipeline. Pause this timeline and discard
+                // mixed audio until F9 stops; the old replay buffer is cleared below.
+                if paused_at.is_none() {
+                    paused_at = Some(std::time::Instant::now());
+                }
+                let _ = crate::sync::lock(&audio)
+                    .next_chunk((crate::audio::SAMPLE_RATE / 30) as usize);
                 {
                     let mut b = crate::sync::lock(&buffer);
                     b.clear();
