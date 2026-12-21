@@ -686,13 +686,13 @@ impl Engine {
                 return;
             }
             Ok((video_enc, _)) => {
-                crate::log::warn(format!(
+                crate::log::info(format!(
                     "Replay buffer: Media Foundation selected software H.264 encoder '{}'; a hardware encoder is required for the continuous replay ring, using JPEG replay buffer",
                     video_enc.name()
                 ));
             }
             Err(e) => {
-                crate::log::warn(format!(
+                crate::log::info(format!(
                     "Continuous hardware H.264 encoder unavailable ({e:#}); using JPEG replay buffer"
                 ));
             }
@@ -1147,8 +1147,8 @@ impl Engine {
                 Err(error) => {
                     capture_errors = capture_errors.saturating_add(1);
                     if first_capture {
-                        crate::log::error(format!(
-                            "Replay worker [encoded]: first frame acquisition failed after {:.1} ms: {error:#}",
+                        crate::log::info(format!(
+                            "Replay worker [encoded]: first frame was not available after {:.1} ms: {error:#}",
                             capture_elapsed.as_secs_f64() * 1000.0
                         ));
                     }
