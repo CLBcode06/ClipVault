@@ -109,16 +109,28 @@ fn append_line(path: &Path, line: &str) {
 }
 
 fn writer_loop(path: PathBuf, receiver: Receiver<String>) {
-    let mut file: Option<File> = OpenOptions::new().create(true).append(true).open(&path).ok();
-    let mut bytes = fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+    let mut file: Option<File> = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok();
+    let mut bytes = fs::metadata(&path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
     while let Ok(line) = receiver.recv() {
         if bytes.saturating_add(line.len() as u64) >= MAX_LOG_BYTES {
             if let Some(mut current) = file.take() {
                 let _ = current.flush();
             }
             let _ = rotate_if_needed(&path, MAX_LOG_BYTES);
-            file = OpenOptions::new().create(true).append(true).open(&path).ok();
-            bytes = fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+            file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .ok();
+            bytes = fs::metadata(&path)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
         }
         if file.is_none() {
             file = OpenOptions::new().create(true).append(true).open(&path).ok();
