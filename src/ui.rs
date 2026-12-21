@@ -85,8 +85,7 @@ const WM_BACKGROUND_POLL_DONE: u32 = WM_APP + 6;
 const WM_CAPTURE_ACCESS_DONE: u32 = WM_APP + 7;
 static BACKGROUND_POLL_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-static BACKGROUND_POLL_COUNT: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+static BACKGROUND_POLL_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const TIMER_TICK: usize = 1;
 const HOTKEY_CLIP: i32 = 1;
 const HOTKEY_RECORD: i32 = 2;
