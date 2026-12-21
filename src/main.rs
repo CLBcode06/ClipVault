@@ -11,6 +11,7 @@ mod game;
 mod jpeg;
 mod library;
 mod live_encode;
+#[rustfmt::skip]
 mod mp4_writer;
 mod log;
 mod models;
