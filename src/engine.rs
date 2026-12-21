@@ -2046,6 +2046,7 @@ impl Engine {
         }
         // As with the JPEG path, keep the outer Option lock held from readiness check
         // through drain so a concurrent stop/target change cannot invalidate the buffer.
+        let requested_seconds = self.active_settings().max_clip_seconds as f64;
         let drain_result = {
             let buffer = crate::sync::lock(&self.replay_encoded_buffer);
             match buffer.as_ref() {
@@ -2054,9 +2055,9 @@ impl Engine {
                     let frames = buf.video_count();
                     let has_key = buf.has_keyframe();
                     let secs = buf.current_seconds();
-                    if frames < 2 || !has_key {
+                    if frames < 2 || !has_key || secs + 0.05 < requested_seconds {
                         crate::log::warn(format!(
-                            "F8 rejected: encoded replay not ready (video_samples={frames}, keyframes={}, buffered={secs:.2}s)",
+                            "F8 rejected: encoded replay not ready (video_samples={frames}, keyframes={}, buffered={secs:.2}s, requested={requested_seconds:.1}s)",
                             buf.keyframe_count()
                         ));
                         Err(secs)
