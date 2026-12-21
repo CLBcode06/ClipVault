@@ -406,13 +406,16 @@ impl WgcCapture {
                 } else {
                     // Give capture startup a bounded opportunity to deliver its first surface.
                     let mut first = None;
-                    for attempt in 0..30 {
+                    // Some DWM/WGC targets do not publish their first surface immediately.
+                    // Wait up to two seconds, but keep the wait bounded so a broken target
+                    // cannot pin the replay worker or make shutdown wait indefinitely.
+                    for attempt in 0..200 {
                         if let Ok(frame) = self.pool.TryGetNextFrame() {
                             first = Some(frame);
                             break;
                         }
-                        if attempt < 29 {
-                            std::thread::sleep(Duration::from_millis(4));
+                        if attempt < 199 {
+                            std::thread::sleep(Duration::from_millis(10));
                         }
                     }
                     first.ok_or_else(|| {
