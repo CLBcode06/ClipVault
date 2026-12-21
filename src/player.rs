@@ -758,6 +758,7 @@ struct PlayerSnapshot {
     frame: Option<std::sync::Arc<VideoFrame>>,
     muted: bool,
     has_audio: bool,
+    audio_error: Option<String>,
     last_error: Option<String>,
 }
 
@@ -779,6 +780,7 @@ pub struct ClipPlayer {
     pub frame: Option<std::sync::Arc<VideoFrame>>,
     pub muted: bool,
     pub has_audio: bool,
+    pub audio_error: Option<String>,
     pub last_error: Option<String>,
     snapshot: std::sync::Arc<std::sync::Mutex<PlayerSnapshot>>,
     tx: std::sync::mpsc::Sender<PlayerCommand>,
@@ -792,7 +794,7 @@ impl ClipPlayer {
         let snapshot = std::sync::Arc::new(std::sync::Mutex::new(PlayerSnapshot {
             duration: 0.0, current_time: 0.0, width: 0, height: 0,
             playing: false, ended: false, frame: None, muted: false,
-            has_audio: false, last_error: None,
+            has_audio: false, audio_error: None, last_error: None,
         }));
         let worker_snapshot = snapshot.clone();
         std::thread::Builder::new()
@@ -829,6 +831,7 @@ impl ClipPlayer {
                         frame: frame.clone(),
                         muted: core.muted,
                         has_audio: core.has_audio,
+                        audio_error: core.audio_error.clone(),
                         last_error: core.last_error.clone(),
                     }
                 };
@@ -869,6 +872,7 @@ impl ClipPlayer {
             frame: initial.frame,
             muted: initial.muted,
             has_audio: initial.has_audio,
+            audio_error: initial.audio_error,
             last_error: initial.last_error,
             snapshot,
             tx,
@@ -890,6 +894,7 @@ impl ClipPlayer {
         self.frame = state.frame;
         self.muted = state.muted;
         self.has_audio = state.has_audio;
+        self.audio_error = state.audio_error;
         self.last_error = state.last_error;
     }
 
