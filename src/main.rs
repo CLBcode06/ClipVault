@@ -256,7 +256,12 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     while live_started && std::time::Instant::now() < save_deadline {
         engine.tick();
         let snap = engine.snapshot();
-        let clip_count = snap.library.items.iter().filter(|i| i.kind == "clip").count();
+        let clip_count = snap
+            .library
+            .items
+            .iter()
+            .filter(|i| i.kind == "clip")
+            .count();
         if !snap.recording && clip_count > before_live_count {
             live_saved = true;
             break;
