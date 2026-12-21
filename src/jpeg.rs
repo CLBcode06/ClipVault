@@ -26,11 +26,26 @@ fn factory() -> Result<IWICImagingFactory> {
 
 /// Encode a BGRA frame into JPEG bytes using WIC.
 pub fn encode_jpeg(width: u32, height: u32, bgra: &[u8], stride: usize) -> Result<Vec<u8>> {
-    if width == 0
-        || height == 0
-        || stride < width as usize * 4
-        || bgra.len() < stride * height as usize
-    {
+    let mut scratch = Vec::new();
+    encode_jpeg_with_scratch(width, height, bgra, stride, &mut scratch)
+}
+
+/// Encode using caller-owned BGRA-to-BGR scratch storage. The scratch allocation is retained
+/// between frames, avoiding a full-frame RGB allocation on every replay-buffer push.
+pub fn encode_jpeg_with_scratch(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    stride: usize,
+    rgb: &mut Vec<u8>,
+) -> Result<Vec<u8>> {
+    let min_stride = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| anyhow!("JPEG frame dimensions overflow"))?;
+    let required = stride
+        .checked_mul(height as usize)
+        .ok_or_else(|| anyhow!("JPEG frame dimensions overflow"))?;
+    if width == 0 || height == 0 || stride < min_stride || bgra.len() < required {
         return Err(anyhow!("Invalid frame for JPEG"));
     }
     unsafe {
@@ -48,8 +63,14 @@ pub fn encode_jpeg(width: u32, height: u32, bgra: &[u8], stride: usize) -> Resul
         let mut fmt = GUID_WICPixelFormat24bppBGR;
         frame.SetPixelFormat(&mut fmt)?;
         // WIC JPEG wants tightly packed 24bpp BGR rows.
-        let row_rgb = width as usize * 3;
-        let mut rgb = vec![0u8; row_rgb * height as usize];
+        let row_rgb = (width as usize)
+            .checked_mul(3)
+            .ok_or_else(|| anyhow!("JPEG frame dimensions overflow"))?;
+        let rgb_len = row_rgb
+            .checked_mul(height as usize)
+            .ok_or_else(|| anyhow!("JPEG frame dimensions overflow"))?;
+        rgb.clear();
+        rgb.resize(rgb_len, 0);
         for y in 0..height as usize {
             let src = y * stride;
             let dst = y * row_rgb;
