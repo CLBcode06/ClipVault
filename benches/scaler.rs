@@ -16,7 +16,7 @@ mod models;
 mod capture_mode;
 
 use capture::Frame;
-use capture_mode::{parse_fps, parse_resolution, parse_scaling, ModeConfig, BitrateMode};
+use capture_mode::{parse_fps, parse_resolution, parse_scaling, ModeConfig, BitrateMode, Resolution};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -35,7 +35,10 @@ fn main() {
             bitrate_mode: BitrateMode::Recommended,
             custom_bitrate_mbps: 12,
         };
-        let (width, height) = mode.resolution.dimensions();
+        let (width, height) = match mode.resolution {
+            Resolution::Native => (source.width, source.height),
+            Resolution::Preset(preset) => preset.dimensions(),
+        };
         let iterations = 8u32;
         let start = Instant::now();
         for _ in 0..iterations {
