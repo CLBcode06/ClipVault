@@ -268,46 +268,71 @@ impl EncodedReplayBuffer {
         }
     }
 
-    /// Copy the ring for a save job, rebasing timestamps so the clip starts at 0. The copied
-    /// bytes stay charged to the shared budget until the returned drain is dropped.
+    /// Copy the complete ring for tests and diagnostics.
     pub fn drain(&mut self) -> EncodedDrain {
-        // AAC may begin slightly before the first video PTS because its first packet
-        // covers the audio interval ending at that frame. Keep that packet and rebase both
-        // tracks from the earlier start rather than dropping the clip's leading audio.
-        let base = match (self.video.front(), self.audio.front()) {
+        self.drain_from(0)
+    }
+
+    /// Snapshot only the configured replay window. The first sample is moved back to the
+    /// nearest preceding IDR so the H.264 bitstream remains independently decodable.
+    /// This is a bounded copy: older keyframe groups retained for eviction slack are not
+    /// included in the saved MP4.
+    pub fn drain_clip(&mut self) -> EncodedDrain {
+        let newest = match self.video.back() {
+            Some(sample) => sample.pts_100ns,
+            None => return self.drain_from(0),
+        };
+        let cutoff = newest.saturating_sub((self.max_seconds * 10_000_000.0) as i64);
+        let mut start = 0usize;
+        for (index, sample) in self.video.iter().enumerate() {
+            if sample.keyframe && sample.pts_100ns <= cutoff {
+                start = index;
+            }
+        }
+        // If the window has not filled yet, start at the oldest retained IDR.
+        if !self.video.iter().take(start + 1).any(|sample| sample.keyframe) {
+            start = self.video.iter().position(|sample| sample.keyframe).unwrap_or(0);
+        }
+        self.drain_from(start)
+    }
+
+    fn drain_from(&mut self, video_start: usize) -> EncodedDrain {
+        let first_video_pts = self.video.get(video_start).map(|s| s.pts_100ns).unwrap_or(0);
+        // Keep one AAC packet before the first video frame to avoid cutting the audio
+        // decoder's leading overlap; discard audio belonging to older replay footage.
+        let audio_start = self.audio.iter()
+            .position(|sample| sample.pts_100ns >= first_video_pts)
+            .map(|i| i.saturating_sub(1))
+            .unwrap_or_else(|| self.audio.len());
+        let video_slice = self.video.iter().skip(video_start);
+        let audio_slice = self.audio.iter().skip(audio_start);
+        let base = match (self.video.get(video_start), self.audio.get(audio_start)) {
             (Some(v), Some(a)) => v.pts_100ns.min(a.pts_100ns),
             (Some(v), None) => v.pts_100ns,
             (None, Some(a)) => a.pts_100ns,
             (None, None) => 0,
         };
-        let charged = self.video.iter().map(EncodedSample::bytes).sum::<usize>()
-            + self.audio.iter().map(EncodedAudio::bytes).sum::<usize>();
+        let video_count = self.video.len().saturating_sub(video_start);
+        let audio_count = self.audio.len().saturating_sub(audio_start);
+        let charged = video_slice.clone().map(EncodedSample::bytes).sum::<usize>()
+            + audio_slice.clone().map(EncodedAudio::bytes).sum::<usize>();
         let empty_drain = || EncodedDrain {
-            video: Vec::new(),
-            audio: Vec::new(),
-            seconds: self.current_seconds(),
-            fps: self.fps,
-            width: self.width,
-            height: self.height,
+            video: Vec::new(), audio: Vec::new(), seconds: 0.0,
+            fps: self.fps, width: self.width, height: self.height,
             video_codec: self.video_codec.clone(),
             sequence_header: self.sequence_header.clone(),
             audio_user_data: self.audio_user_data.clone(),
-            memory: Some(self.memory.clone()),
-            charged: 0,
+            memory: Some(self.memory.clone()), charged: 0,
         };
-
-        // Reserve the copy before allocating it. Previously the full video/audio clone was
-        // made first and only then checked against the shared budget, causing a temporary
-        // second copy even when the budget was already exhausted.
         if !self.memory.try_reserve(charged) {
             return empty_drain();
         }
         let mut video = Vec::new();
-        if video.try_reserve(self.video.len()).is_err() {
+        if video.try_reserve(video_count).is_err() {
             self.memory.release(charged);
             return empty_drain();
         }
-        for sample in &self.video {
+        for sample in self.video.iter().skip(video_start) {
             let mut data = Vec::new();
             if data.try_reserve(sample.data.len()).is_err() {
                 self.memory.release(charged);
@@ -315,17 +340,16 @@ impl EncodedReplayBuffer {
             }
             data.extend_from_slice(&sample.data);
             video.push(EncodedSample {
-                data,
-                pts_100ns: sample.pts_100ns.saturating_sub(base),
+                data, pts_100ns: sample.pts_100ns.saturating_sub(base),
                 keyframe: sample.keyframe,
             });
         }
         let mut audio = Vec::new();
-        if audio.try_reserve(self.audio.len()).is_err() {
+        if audio.try_reserve(audio_count).is_err() {
             self.memory.release(charged);
             return empty_drain();
         }
-        for sample in &self.audio {
+        for sample in self.audio.iter().skip(audio_start) {
             let mut data = Vec::new();
             if data.try_reserve(sample.data.len()).is_err() {
                 self.memory.release(charged);
@@ -333,26 +357,18 @@ impl EncodedReplayBuffer {
             }
             data.extend_from_slice(&sample.data);
             audio.push(EncodedAudio {
-                data,
-                pts_100ns: sample.pts_100ns.saturating_sub(base),
+                data, pts_100ns: sample.pts_100ns.saturating_sub(base),
             });
         }
-        let seconds = video
-            .last()
+        let seconds = video.last()
             .map(|sample| sample.pts_100ns as f64 / 10_000_000.0)
             .unwrap_or(0.0);
         EncodedDrain {
-            video,
-            audio,
-            seconds,
-            fps: self.fps,
-            width: self.width,
-            height: self.height,
+            video, audio, seconds, fps: self.fps, width: self.width, height: self.height,
             video_codec: self.video_codec.clone(),
             sequence_header: self.sequence_header.clone(),
             audio_user_data: self.audio_user_data.clone(),
-            memory: Some(self.memory.clone()),
-            charged,
+            memory: Some(self.memory.clone()), charged,
         }
     }
 
