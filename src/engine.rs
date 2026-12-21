@@ -766,9 +766,17 @@ impl Engine {
         // The continuous replay ring currently stores H.264 access units only. When the
         // user selects H.265, use the JPEG ring so the F8 save encoder can honor that choice
         // instead of silently writing H.264.
+        let replay_d3d_device = preflight_capture.d3d_device();
         let encoded = if prefer_h264 {
             (|| -> Result<(VideoEncoder, AudioEncoder)> {
-                let ve = VideoEncoder::new(out_w, out_h, nominal_fps, bitrate, true)?;
+                let ve = VideoEncoder::new_with_device(
+                    out_w,
+                    out_h,
+                    nominal_fps,
+                    bitrate,
+                    true,
+                    replay_d3d_device.as_ref(),
+                )?;
                 let ae = AudioEncoder::new(audio_bitrate)?;
                 Ok((ve, ae))
             })()
@@ -1347,12 +1355,23 @@ impl Engine {
                     let w = (rect.right - rect.left).max(2) as u32;
                     let h = (rect.bottom - rect.top).max(2) as u32;
                     let (nw, nh) = crate::capture_mode::output_size(w, h, &mode);
+                    // Rebuild capture first so the replacement encoder receives the new
+                    // target's D3D11 device manager, not the previous game's adapter.
+                    capture = Self::open_replay_capture(&current_target, &s, &mode);
+                    let target_d3d_device = capture.d3d_device();
                     // A target switch is a new media timeline even when the new target has
                     // identical dimensions. Recreate BOTH encoders unconditionally so delayed
                     // samples, timestamps and codec state from the previous target cannot leak
                     // into the next clip.
                     let reset_ok = match (
-                        VideoEncoder::new(nw, nh, nominal_fps, bitrate, true),
+                        VideoEncoder::new_with_device(
+                            nw,
+                            nh,
+                            nominal_fps,
+                            bitrate,
+                            true,
+                            target_d3d_device.as_ref(),
+                        ),
                         AudioEncoder::new(24_000 * 8),
                     ) {
                         (Ok(ve), Ok(ae)) if ve.is_hardware() => {
@@ -1392,7 +1411,6 @@ impl Engine {
                         );
                         return;
                     }
-                    capture = Self::open_replay_capture(&current_target, &s, &mode);
                     // A changed target gets a fresh first-frame deadline.
                     first_capture = true;
                     *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
@@ -1521,7 +1539,15 @@ impl Engine {
                 // clear the ring so a stream never mixes dimensions.
                 let (ew, eh) = crate::encoder::enc_size(f.width, f.height, 0, 0);
                 if ew != video_enc.width() || eh != video_enc.height() {
-                    match VideoEncoder::new(ew, eh, nominal_fps, bitrate, true) {
+                    let capture_d3d_device = capture.d3d_device();
+                    match VideoEncoder::new_with_device(
+                        ew,
+                        eh,
+                        nominal_fps,
+                        bitrate,
+                        true,
+                        capture_d3d_device.as_ref(),
+                    ) {
                         Ok(ve) if ve.is_hardware() => {
                             video_enc = ve;
                             sequence_header = video_enc.sequence_header().to_vec();
@@ -1597,12 +1623,14 @@ impl Engine {
                         // Samples from a failed MFT session may be incomplete or out of order.
                         // Drop the current GOP before attempting to resume.
                         crate::sync::lock(&buffer).clear();
-                        match VideoEncoder::new(
+                        let capture_d3d_device = capture.d3d_device();
+                        match VideoEncoder::new_with_device(
                             video_enc.width(),
                             video_enc.height(),
                             nominal_fps,
                             bitrate,
                             true,
+                            capture_d3d_device.as_ref(),
                         ) {
                             Ok(replacement) if replacement.is_hardware() => {
                                 video_enc = replacement;
