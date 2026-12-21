@@ -4,7 +4,7 @@ Open **Settings** in the dashboard sidebar. Changes apply when you press **Save 
 (shortcuts and some capture settings restart the replay buffer). Saving settings also synchronises
 the per-user **Start with Windows** registration.
 
-Settings files use **schema version 4**. Existing files from older schemas are migrated on load
+Settings files use **schema version 5**. Existing files from older schemas are migrated on load
 and retain their existing options, including the schema v3 hover-preview FPS preference. Settings
 from schema v3 and older enable **Close to system tray** to preserve the previous window-close
 behaviour and enable **Confirm exit while recording**. New installations default to Close to
@@ -47,7 +47,7 @@ indexed and are not moved.
 | GPU | Auto | Preferred DXGI adapter for capture. |
 | Direct capture (WGC) | On | Use Windows Graphics Capture for the target window; otherwise / on failure, Desktop Duplication and then GDI. |
 | Capture cursor | On | Include the mouse cursor in window captures. |
-| Clip on any target | Off | When off (default), F8 runs for recognized games. A 15-second grace period preserves the last game buffer while briefly alt-tabbing to an ineligible app; buffering pauses during that time. For an uncatalogued game, use **Mark as game** on the Home target card to add its executable to your catalog; alternatively turn this on to allow F8 on any foreground target. F9 works everywhere. |
+| Clip on any target | Off | On first launch, ClipVault explains this setting and asks whether to enable it. When off, F8 runs for recognised games. A 15-second grace period preserves the last game buffer while briefly alt-tabbing to an ineligible app; buffering pauses during that time. For an uncatalogued game, use **Mark as game** on the Home target card to add its executable to your catalog; alternatively enable this setting to allow F8 on any foreground target. F9 works everywhere. |
 
 Frame rates are chosen from the presets (24/30/60/120/144) or a custom value from 1 to 512;
 there is no "Unlimited" frame-rate option. F9 recording duration is unlimited until stopped;
