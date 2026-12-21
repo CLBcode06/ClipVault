@@ -351,10 +351,78 @@ unsafe fn build_video_encoder(
     let attrs = transform
         .GetAttributes()
         .map_err(|e| anyhow!("get attributes on '{friendly_name}': {e}"))?;
-    // Bind the hardware MFT to the same D3D11 adapter used by WGC/Desktop Duplication.
-    // Without this, a hybrid laptop can capture on one GPU and silently encode on another.
+    // Determine async capability and unlock the transform before sending any MFT messages.
+    // Some hardware MFTs (notably Intel Quick Sync) reject SET_D3D_MANAGER until unlocked.
+    let is_async = attrs
+        .GetUINT32(&MF_TRANSFORM_ASYNC)
+        .map(|v| v != 0)
+        .unwrap_or(false);
+    if is_async {
+        attrs
+            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
+            .map_err(|e| anyhow!("unlock async transform '{friendly_name}': {e}"))?;
+    }
+
+    // A hybrid laptop may capture on NVIDIA while Quick Sync belongs to Intel. Never pass
+    // another vendor's D3D device to a hardware encoder: create a device on the encoder's
+    // adapter instead. Keep the device manager alive in the encoder for the MFT lifetime.
+    let encoder_vendor = {
+        let lower = friendly_name.to_ascii_lowercase();
+        if lower.contains("intel") {
+            Some("intel")
+        } else if lower.contains("nvidia") {
+            Some("nvidia")
+        } else {
+            None
+        }
+    };
+    let capture_adapter_name = d3d_device.and_then(|device| unsafe {
+        device
+            .cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>()
+            .ok()
+            .and_then(|dxgi| dxgi.GetAdapter().ok())
+            .and_then(|adapter| adapter.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>().ok())
+            .and_then(|adapter| adapter.GetDesc1().ok())
+            .map(|desc| {
+                let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+                String::from_utf16_lossy(&desc.Description[..end])
+            })
+    });
+    let alternate_device = if hardware
+        && encoder_vendor.is_some_and(|vendor| {
+            !capture_adapter_name
+                .as_deref()
+                .is_some_and(|name| name.to_ascii_lowercase().contains(vendor))
+        })
+    {
+        let vendor = encoder_vendor.unwrap();
+        let adapter = crate::capture::list_adapters()
+            .into_iter()
+            .find(|(_, name, _, software)| !software && name.to_ascii_lowercase().contains(vendor));
+        match adapter {
+            Some((id, name, _, _)) => {
+                crate::log::info(format!(
+                    "H.264 encoder '{friendly_name}': capture GPU does not match encoder vendor; creating D3D11 device on '{name}'"
+                ));
+                Some(crate::capture::create_graphics_device(&id)
+                    .map_err(|e| anyhow!("create encoder-adapter D3D11 device for '{friendly_name}': {e:#}"))?)
+            }
+            None => {
+                crate::log::warn(format!(
+                    "H.264 encoder '{friendly_name}': no matching {vendor} adapter found; leaving D3D manager unbound"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let encoder_device = alternate_device
+        .as_ref()
+        .map(|graphics| &graphics.device)
+        .or(d3d_device);
     let d3d_manager = if hardware {
-        if let Some(device) = d3d_device {
+        if let Some(device) = encoder_device {
             let mut reset_token = 0u32;
             let mut manager: Option<IMFDXGIDeviceManager> = None;
             MFCreateDXGIDeviceManager(&mut reset_token, &mut manager)
@@ -364,18 +432,18 @@ unsafe fn build_video_encoder(
             })?;
             let unknown: IUnknown = device
                 .cast()
-                .map_err(|e| anyhow!("query capture D3D11 device for '{friendly_name}': {e}"))?;
+                .map_err(|e| anyhow!("query encoder D3D11 device for '{friendly_name}': {e}"))?;
             manager
                 .ResetDevice(&unknown, reset_token)
-                .map_err(|e| anyhow!("bind capture GPU to '{friendly_name}': {e}"))?;
+                .map_err(|e| anyhow!("bind matching GPU to '{friendly_name}': {e}"))?;
             transform
                 .ProcessMessage(
                     MFT_MESSAGE_SET_D3D_MANAGER,
                     Interface::as_raw(&manager) as usize,
                 )
-                .map_err(|e| anyhow!("set capture GPU on '{friendly_name}': {e}"))?;
+                .map_err(|e| anyhow!("set matching GPU on '{friendly_name}': {e}"))?;
             crate::log::info(format!(
-                "H.264 encoder '{friendly_name}' bound to the capture D3D11 adapter"
+                "H.264 encoder '{friendly_name}' bound to its matching D3D11 adapter"
             ));
             Some(manager)
         } else {
@@ -384,17 +452,6 @@ unsafe fn build_video_encoder(
     } else {
         None
     };
-    let is_async = attrs
-        .GetUINT32(&MF_TRANSFORM_ASYNC)
-        .map(|v| v != 0)
-        .unwrap_or(false);
-    if is_async {
-        // Hardware encoder MFTs are asynchronous. Unlocking allows this module to drive them,
-        // but their input/output still arrives through events.
-        attrs
-            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
-            .map_err(|e| anyhow!("unlock async transform '{friendly_name}': {e}"))?;
-    }
     let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
     // Configure the GOP before media-type negotiation; several hardware MFTs ignore
     // codec properties applied after SetInputType/SetOutputType.
