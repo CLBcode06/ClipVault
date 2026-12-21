@@ -180,6 +180,7 @@ enum Action {
     ExportSettings,
     ImportSettings,
     GameFolder(String),
+    MarkTargetAsGame,
     RevealFolder(PathBuf),
     ClearFilter,
     DiscardSettings,
@@ -2023,6 +2024,13 @@ fn run_action(st: &mut AppState, action: Action) {
                 st.invalidate();
             }
         }
+        Action::MarkTargetAsGame => match st.engine.mark_target_as_game() {
+            Ok(name) => {
+                st.refresh();
+                st.toast(format!("Added {name} to the game catalog"));
+            }
+            Err(e) => st.error(format!("Could not add this app as a game: {e}")),
+        },
         Action::ResetGames => match st.engine.reset_catalog() {
             Ok(()) => {
                 st.refresh();
@@ -4930,6 +4938,21 @@ fn draw_hero(
             MUTED_2
         },
     );
+    // Allow users to mark an uncatalogued executable as a game without editing files.
+    if !target.is_game && !target.process.is_empty() {
+        let mark = rect(x + w - d.sc(138), y + d.sc(42), d.sc(124), d.sc(24));
+        let hov = st.hovered(&mark);
+        d.text_center(
+            "Mark as game",
+            mark.left,
+            mark.top,
+            mark.width_r(),
+            mark.height_r(),
+            &d.fonts.small_bold,
+            if hov { ACCENT_LIGHT } else { ACCENT },
+        );
+        st.hit(mark, Action::MarkTargetAsGame);
+    }
     // Quick open of this space's folder
     if !target.category.is_empty() {
         let link = rect(x + w - d.sc(138), y + d.sc(14), d.sc(124), d.sc(24));
