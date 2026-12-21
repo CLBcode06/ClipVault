@@ -148,6 +148,23 @@ pub fn gpu_for_window(gpu: &str, hwnd: Option<HWND>) -> String {
     let Some(hwnd) = hwnd else {
         return "Auto".into();
     };
+
+    // In hybrid-GPU systems the monitor may be physically wired to the integrated GPU even
+    // while a game renders on the discrete adapter. For automatic game capture, prefer the
+    // adapter with substantial dedicated VRAM; an explicit Settings choice still overrides
+    // this. Fall back to the monitor-driving adapter on integrated-only systems.
+    if let Some((id, name, vram_mb, _)) = list_adapters()
+        .into_iter()
+        .filter(|(_, _, vram_mb, software)| !software && *vram_mb >= 1024)
+        .max_by_key(|(_, _, vram_mb, _)| *vram_mb)
+    {
+        crate::log::info(format!(
+            "Auto GPU selection: preferring high-performance adapter '{name}' ({vram_mb} MiB dedicated VRAM) for replay capture target hwnd={:#x}",
+            hwnd.0 as isize
+        ));
+        return id;
+    }
+
     unsafe {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if monitor.0.is_null() {
