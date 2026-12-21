@@ -863,7 +863,7 @@ impl Engine {
             } else {
                 now_us.saturating_sub(last_pts_us)
             };
-            let want_frames = crate::audio::frames_for_elapsed_us(interval_us);
+            let want_frames = crate::audio::AudioPipe::frames_for_elapsed_us(interval_us);
             // A poisoned audio lock is recovered and logged instead of silently dropping the
             // audio track to silence.
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
