@@ -98,9 +98,7 @@ unsafe fn map_staging_read(
                 std::thread::sleep(Duration::from_millis(2));
             }
             Err(error) if error.code().0 as u32 == DXGI_ERROR_WAS_STILL_DRAWING => {
-                return Err(anyhow!(
-                    "GPU frame readback did not complete within 500 ms"
-                ));
+                return Err(anyhow!("GPU frame readback did not complete within 500 ms"));
             }
             Err(error) => return Err(error.into()),
         }
