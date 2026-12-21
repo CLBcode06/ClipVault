@@ -879,7 +879,10 @@ mod tests {
     fn resampler_fifo_bound_drops_oldest_complete_stereo_frames() {
         let mut fifo = std::collections::VecDeque::from(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
         bound_stereo_fifo(&mut fifo, 4);
-        assert_eq!(fifo.into_iter().collect::<Vec<_>>(), vec![5.0, 6.0]);
+        assert_eq!(
+            fifo.into_iter().collect::<Vec<_>>(),
+            vec![3.0, 4.0, 5.0, 6.0]
+        );
 
         let mut odd = std::collections::VecDeque::from(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
         bound_stereo_fifo(&mut odd, 4);
