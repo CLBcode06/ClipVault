@@ -470,8 +470,6 @@ impl Resampler {
                 self.src.push_back(*r);
             }
         } else {
-            for (_, _) in frames { /* source frames are already stereo, so they go to src for phase stepping */
-            }
             for (l, r) in frames {
                 self.src.push_back(*l);
                 self.src.push_back(*r);
@@ -527,6 +525,16 @@ impl Resampler {
                 self.phase = 0.0;
             }
         }
+    }
+}
+
+/// Bound a canonical interleaved-stereo FIFO, dropping the oldest complete frames.
+fn bound_stereo_fifo(fifo: &mut std::collections::VecDeque<f32>, max_samples: usize) {
+    let max_samples = max_samples - (max_samples % CHANNELS);
+    if fifo.len() > max_samples {
+        let excess = fifo.len() - max_samples;
+        let drop = (excess + (excess % CHANNELS)).min(fifo.len());
+        fifo.drain(..drop);
     }
 }
 
@@ -653,12 +661,7 @@ impl AudioPipe {
                     // grow without bound while waiting for a matching timestamp range.
                     let max_resampler_samples = SAMPLE_RATE as usize * 2 * CHANNELS;
                     for rs in [&mut mic_rs, &mut sys_rs] {
-                        if rs.fifo.len() > max_resampler_samples {
-                            let excess = rs.fifo.len() - max_resampler_samples;
-                            let drop = excess + (excess % CHANNELS);
-                            let len = rs.fifo.len();
-                            rs.fifo.drain(..drop.min(len));
-                        }
+                        bound_stereo_fifo(&mut rs.fifo, max_resampler_samples);
                     }
 
                     // Only mix samples for which every enabled endpoint has data. This
@@ -812,6 +815,18 @@ mod tests {
         // An inactive source must not trigger polling, and a complete source needs no poll.
         assert!(!source_needs_pump(false, 0, 800));
         assert!(!source_needs_pump(true, 800, 800));
+    }
+
+    #[test]
+    fn resampler_fifo_bound_drops_oldest_complete_stereo_frames() {
+        let mut fifo = std::collections::VecDeque::from(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        bound_stereo_fifo(&mut fifo, 4);
+        assert_eq!(fifo.into_iter().collect::<Vec<_>>(), vec![5.0, 6.0]);
+
+        let mut odd = std::collections::VecDeque::from(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
+        bound_stereo_fifo(&mut odd, 4);
+        assert_eq!(odd.len() % CHANNELS, 0);
+        assert!(odd.len() <= 4);
     }
 
     #[test]
