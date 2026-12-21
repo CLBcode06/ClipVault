@@ -1137,7 +1137,10 @@ impl Engine {
                 }
             }
             if first_capture && captured.is_err() {
-                let reason = captured.as_ref().err().map(|e| format!("{e:#}"))
+                let reason = captured
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("{e:#}"))
                     .unwrap_or_else(|| "capture returned no frame".into());
                 crate::log::info(format!(
                     "Replay worker [encoded]: capture did not produce an initial frame; stopping this replay session cleanly ({reason})"
@@ -2155,10 +2158,7 @@ fn replay_target_allowed(target: &CaptureTarget, clip_any_target: bool) -> bool 
                 | "textinputhost.exe"
                 | "dwm.exe"
         );
-    !title.is_empty()
-        && target.hwnd != 0
-        && !system_surface
-        && (target.is_game || clip_any_target)
+    !title.is_empty() && target.hwnd != 0 && !system_surface && (target.is_game || clip_any_target)
 }
 
 pub fn replay_temp_name(pid: u32, seq: u64) -> String {
