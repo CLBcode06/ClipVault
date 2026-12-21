@@ -670,13 +670,16 @@ impl PlayerCore {
         }
         let now = self.compute_time();
         let mut reached_end = false;
-        // Decode only samples whose presentation timestamps are due. Media Foundation's
-        // synchronous SourceReader can return a future sample; retain it for the next tick rather
-        // than dropping it (the old code silently discarded one frame on almost every tick).
+        // Read ahead through due samples, but convert only the newest one for display.
+        // Converting every overdue sample to BGRA wastes substantial memory bandwidth at
+        // 1080p60 when the UI or decoder has briefly fallen behind: all but the last frame
+        // are immediately replaced before they can be painted. Keep the first future sample
+        // for the next tick so the presentation clock never consumes it early.
         unsafe {
-            let mut decoded = 0u32;
+            let mut newest_due: Option<IMFSample> = None;
             let mut empty_reads = 0u32;
-            while decoded < 4 && empty_reads < 4 {
+            let mut samples_read = 0u32;
+            while samples_read < 12 && empty_reads < 4 {
                 let (flags, ts, sample) =
                     if let Some((sample, ts)) = self.pending_video_sample.take() {
                         (0u32, ts, Some(sample))
@@ -705,25 +708,28 @@ impl PlayerCore {
                     break;
                 }
                 if let Some(sample) = sample {
+                    samples_read += 1;
                     let sample_time = sample.GetSampleTime().ok().unwrap_or(ts);
                     let sample_seconds = sample_time as f64 / 10_000_000.0;
                     if sample_seconds > now + 0.002 {
                         self.pending_video_sample = Some((sample, sample_time));
                         break;
                     }
-                    if let Some((frame, fts)) =
-                        decode_frame(&self.video, VIDEO_STREAM, &sample, self.display_size)
-                    {
-                        self.width = frame.width;
-                        self.height = frame.height;
-                        self.frame = Some(std::sync::Arc::new(frame));
-
-                        self.frame_generation = self.frame_generation.wrapping_add(1);
-                        self.current_time = self.current_time.max(fts);
-                    }
-                    decoded += 1;
+                    newest_due = Some(sample);
+                    empty_reads = 0;
                 } else {
                     empty_reads += 1;
+                }
+            }
+            if let Some(sample) = newest_due {
+                if let Some((frame, fts)) =
+                    decode_frame(&self.video, VIDEO_STREAM, &sample, self.display_size)
+                {
+                    self.width = frame.width;
+                    self.height = frame.height;
+                    self.frame = Some(std::sync::Arc::new(frame));
+                    self.frame_generation = self.frame_generation.wrapping_add(1);
+                    self.current_time = self.current_time.max(fts);
                 }
             }
         }
