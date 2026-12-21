@@ -383,6 +383,18 @@ mod tests {
     #[test] fn keyframe_table_is_one_based(){let b=make_stss(&[1,4]).unwrap();assert_eq!(u32::from_be_bytes(b[12..16].try_into().unwrap()),2);assert_eq!(u32::from_be_bytes(b[16..20].try_into().unwrap()),1);assert_eq!(u32::from_be_bytes(b[20..24].try_into().unwrap()),4);}
     #[test] fn aac_user_data_accepts_raw_and_mf_header(){let asc=[0x11,0x90];assert_eq!(audio_specific_config(&asc).unwrap(),asc);let mut blob=vec![0;12];blob.extend_from_slice(&asc);assert_eq!(audio_specific_config(&blob).unwrap(),asc);}
     #[test] fn rejects_reordered_video_pts(){assert!(!timestamps_in_order([0,333333,222222].into_iter()));}
+    #[test]
+    fn generated_mp4_is_readable_by_library_metadata_parser() {
+        let drain = crate::replay_encoded::test_encoded_drain();
+        let path = std::env::temp_dir().join(format!("clipvault-mp4-writer-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        write_encoded_drain(&path, &drain, |_| {}).unwrap();
+        let metadata = crate::library::parse_mp4_metadata(&path).expect("metadata parser accepts MP4");
+        assert!(metadata.duration > 0.05, "duration was {}", metadata.duration);
+        assert_eq!(metadata.size, Some((640, 480)));
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test] fn sample_offsets_follow_interleaved_mdat_layout(){
         let samples=vec![
             Sample{data:vec![1,2,3],pts:0,duration:1,sync:true,track:Track::Video,offset:0},
