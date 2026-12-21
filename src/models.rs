@@ -492,6 +492,8 @@ pub struct Snapshot {
     pub recording_elapsed: f64,
     pub replay: bool,
     pub replay_encoded: bool,
+    pub replay_save_active: bool,
+    pub replay_save_progress: u8,
     pub replay_elapsed: f64,
     pub capture_ready: bool,
     pub capture_mode: String,
