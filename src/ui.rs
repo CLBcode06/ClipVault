@@ -28,6 +28,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -78,6 +79,7 @@ impl RectExt for RECT {
 pub const WM_CLIPVAULT_REFRESH: u32 = WM_APP + 1;
 const WM_REPAINT_LATER: u32 = WM_APP + 2;
 const WM_COPYDATA_LITE: u32 = WM_APP + 3;
+const WM_CLIPVAULT_FOLDER_PICKED: u32 = WM_APP + 4;
 const TIMER_TICK: usize = 1;
 const HOTKEY_CLIP: i32 = 1;
 const HOTKEY_RECORD: i32 = 2;
@@ -272,6 +274,7 @@ pub struct AppState {
     clip_top: i32,
     clip_bottom: i32,
     content_y_end: i32,
+    folder_picker_open: bool,
 }
 
 // ---------- small helpers ----------
@@ -815,6 +818,7 @@ impl AppState {
             clip_top: 0,
             clip_bottom: 0,
             content_y_end: 0,
+            folder_picker_open: false,
         };
         st.engine
             .ui_hwnd
@@ -1015,15 +1019,10 @@ impl SnapshotDefault for Snapshot {
 // ---------- actions ----------
 
 fn pick_folder(owner: HWND) -> Option<PathBuf> {
-    // Classic shell folder browser (works without COM apartment surprises even though it is
-    // older-looking than the Common Item Dialog).
+    // The caller runs this classic Shell browser on a dedicated COM STA thread.
     unsafe {
         let mut display = [0u16; 800];
         let mut title = ui_text("Choose the ClipVault library folder");
-        let mut init = std::iter::once(0u16)
-            .chain(ui_text(&std::env::var("USERPROFILE").unwrap_or_default()))
-            .chain(std::iter::once(0u16))
-            .collect::<Vec<u16>>();
         let bi = windows::Win32::UI::Shell::BROWSEINFOW {
             hwndOwner: owner,
             lpszTitle: PCWSTR(title.as_mut_ptr()),
@@ -1031,7 +1030,6 @@ fn pick_folder(owner: HWND) -> Option<PathBuf> {
             pszDisplayName: windows::core::PWSTR(display.as_mut_ptr()),
             ..Default::default()
         };
-        let _ = &mut init;
         let pidl = windows::Win32::UI::Shell::SHBrowseForFolderW(&bi);
         if pidl.is_null() {
             return None;
@@ -1054,6 +1052,81 @@ fn pick_folder(owner: HWND) -> Option<PathBuf> {
             Some(PathBuf::from(text.trim()))
         }
     }
+}
+
+struct FolderPickerResult {
+    path: Option<PathBuf>,
+    error: Option<String>,
+}
+
+fn start_folder_picker(st: &mut AppState) {
+    if st.folder_picker_open {
+        return;
+    }
+    st.folder_picker_open = true;
+    st.toast("Opening folder picker…");
+    st.invalidate();
+    let hwnd = st.hwnd;
+    let spawn = std::thread::Builder::new()
+        .name("clipvault-folder-picker".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            crate::log::info("Library folder picker: initialising COM STA");
+            let com_result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let result = if com_result.is_ok() {
+                crate::log::info("Library folder picker: COM STA ready; entering Shell dialog");
+                let path = pick_folder(hwnd);
+                crate::log::info("Library folder picker: Shell dialog returned");
+                FolderPickerResult { path, error: None }
+            } else {
+                let error = format!("Could not initialise the folder picker COM apartment: {com_result:?}");
+                crate::log::error(error.clone());
+                FolderPickerResult { path: None, error: Some(error) }
+            };
+            if com_result.is_ok() {
+                unsafe { CoUninitialize() };
+            }
+            let payload = Box::into_raw(Box::new(result));
+            let posted = unsafe {
+                PostMessageW(
+                    Some(hwnd),
+                    WM_CLIPVAULT_FOLDER_PICKED,
+                    WPARAM(0),
+                    LPARAM(payload as isize),
+                )
+            };
+            if posted.is_err() {
+                unsafe { drop(Box::from_raw(payload)); }
+                crate::log::warn("Library folder picker: could not post result to the UI (window closed)");
+            }
+        });
+    if let Err(error) = spawn {
+        st.folder_picker_open = false;
+        crate::log::error(format!("Could not start folder picker thread: {error}"));
+        st.error("Could not start the folder picker. Check the log for details.");
+    }
+}
+
+fn apply_folder_picker_result(st: &mut AppState, result: FolderPickerResult) {
+    st.folder_picker_open = false;
+    if let Some(error) = result.error {
+        st.error(error);
+        return;
+    }
+    let Some(path) = result.path else {
+        st.toast("Folder selection cancelled");
+        st.invalidate();
+        return;
+    };
+    crate::log::info("Library folder picker: applying selected folder");
+    if let Some(field) = st.fields.get_mut(&FieldKey::LibraryRoot) {
+        field.buffer = path.to_string_lossy().to_string();
+    }
+    let editing = st.editing_key;
+    st.editing_key = Some(FieldKey::LibraryRoot);
+    commit_field(st, false);
+    st.editing_key = editing;
+    st.invalidate();
 }
 
 fn open_path(path: &Path) {
@@ -2006,18 +2079,7 @@ fn run_action(st: &mut AppState, action: Action) {
             if st.editing_key.is_some() {
                 discard_edit(st);
             }
-            crate::log::info("Library folder picker: opening Windows folder dialog");
-            if let Some(path) = pick_folder(st.hwnd) {
-                crate::log::info("Library folder picker: Windows folder dialog returned a selection");
-                if let Some(f) = st.fields.get_mut(&FieldKey::LibraryRoot) {
-                    f.buffer = path.to_string_lossy().to_string();
-                }
-                let editing = st.editing_key;
-                st.editing_key = Some(FieldKey::LibraryRoot);
-                commit_field(st, false);
-                st.editing_key = editing;
-                st.invalidate();
-            }
+            start_folder_picker(st);
         }
         Action::MarkTargetAsGame => match st.engine.mark_target_as_game() {
             Ok(name) => {
@@ -3061,6 +3123,14 @@ unsafe extern "system" fn wnd_proc(
                     st.invalidate();
                 }
             });
+            LRESULT(0)
+        }
+        WM_CLIPVAULT_FOLDER_PICKED => {
+            let payload = lparam.0 as *mut FolderPickerResult;
+            if !payload.is_null() {
+                let result = unsafe { *Box::from_raw(payload) };
+                with_state(|st| apply_folder_picker_result(st, result));
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
