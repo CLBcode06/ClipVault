@@ -378,12 +378,17 @@ pub fn foreground_is_self() -> bool {
 }
 
 pub fn current_target() -> CaptureTarget {
+    // Treat ClipVault itself as "no capture target", never as the whole desktop. This is a
+    // second guard for callers that use current_target() directly instead of refresh_target().
+    if foreground_is_self() {
+        return CaptureTarget::default();
+    }
     let Some(hwnd) = foreground_valid() else {
         return desktop_target();
     };
     let (_, exe, path) = window_process(hwnd);
     if exe.eq_ignore_ascii_case("clipvault.exe") {
-        return desktop_target();
+        return CaptureTarget::default();
     }
     let title = window_title(hwnd);
     let class = read_class(hwnd);
