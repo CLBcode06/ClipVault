@@ -186,6 +186,7 @@ impl Drop for WaveOut {
 struct AudioThread {
     tx: std::sync::mpsc::SyncSender<AudioCmd>,
     handle: Option<std::thread::JoinHandle<()>>,
+    outstanding: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 enum AudioCmd {
@@ -198,14 +199,14 @@ impl AudioThread {
     fn spawn(rate: u32, channels: u16) -> Option<Self> {
         // Bound queued PCM so decode cannot run ahead of real-time playback and build latency.
         let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(3);
+        let outstanding = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_outstanding = outstanding.clone();
         let handle = std::thread::Builder::new()
             .name("clipvault-audio-play".into())
             .stack_size(4 * 1024 * 1024)
             .spawn(move || {
                 let mut wo: Option<WaveOut> = None;
                 let mut queued: std::collections::VecDeque<QueuedWaveBuffer> =
-                    std::collections::VecDeque::new();
-                let mut pending: std::collections::VecDeque<Vec<u8>> =
                     std::collections::VecDeque::new();
                 loop {
                     // Retire completed headers, then immediately submit waiting PCM. Keeping
@@ -214,12 +215,7 @@ impl AudioThread {
                         while queued.front().is_some_and(|b| w.finished(b)) {
                             if let Some(done) = queued.pop_front() {
                                 w.unprepare(done);
-                            }
-                        }
-                        while queued.len() < 4 {
-                            let Some(bytes) = pending.pop_front() else { break };
-                            if let Some(buffer) = w.queue(bytes) {
-                                queued.push_back(buffer);
+                                worker_outstanding.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                             }
                         }
                     }
@@ -232,13 +228,13 @@ impl AudioThread {
                                 wo = WaveOut::open(rate, channels).ok();
                             }
                             if let Some(w) = wo.as_ref() {
-                                if queued.len() < 4 {
-                                    if let Some(buffer) = w.queue(bytes) {
-                                        queued.push_back(buffer);
-                                    }
+                                if let Some(buffer) = w.queue(bytes) {
+                                    queued.push_back(buffer);
                                 } else {
-                                    pending.push_back(bytes);
+                                    worker_outstanding.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                                 }
+                            } else {
+                                worker_outstanding.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                             }
                         }
                         Ok(AudioCmd::Stop) => {
@@ -248,7 +244,7 @@ impl AudioThread {
                                     w.unprepare(buffer);
                                 }
                             }
-                            pending.clear();
+                            worker_outstanding.store(0, std::sync::atomic::Ordering::Release);
                         }
                         Ok(AudioCmd::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                             if let Some(w) = wo.take() {
@@ -258,6 +254,7 @@ impl AudioThread {
                                 }
                                 drop(w);
                             }
+                            worker_outstanding.store(0, std::sync::atomic::Ordering::Release);
                             break;
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -268,15 +265,43 @@ impl AudioThread {
         Some(Self {
             tx,
             handle: Some(handle),
+            outstanding,
         })
     }
     /// Queue audio without blocking the video decoder when the device is behind.
     fn try_play(&self, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
+        use std::sync::atomic::Ordering;
+        // Each decoded block is about 100 ms. Bound the *entire* pipeline (channel plus
+        // waveOut buffers) to four blocks so a fast decoder cannot build seconds of latency.
+        let mut count = self.outstanding.load(Ordering::Acquire);
+        loop {
+            if count >= 4 {
+                return Err(bytes);
+            }
+            match self.outstanding.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => count = actual,
+            }
+        }
         match self.tx.try_send(AudioCmd::Play(bytes)) {
             Ok(()) => Ok(()),
-            Err(std::sync::mpsc::TrySendError::Full(AudioCmd::Play(bytes))) => Err(bytes),
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Ok(()),
-            Err(std::sync::mpsc::TrySendError::Full(_)) => Ok(()),
+            Err(std::sync::mpsc::TrySendError::Full(AudioCmd::Play(bytes))) => {
+                self.outstanding.fetch_sub(1, Ordering::AcqRel);
+                Err(bytes)
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                self.outstanding.fetch_sub(1, Ordering::AcqRel);
+                Ok(())
+            }
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                self.outstanding.fetch_sub(1, Ordering::AcqRel);
+                Ok(())
+            }
         }
     }
     fn stop(&self) {
