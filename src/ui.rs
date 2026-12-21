@@ -3207,7 +3207,8 @@ unsafe extern "system" fn wnd_proc(
                                 }
                             });
                         if let Err(e) = spawned {
-                            BACKGROUND_POLL_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                            BACKGROUND_POLL_RUNNING
+                                .store(false, std::sync::atomic::Ordering::Release);
                             crate::log::error(format!("Could not start background UI poll: {e}"));
                         }
                     }
