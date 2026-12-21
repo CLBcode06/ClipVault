@@ -14,10 +14,10 @@
 //!   (releasing those bytes) and drops the new frame if it still does not fit. Replay fps,
 //!   JPEG quality and the configured replay duration are unchanged; only the oldest pairs are
 //!   evicted early when the budget is reached.
-//! - NOT counted: container/vector spare capacity, the JPEG encoder's temporary RGB buffer,
-//!   one decoded BGRA frame and other Media Foundation encoder buffers while a clip is saved,
-//!   capture-side CPU/GPU buffers, and the rest of the process. The budget is a replay payload
-//!   budget, not a process RAM cap.
+//! - NOT counted: container/vector spare capacity, the replay buffer's reusable JPEG RGB
+//!   conversion scratch capacity, one decoded BGRA frame and other Media Foundation encoder
+//!   buffers while a clip is saved, capture-side CPU/GPU buffers, and the rest of the process.
+//!   The budget is a replay payload budget, not a process RAM cap.
 //! - The accounting is lock-free (atomics) so the capture worker and the save thread never block
 //!   each other on accounting.
 use std::collections::VecDeque;
