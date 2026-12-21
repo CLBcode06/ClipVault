@@ -46,6 +46,8 @@ pub struct Settings {
     /// Off by default: clips are only captured while a game is the target. Live recording (F9)
     /// is unaffected.
     pub clip_any_target: bool,
+    /// Whether the first-run explanation for Clip on any target has been shown.
+    pub clip_any_target_prompted: bool,
     pub start_with_windows: bool,
     /// Hide the dashboard in the tray when the window close button is pressed.
     pub close_to_tray: bool,
@@ -83,6 +85,7 @@ impl Default for Settings {
             system_audio: true,
             auto_delete: true,
             clip_any_target: false,
+            clip_any_target_prompted: false,
             start_with_windows: false,
             close_to_tray: false,
             confirm_exit_while_recording: true,
@@ -155,7 +158,7 @@ impl Settings {
             self.close_to_tray = true;
             self.confirm_exit_while_recording = true;
         }
-        self.schema_version = 4;
+        self.schema_version = 5;
         if !matches!(self.quality.as_str(), "Low" | "Medium" | "High" | "Ultra") {
             self.quality = "High".into();
         }
