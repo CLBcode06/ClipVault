@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 /// Releases the single-save permit even if a replay save worker exits by unwinding.
 struct ReplaySaveGuard(Arc<Engine>);
@@ -229,21 +228,6 @@ impl Engine {
     /// clip-any-target setting allows. Called from the UI tick, so it never spawns more than
     /// one buffer: it only acts on an actual state change.
     pub fn sync_replay_buffer_with_target(self: &Arc<Self>) {
-        // A destroyed game HWND is not an ordinary alt-tab. Windows Graphics Capture can
-        // retain a session against that window, so invalidate the replay immediately rather
-        // than keeping the dead target alive for the focus-loss grace period.
-        let replay_target = crate::sync::lock(&self.replay_target).clone();
-        if let Some(target) = replay_target.filter(|target| target.hwnd != 0) {
-            let hwnd = HWND(target.hwnd as *mut _);
-            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-                crate::log::warn(format!(
-                    "Replay target window was destroyed (title='{}', process='{}', hwnd={:#x}); stopping replay immediately",
-                    target.title, target.process, target.hwnd
-                ));
-                self.stop_replay_buffer();
-                return;
-            }
-        }
         if crate::sync::lock(&self.recording).is_some()
             || self.recording_starting.load(Ordering::Acquire)
         {
@@ -1177,9 +1161,7 @@ impl Engine {
                 }
                 Err(error) => {
                     let detail = format!("{error:#}");
-                    if detail.contains(
-                        "No new frame is currently available from Windows Graphics Capture",
-                    ) {
+                    if detail.contains("No new frame is currently available from Windows Graphics Capture") {
                         // WGC is update-driven. A tick without a new compositor frame is
                         // normal when the target presents below the requested replay rate;
                         // the previous frame is reused to keep the output timeline constant.
@@ -1524,13 +1506,12 @@ impl Engine {
             .spawn(move || {
                 crate::log::info("F8: replay clip preparation started on background thread");
                 let started = engine.capture_replay_clip();
-                let status = engine.snapshot().status;
                 crate::log::info(format!(
-                    "F8: replay clip preparation finished (save_started={started}, status='{}')",
-                    status.replace('\'', "\\'")
+                    "F8: replay clip preparation finished (save_started={started})"
                 ));
                 engine.post_refresh();
-            }) {
+            })
+        {
             Ok(_) => true,
             Err(e) => {
                 crate::log::error(format!("Could not start F8 replay request thread: {e}"));
