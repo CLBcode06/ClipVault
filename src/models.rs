@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn schema_six_preserves_explicit_capture_choice() {
         let configured: Settings =
-            serde_json::from_str(r#"{ "schema_version": 7, "direct_capture": false }"#).unwrap();
+            serde_json::from_str(r#"{ "schema_version": 6, "direct_capture": false }"#).unwrap();
         let configured = configured.sanitized();
         assert!(!configured.direct_capture);
     }
