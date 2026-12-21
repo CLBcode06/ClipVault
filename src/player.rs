@@ -79,6 +79,12 @@ struct WaveOut {
     format: WAVEFORMATEX,
 }
 
+/// Owns both the PCM allocation and its stable waveOut header until playback completes.
+struct QueuedWaveBuffer {
+    data: Vec<u8>,
+    header: Box<WAVEHDR>,
+}
+
 unsafe impl Send for WaveOut {}
 
 impl WaveOut {
@@ -115,39 +121,58 @@ impl WaveOut {
             let _ = waveOutReset(self.handle);
         }
     }
-    /// Write one block of PCM16 bytes and wait for the device to finish consuming it. The buffer
-    /// is kept alive on the stack until waveOutReset/write completes (short chunks only).
-    fn write_and_wait(&self, bytes: &[u8]) {
+    /// Submit a PCM block immediately. The returned storage must remain alive until
+    /// WHDR_DONE is set and the header has been unprepared.
+    fn queue(&self, bytes: Vec<u8>) -> Option<QueuedWaveBuffer> {
         if bytes.is_empty() {
-            return;
+            return None;
         }
         unsafe {
-            let mut copy = bytes.to_vec();
-            let mut hdr = WAVEHDR {
-                lpData: windows::core::PSTR(copy.as_mut_ptr()),
-                dwBufferLength: copy.len() as u32,
+            let mut data = bytes;
+            let mut header = Box::new(WAVEHDR {
+                lpData: windows::core::PSTR(data.as_mut_ptr()),
+                dwBufferLength: data.len() as u32,
                 ..Default::default()
-            };
-            if waveOutPrepareHeader(self.handle, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32)
-                != 0
+            });
+            if waveOutPrepareHeader(
+                self.handle,
+                &mut *header,
+                std::mem::size_of::<WAVEHDR>() as u32,
+            ) != 0
             {
-                return;
+                return None;
             }
-            if waveOutWrite(self.handle, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32) != 0 {
-                return;
+            if waveOutWrite(
+                self.handle,
+                &mut *header,
+                std::mem::size_of::<WAVEHDR>() as u32,
+            ) != 0
+            {
+                let _ = windows::Win32::Media::Audio::waveOutUnprepareHeader(
+                    self.handle,
+                    &mut *header,
+                    std::mem::size_of::<WAVEHDR>() as u32,
+                );
+                return None;
             }
-            let start = Instant::now();
-            // Bound the wait so the UI loop never stalls forever if the device disappears.
-            let limit = (copy.len() as f64 / self.format.nAvgBytesPerSec.max(1) as f64) + 0.5;
-            while hdr.dwFlags & WHDR_DONE == 0 && start.elapsed().as_secs_f64() < limit.min(1.5) {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            Some(QueuedWaveBuffer { data, header })
+        }
+    }
+
+    fn finished(&self, buffer: &QueuedWaveBuffer) -> bool {
+        buffer.header.dwFlags & WHDR_DONE != 0
+    }
+
+    fn unprepare(&self, mut buffer: QueuedWaveBuffer) {
+        unsafe {
             let _ = windows::Win32::Media::Audio::waveOutUnprepareHeader(
                 self.handle,
-                &mut hdr,
+                &mut *buffer.header,
                 std::mem::size_of::<WAVEHDR>() as u32,
             );
         }
+        // Keep the PCM allocation alive through waveOutUnprepareHeader.
+        drop(buffer);
     }
 }
 
@@ -182,9 +207,28 @@ impl AudioThread {
             .stack_size(4 * 1024 * 1024)
             .spawn(move || {
                 let mut wo: Option<WaveOut> = None;
-                while let Ok(cmd) = rx.recv() {
-                    match cmd {
-                        AudioCmd::Play(bytes) => {
+                let mut queued: std::collections::VecDeque<QueuedWaveBuffer> =
+                    std::collections::VecDeque::new();
+                let mut pending: std::collections::VecDeque<Vec<u8>> =
+                    std::collections::VecDeque::new();
+                loop {
+                    // Retire completed headers, then immediately submit waiting PCM. Keeping
+                    // several waveOut buffers queued avoids a gap at every ~100 ms boundary.
+                    if let Some(w) = wo.as_ref() {
+                        while queued.front().is_some_and(|b| w.finished(b)) {
+                            if let Some(done) = queued.pop_front() {
+                                w.unprepare(done);
+                            }
+                        }
+                        while queued.len() < 4 {
+                            let Some(bytes) = pending.pop_front() else { break };
+                            if let Some(buffer) = w.queue(bytes) {
+                                queued.push_back(buffer);
+                            }
+                        }
+                    }
+                    match rx.recv_timeout(std::time::Duration::from_millis(2)) {
+                        Ok(AudioCmd::Play(bytes)) => {
                             if bytes.is_empty() {
                                 continue;
                             }
@@ -192,21 +236,35 @@ impl AudioThread {
                                 wo = WaveOut::open(rate, channels).ok();
                             }
                             if let Some(w) = wo.as_ref() {
-                                w.write_and_wait(&bytes);
+                                if queued.len() < 4 {
+                                    if let Some(buffer) = w.queue(bytes) {
+                                        queued.push_back(buffer);
+                                    }
+                                } else {
+                                    pending.push_back(bytes);
+                                }
                             }
                         }
-                        AudioCmd::Stop => {
+                        Ok(AudioCmd::Stop) => {
                             if let Some(w) = wo.as_ref() {
                                 w.reset();
+                                while let Some(buffer) = queued.pop_front() {
+                                    w.unprepare(buffer);
+                                }
                             }
+                            pending.clear();
                         }
-                        AudioCmd::Shutdown => {
+                        Ok(AudioCmd::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                             if let Some(w) = wo.take() {
                                 w.reset();
+                                while let Some(buffer) = queued.pop_front() {
+                                    w.unprepare(buffer);
+                                }
                                 drop(w);
                             }
                             break;
                         }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     }
                 }
             })
