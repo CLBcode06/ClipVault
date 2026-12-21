@@ -953,7 +953,13 @@ impl Engine {
     ) {
         let s = self.active_settings();
         let mut current_target = initial_target;
+        crate::log::info(format!(
+            "Replay worker [encoded]: entered; target='{}' process='{}' hwnd={} fps={:?} mode={:?} bitrate={} out={}x{}",
+            current_target.title, current_target.process, current_target.hwnd, fps, mode, bitrate, out_w, out_h
+        ));
+        crate::log::info("Replay worker [encoded]: constructing capture backend");
         let mut capture = Self::open_replay_capture(&current_target, &s, &mode);
+        crate::log::info("Replay worker [encoded]: capture backend constructed; entering frame loop");
         let nominal_fps = fps.nominal().unwrap_or(60).max(1);
         let chunk_frames = (crate::audio::SAMPLE_RATE / nominal_fps).max(1) as usize;
         let mut pcm_f32: Vec<f32> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
@@ -968,6 +974,11 @@ impl Engine {
         let mut since_target_check = 0u32;
         let _ = (out_w, out_h);
         let mut sequence_header = video_enc.sequence_header().to_vec();
+        let mut first_capture = true;
+        let mut first_audio_chunk = true;
+        let mut last_health_log = std::time::Instant::now();
+        let mut captured_frames = 0u64;
+        let mut capture_errors = 0u64;
         loop {
             let still_current = crate::sync::lock(&self.replay_encoded_buffer)
                 .as_ref()
@@ -1085,7 +1096,34 @@ impl Engine {
             }
             // Capture first, then stamp the interval at the instant the frame is available.
             // This includes time spent blocked in the capture API in the matching audio packet.
+            if first_capture {
+                crate::log::info("Replay worker [encoded]: first frame acquisition begin");
+            }
+            let capture_started = std::time::Instant::now();
             let captured = capture.grab();
+            let capture_elapsed = capture_started.elapsed();
+            match &captured {
+                Ok(frame) => {
+                    captured_frames = captured_frames.saturating_add(1);
+                    if first_capture {
+                        crate::log::info(format!(
+                            "Replay worker [encoded]: first frame acquired {}x{} stride={} bytes={} in {:.1} ms",
+                            frame.width, frame.height, frame.stride, frame.bgra.len(),
+                            capture_elapsed.as_secs_f64() * 1000.0
+                        ));
+                    }
+                }
+                Err(error) => {
+                    capture_errors = capture_errors.saturating_add(1);
+                    if first_capture {
+                        crate::log::error(format!(
+                            "Replay worker [encoded]: first frame acquisition failed after {:.1} ms: {error:#}",
+                            capture_elapsed.as_secs_f64() * 1000.0
+                        ));
+                    }
+                }
+            }
+            first_capture = false;
             let now_us = clock_start
                 .elapsed()
                 .saturating_sub(paused_total)
@@ -1100,7 +1138,19 @@ impl Engine {
                 elapsed_us
             });
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
+            if first_audio_chunk {
+                crate::log::info(format!(
+                    "Replay worker [encoded]: first audio chunk begin (requested_frames={want_frames})"
+                ));
+            }
             a.next_chunk_into(want_frames, &mut pcm_f32);
+            if first_audio_chunk {
+                crate::log::info(format!(
+                    "Replay worker [encoded]: first audio chunk complete (samples={})",
+                    pcm_f32.len()
+                ));
+                first_audio_chunk = false;
+            }
             pcm16.clear();
             pcm16.extend(
                 pcm_f32
@@ -1157,7 +1207,20 @@ impl Engine {
                 }
                 // Encode video. The encoder's own timestamps are kept (they are monotonic and
                 // already account for reordering); the ring rebases them when drained.
+                let encode_started = std::time::Instant::now();
                 let encoded = video_enc.encode_at(&f.bgra, f.stride, pts_100ns);
+                if captured_frames == 1 {
+                    match &encoded {
+                        Ok(samples) => crate::log::info(format!(
+                            "Replay worker [encoded]: first video encode complete (output_samples={}, elapsed_ms={:.1})",
+                            samples.len(), encode_started.elapsed().as_secs_f64() * 1000.0
+                        )),
+                        Err(error) => crate::log::error(format!(
+                            "Replay worker [encoded]: first video encode failed after {:.1} ms: {error:#}",
+                            encode_started.elapsed().as_secs_f64() * 1000.0
+                        )),
+                    }
+                }
                 // Hardware encoders deliver the SPS/PPS only after the first stream-change
                 // negotiation, so keep the ring's codec config in sync with the encoder.
                 if video_enc.sequence_header() != sequence_header.as_slice() {
@@ -1267,6 +1330,14 @@ impl Engine {
                 // Advance the audio clock only after this frame/audio interval was
                 // submitted, so a dropped capture frame is included in the next interval.
                 last_pts_us = now_us.max(1);
+            }
+            if last_health_log.elapsed() >= Duration::from_secs(5) {
+                crate::log::info(format!(
+                    "Replay worker [encoded] health: frames_acquired={} capture_errors={} encoder='{}' hardware={} elapsed_s={:.1}",
+                    captured_frames, capture_errors, video_enc.name(), video_enc.is_hardware(),
+                    clock_start.elapsed().as_secs_f64()
+                ));
+                last_health_log = std::time::Instant::now();
             }
             // Pace against the start of the capture/encode cycle. Sleeping a full frame
             // interval after the work made the real cadence slower than the configured FPS
