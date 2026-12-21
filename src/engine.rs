@@ -644,7 +644,7 @@ impl Engine {
         let engine = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("clipvault-replay-start".into())
-            .stack_size(8 * 1024 * 1024)
+            .stack_size(32 * 1024 * 1024)
             .spawn(move || {
                 struct Reset<'a>(&'a AtomicBool);
                 impl Drop for Reset<'_> {
@@ -739,8 +739,6 @@ impl Engine {
         crate::log::info(format!(
             "Replay startup: encoder dimensions derived from first captured frame: {out_w}x{out_h}"
         ));
-        drop(preflight_frame);
-        drop(preflight_capture);
         if !self.replay_allowed_for(&self.active_target()) {
             crate::log::info(
                 "Replay startup cancelled: foreground target changed during capture preflight",
@@ -821,24 +819,15 @@ impl Engine {
                 self.replay_started_ms
                     .store(now_millis().max(0) as u64, Ordering::Relaxed);
                 self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
-                let engine = Arc::clone(self);
                 self.replay_workers.fetch_add(1, Ordering::AcqRel);
-                let guard_engine = Arc::clone(&engine);
-                let spawned = std::thread::Builder::new()
-                    .name("clipvault-replay".into())
-                    .stack_size(32 * 1024 * 1024)
-                    .spawn(move || {
-                        let _worker_guard = ReplayWorkerGuard(guard_engine);
-                        engine.replay_loop_encoded(
-                            buffer, audio, target, rect, fps, mode, video_enc, audio_enc, out_w,
-                            out_h, bitrate,
-                        );
-                    });
-                if let Err(e) = spawned {
-                    self.replay_workers.fetch_sub(1, Ordering::AcqRel);
-                    crate::log::error(format!("Replay buffer could not start: {e}"));
-                    self.set_status(format!("Replay buffer could not start: {e}"));
-                }
+                let _worker_guard = ReplayWorkerGuard(Arc::clone(self));
+                crate::log::info(
+                    "Replay startup: handing the preflight capture backend and first frame directly to the encoded replay loop",
+                );
+                Arc::clone(self).replay_loop_encoded(
+                    buffer, audio, target, rect, fps, mode, video_enc, audio_enc, out_w, out_h,
+                    bitrate, preflight_capture, preflight_frame,
+                );
                 return;
             }
             Ok((video_enc, _)) => {
@@ -886,21 +875,14 @@ impl Engine {
         self.replay_started_ms
             .store(now_millis().max(0) as u64, Ordering::Relaxed);
         self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
-        let engine = Arc::clone(self);
         self.replay_workers.fetch_add(1, Ordering::AcqRel);
-        let guard_engine = Arc::clone(&engine);
-        let spawned = std::thread::Builder::new()
-            .name("clipvault-replay".into())
-            .stack_size(32 * 1024 * 1024)
-            .spawn(move || {
-                let _worker_guard = ReplayWorkerGuard(guard_engine);
-                engine.replay_loop(buffer, audio, target, rect, fps, mode);
-            });
-        if let Err(e) = spawned {
-            self.replay_workers.fetch_sub(1, Ordering::AcqRel);
-            crate::log::error(format!("Replay buffer could not start: {e}"));
-            self.set_status(format!("Replay buffer could not start: {e}"));
-        }
+        let _worker_guard = ReplayWorkerGuard(Arc::clone(self));
+        crate::log::info(
+            "Replay startup: handing the preflight capture backend and first frame directly to the JPEG replay loop",
+        );
+        Arc::clone(self).replay_loop(
+            buffer, audio, target, rect, fps, mode, preflight_capture, preflight_frame,
+        );
     }
 
     fn replay_loop(
@@ -911,6 +893,8 @@ impl Engine {
         _rect: RECT,
         fps: crate::capture_mode::FpsSetting,
         mode: crate::capture_mode::ModeConfig,
+        mut capture: capture::ReplayCapture,
+        initial_frame: capture::Frame,
     ) {
         let s = self.active_settings();
         let mut current_target = initial_target;
@@ -918,8 +902,9 @@ impl Engine {
             "Replay worker: starting target='{}' process='{}' fps={:?} resolution={:?} direct_capture={} encoder={}",
             current_target.title, current_target.process, fps, mode, s.direct_capture, s.encoder
         ));
-        let mut capture = Self::open_replay_capture(&current_target, &s, &mode);
-        crate::log::info("Replay worker: initial capture backend constructed");
+        crate::log::info(
+            "Replay worker: using preflight capture backend; no second device/pool initialisation",
+        );
         let nominal_fps = fps.nominal().unwrap_or(60).max(1);
         let chunk_frames = (crate::audio::SAMPLE_RATE / nominal_fps).max(1) as usize;
         let mut since_target_check = 0u32;
@@ -929,6 +914,7 @@ impl Engine {
         // Keep the last raw frame for static-screen repeats and error recovery; raw BGRA is only
         // retained for one frame, not the whole buffer.
         let mut last_frame: Option<capture::Frame> = None;
+        let mut pending_initial_frame = Some(initial_frame);
         let mut first_capture = true;
         let unlimited = matches!(fps, crate::capture_mode::FpsSetting::Unlimited);
         // Temporal target checks run roughly once a second at any frame rate (Unlimited would
@@ -1087,7 +1073,10 @@ impl Engine {
             crate::sync::lock(&buffer).mark_capture_started();
             // Timestamp after capture returns so a slow Desktop Duplication/WGC grab is included
             // in this interval rather than shifting its audio into the following video packet.
-            let captured = capture.grab();
+            let captured = match pending_initial_frame.take() {
+                Some(frame) => Ok(frame),
+                None => capture.grab(),
+            };
             if first_capture && captured.is_err() {
                 let reason = captured
                     .as_ref()
@@ -1200,6 +1189,8 @@ impl Engine {
         out_w: u32,
         out_h: u32,
         bitrate: u32,
+        mut capture: capture::ReplayCapture,
+        initial_frame: capture::Frame,
     ) {
         let s = self.active_settings();
         let mut current_target = initial_target;
@@ -1207,16 +1198,15 @@ impl Engine {
             "Replay worker [encoded]: entered; target='{}' process='{}' hwnd={} fps={:?} mode={:?} bitrate={} out={}x{}",
             current_target.title, current_target.process, current_target.hwnd, fps, mode, bitrate, out_w, out_h
         ));
-        crate::log::info("Replay worker [encoded]: constructing capture backend");
-        let mut capture = Self::open_replay_capture(&current_target, &s, &mode);
         crate::log::info(
-            "Replay worker [encoded]: capture backend constructed; entering frame loop",
+            "Replay worker [encoded]: using preflight capture backend; no second device/pool initialisation",
         );
         let nominal_fps = fps.nominal().unwrap_or(60).max(1);
         let chunk_frames = (crate::audio::SAMPLE_RATE / nominal_fps).max(1) as usize;
         let mut pcm_f32: Vec<f32> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
         let mut pcm16: Vec<i16> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
         let mut last_frame: Option<capture::Frame> = None;
+        let mut pending_initial_frame = Some(initial_frame);
         let unlimited = matches!(fps, crate::capture_mode::FpsSetting::Unlimited);
         let target_check_frames = nominal_fps.max(1);
         let clock_start = std::time::Instant::now();
@@ -1398,7 +1388,10 @@ impl Engine {
                 crate::log::info("Replay worker [encoded]: first frame acquisition begin");
             }
             let capture_started = std::time::Instant::now();
-            let captured = capture.grab();
+            let captured = match pending_initial_frame.take() {
+                Some(frame) => Ok(frame),
+                None => capture.grab(),
+            };
             let capture_elapsed = capture_started.elapsed();
             match &captured {
                 Ok(frame) => {
