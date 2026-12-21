@@ -124,13 +124,12 @@ executable or installer to Microsoft's
 
 ## `--self-test` reports live_clip failed or times out
 
-This is a known limitation of the automated self-test script in 0.5.1: its live-recording check
-starts unlimited-duration F9 recording and waits for a finalized clip, but does not issue the
-second F9 stop itself. It can therefore time out while the recording is still running and leave
-later replay checks incomplete. This does not by itself mean manual F9 recording is broken; check
-manual F9 stop/save behavior and the log. The unit test suite and Windows CI still run and pass
-independently. Do not treat a self-test failure as proof that every capture path is validated or
-as a substitute for manual testing.
+The v0.5.2 development branch fixes the automated F9 sequence: it waits for recording startup,
+records briefly, sends the second F9 toggle to stop, and waits for a newly finalised clip. This
+change still needs a successful Windows `--self-test` run to validate it end to end. The test
+also checks the saved F8 replay duration against elapsed wall-clock time; encoder identity and
+hardware/software reporting remain tracked work. A self-test is not a substitute for manual
+gameplay testing or real-world A/V synchronisation checks.
 
 ## A recording was interrupted (crash or power loss)
 
