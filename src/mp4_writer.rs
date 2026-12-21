@@ -135,6 +135,28 @@ fn audio_specific_config(blob: &[u8]) -> Result<Vec<u8>> {
     bail!("Media Foundation AAC user data did not contain AAC-LC 48-kHz stereo AudioSpecificConfig")
 }
 
+fn timestamps_in_order(values: impl Iterator<Item = i64>) -> bool {
+    let mut previous = None;
+    for value in values {
+        if previous.is_some_and(|p| value <= p) { return false; }
+        previous = Some(value);
+    }
+    true
+}
+
+fn sample_offsets(start: u64, samples: &[Sample]) -> Result<Vec<u32>> {
+    let mut cursor = start;
+    let mut offsets = Vec::with_capacity(samples.len());
+    for sample in samples {
+        ensure!(cursor <= u32::MAX as u64, "MP4 chunk offset exceeds 4 GiB");
+        offsets.push(cursor as u32);
+        cursor = cursor.checked_add(sample.data.len() as u64)
+            .ok_or_else(|| anyhow!("MP4 chunk offset overflow"))?;
+    }
+    ensure!(cursor <= u32::MAX as u64, "MP4 chunk offset exceeds 4 GiB");
+    Ok(offsets)
+}
+
 fn compress_runs(values: &[u32]) -> Vec<(u32,u32)> {
     let mut runs = Vec::new();
     for &v in values {
@@ -302,12 +324,10 @@ where F: FnMut(u32) {
     ensure!(drain.video_codec.to_ascii_lowercase().contains("h264"),"direct MP4 writer only supports H.264");
     let first_key=drain.video.iter().position(|s|s.keyframe).ok_or_else(||anyhow!("no H.264 sync sample"))?;
     ensure!(first_key==0,"drained H.264 clip does not start on a keyframe");
-    for pair in drain.video.windows(2) {
-        ensure!(pair[1].pts_100ns>pair[0].pts_100ns,"H.264 presentation timestamps are reordered (B-frame/duplicate timestamps); using Media Foundation fallback");
-    }
-    for pair in drain.audio.windows(2) {
-        ensure!(pair[1].pts_100ns>pair[0].pts_100ns,"AAC timestamps are not strictly increasing");
-    }
+    ensure!(timestamps_in_order(drain.video.iter().map(|s|s.pts_100ns)),
+        "H.264 presentation timestamps are reordered (B-frame/duplicate timestamps); using Media Foundation fallback");
+    ensure!(timestamps_in_order(drain.audio.iter().map(|s|s.pts_100ns)),
+        "AAC timestamps are not strictly increasing");
     let first_video=drain.video.first().unwrap();
     let avcc=avcc_from_header_or_sample(&drain.sequence_header,&first_video.data)?;
     let asc=if drain.audio.is_empty(){Vec::new()}else{audio_specific_config(&drain.audio_user_data)?};
@@ -332,12 +352,8 @@ where F: FnMut(u32) {
     let moov0=build_moov(&samples,drain.video.len(),drain.audio.len(),&avcc,&asc,drain,&zero_offsets)?;
     let mdat_start=(ftyp.len()+moov0.len()+8) as u64;
     ensure!(mdat_start+media_bytes<=u32::MAX as u64,"MP4 chunk offset exceeds 4 GiB; use Media Foundation fallback");
-    let mut cursor=mdat_start as u32;
-    let mut offsets=Vec::with_capacity(samples.len());
-    for s in &mut samples {
-        s.offset=cursor; offsets.push(cursor);
-        cursor=cursor.checked_add(s.data.len() as u32).ok_or_else(||anyhow!("MP4 offset overflow"))?;
-    }
+    let offsets=sample_offsets(mdat_start,&samples)?;
+    for (sample, offset) in samples.iter_mut().zip(&offsets) { sample.offset=*offset; }
     let moov=build_moov(&samples,drain.video.len(),drain.audio.len(),&avcc,&asc,drain,&offsets)?;
     ensure!(moov.len()==moov0.len(),"MP4 moov size changed while resolving offsets");
     if let Some(parent)=path.parent(){std::fs::create_dir_all(parent)?;}
@@ -366,9 +382,20 @@ mod tests {
     #[test] fn stts_coalesces_equal_durations(){let b=make_stts(&[10,10,20]).unwrap();assert_eq!(u32::from_be_bytes(b[12..16].try_into().unwrap()),2);assert_eq!(u32::from_be_bytes(b[16..20].try_into().unwrap()),2);assert_eq!(u32::from_be_bytes(b[20..24].try_into().unwrap()),10);}
     #[test] fn keyframe_table_is_one_based(){let b=make_stss(&[1,4]).unwrap();assert_eq!(u32::from_be_bytes(b[12..16].try_into().unwrap()),2);assert_eq!(u32::from_be_bytes(b[16..20].try_into().unwrap()),1);assert_eq!(u32::from_be_bytes(b[20..24].try_into().unwrap()),4);}
     #[test] fn aac_user_data_accepts_raw_and_mf_header(){let asc=[0x11,0x90];assert_eq!(audio_specific_config(&asc).unwrap(),asc);let mut blob=vec![0;12];blob.extend_from_slice(&asc);assert_eq!(audio_specific_config(&blob).unwrap(),asc);}
-    #[test] fn rejects_reordered_video_pts(){let mut d=sample_drain();d.video.swap(0,1);assert!(write_encoded_drain(Path::new("never-created.mp4"),&d, |_|{}).is_err());}
-    fn sample_drain()->EncodedDrain {
-        use crate::replay_encoded::EncodedSample;
-        EncodedDrain{video:vec![EncodedSample{data:vec![0,0,0,1,0x65,1],pts_100ns:0,keyframe:true},EncodedSample{data:vec![0,0,0,1,0x41,2],pts_100ns:333333,keyframe:false}],audio:vec![],seconds:0.03,fps:30,width:640,height:480,video_codec:"H264".into(),sequence_header:vec![1,0x42,0,0x1e,0xff,0xe1,0,4,0x67,0x42,0,0x1e,1,0,2,0x68,0xce],audio_user_data:vec![],memory:None,charged:0}
+    #[test] fn rejects_reordered_video_pts(){assert!(!timestamps_in_order([0,333333,222222].into_iter()));}
+    #[test] fn sample_offsets_follow_interleaved_mdat_layout(){
+        let samples=vec![
+            Sample{data:vec![1,2,3],pts:0,duration:1,sync:true,track:Track::Video,offset:0},
+            Sample{data:vec![4,5],pts:1,duration:1,sync:true,track:Track::Audio,offset:0},
+        ];
+        assert_eq!(sample_offsets(100,&samples).unwrap(),vec![100,103]);
+    }
+    #[test] fn durations_are_retained_in_stts(){
+        let b=make_stts(&[333333,333333,500000]).unwrap();
+        assert_eq!(u32::from_be_bytes(b[12..16].try_into().unwrap()),2);
+        assert_eq!(u32::from_be_bytes(b[16..20].try_into().unwrap()),2);
+        assert_eq!(u32::from_be_bytes(b[20..24].try_into().unwrap()),333333);
+        assert_eq!(u32::from_be_bytes(b[24..28].try_into().unwrap()),1);
+        assert_eq!(u32::from_be_bytes(b[28..32].try_into().unwrap()),500000);
     }
 }
