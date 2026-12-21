@@ -6174,7 +6174,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             ly,
             col_w - d.sc(10),
             "Clip on any target",
-            "Allow F8 replay clipping on desktop, apps and browsers (default: games only)",
+            "Allow F8 on any app; otherwise only recognized games. Mark this app as a game from Home.",
             draft.clip_any_target,
             6,
         );
