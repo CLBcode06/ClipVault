@@ -1066,11 +1066,13 @@ fn start_folder_picker(st: &mut AppState) {
     st.folder_picker_open = true;
     st.toast("Opening folder picker…");
     st.invalidate();
-    let hwnd = st.hwnd;
+    // HWND wraps a raw pointer and is not Send; pass its integer handle across threads.
+    let hwnd_value = st.hwnd.0 as usize;
     let spawn = std::thread::Builder::new()
         .name("clipvault-folder-picker".into())
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
+            let hwnd = HWND(hwnd_value as *mut std::ffi::c_void);
             crate::log::info("Library folder picker: initialising COM STA");
             let com_result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             let result = if com_result.is_ok() {
