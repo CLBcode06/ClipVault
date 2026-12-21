@@ -3449,6 +3449,59 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_ENGINE_ACTION_DONE => {
+            let payload = lparam.0 as *mut (
+                EngineAction,
+                Snapshot,
+                std::result::Result<String, String>,
+            );
+            if !payload.is_null() {
+                let (action, snapshot, result) = unsafe { *Box::from_raw(payload) };
+                with_state(|st| {
+                    st.refresh_with_snapshot(snapshot);
+                    match (action, result) {
+                        (EngineAction::SaveSettings(_), Ok(message)) => {
+                            st.settings_draft = None;
+                            st.settings_dirty = false;
+                            st.hover_player = None;
+                            st.hover_preview_last_tick = std::time::Instant::now();
+                            st.reset_editable_fields();
+                            register_hotkeys(st);
+                            st.toast(message);
+                        }
+                        (EngineAction::SaveSettings(_), Err(error)) => {
+                            st.error(error);
+                        }
+                        (EngineAction::SwitchRoot(root), Ok(message)) => {
+                            if let Some(field) = st.fields.get_mut(&FieldKey::LibraryRoot) {
+                                field.buffer = root.to_string_lossy().to_string();
+                            }
+                            st.thumbs.clear();
+                            st.toast(message);
+                        }
+                        (EngineAction::SwitchRoot(_), Err(error)) => {
+                            if let Some(field) = st.fields.get_mut(&FieldKey::LibraryRoot) {
+                                field.buffer = st.snapshot.root.clone();
+                            }
+                            st.error(error);
+                        }
+                        (EngineAction::RemoveItem(id), Ok(message)) => {
+                            st.thumbs.remove(&id);
+                            st.toast(message);
+                        }
+                        (EngineAction::RemoveItem(_), Err(error)) => st.error(error),
+                        (EngineAction::Favorite(_, _), Ok(message))
+                        | (EngineAction::MarkTargetAsGame, Ok(message))
+                        | (EngineAction::ResetCatalog, Ok(message)) => st.toast(message),
+                        (EngineAction::Favorite(_, _), Err(error))
+                        | (EngineAction::MarkTargetAsGame, Err(error))
+                        | (EngineAction::ResetCatalog, Err(error)) => st.error(error),
+                    }
+                    st.invalidate();
+                });
+            }
+            LRESULT(0)
+        }
         WM_SCREENSHOT_DONE => {
             let payload = lparam.0 as *mut (Snapshot, Result<MediaItem, String>);
             if !payload.is_null() {
