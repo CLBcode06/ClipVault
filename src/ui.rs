@@ -274,6 +274,13 @@ pub struct AppState {
     player: Option<(String, PlayerState)>,
     /// Muted, lightweight player used only while a clip card is hovered.
     hover_player: Option<(String, crate::player::ClipPlayer)>,
+    /// Clip currently under the pointer; opening is delayed until hover settles.
+    hover_requested: Option<String>,
+    hover_request_since: std::time::Instant,
+    /// Media Foundation open runs off the window thread; the timer adopts completed players.
+    hover_open_rx: Option<
+        std::sync::mpsc::Receiver<(String, Result<crate::player::ClipPlayer, String>)>,
+    >,
     hover_preview_last_tick: std::time::Instant,
     hit_clip: Option<i32>,
     clip_top: i32,
@@ -894,6 +901,9 @@ impl AppState {
             exit_requested: false,
             player: None,
             hover_player: None,
+            hover_requested: None,
+            hover_request_since: std::time::Instant::now(),
+            hover_open_rx: None,
             hover_preview_last_tick: std::time::Instant::now(),
             hit_clip: None,
             clip_top: 0,
@@ -3167,6 +3177,55 @@ unsafe extern "system" fn wnd_proc(
                 if pending > 0 && st.tab != Tab::Settings && st.selected.is_none() {
                     spawn_thumbs(st);
                 }
+                // Adopt a completed preview open without ever waiting on Media Foundation here.
+                if let Some(rx) = st.hover_open_rx.take() {
+                    match rx.try_recv() {
+                        Ok((id, Ok(mut preview))) if st.hover_requested.as_deref() == Some(&id) => {
+                            crate::log::info(format!(
+                                "Hover preview opened at {} FPS for {}",
+                                st.snapshot.settings.preview_fps, id
+                            ));
+                            preview.set_playing(true);
+                            st.hover_preview_last_tick = std::time::Instant::now();
+                            st.hover_player = Some((id, preview));
+                        }
+                        Ok((_id, _result)) => {}
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            st.hover_open_rx = Some(rx);
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                    }
+                }
+                // Debounce pointer movement so scrolling across cards does not launch a
+                // burst of expensive Media Foundation opens. The open itself is off-thread.
+                if st.hover_requested.is_some()
+                    && st.hover_player.is_none()
+                    && st.hover_open_rx.is_none()
+                    && st.hover_request_since.elapsed() >= std::time::Duration::from_millis(300)
+                {
+                    let id = st.hover_requested.clone().unwrap_or_default();
+                    if let Some(item) = st.snapshot.library.items.iter().find(|i| {
+                        i.id == id && i.kind == "clip" && i.exists
+                    }) {
+                        let path = st.item_path(item);
+                        let fps = st.snapshot.settings.preview_fps;
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let worker_id = id.clone();
+                        if std::thread::Builder::new()
+                            .name("clipvault-hover-open".into())
+                            .spawn(move || {
+                                let result = crate::player::ClipPlayer::open_silent(&path, fps)
+                                    .map_err(|e| format!("{e:#}"));
+                                let _ = tx.send((worker_id, result));
+                            })
+                            .is_ok()
+                        {
+                            st.hover_open_rx = Some(rx);
+                        }
+                    }
+                    // Do not retry a failed thread spawn every timer tick.
+                    st.hover_request_since = std::time::Instant::now();
+                }
                 let preview_interval = std::time::Duration::from_secs_f64(
                     1.0 / st.snapshot.settings.preview_fps.clamp(10, 30) as f64,
                 );
@@ -3323,32 +3382,13 @@ unsafe extern "system" fn wnd_proc(
                         Action::HoverPreview(id) => Some(id.clone()),
                         _ => None,
                     });
-                let current = st.hover_player.as_ref().map(|(id, _)| id.clone());
-                if wanted != current {
+                // Do not open Media Foundation readers in WM_MOUSEMOVE. Record the desired
+                // card only; the background UI timer debounces and opens it on a worker.
+                if wanted != st.hover_requested {
+                    st.hover_requested = wanted;
                     st.hover_player = None;
-                    if let Some(id) = wanted {
-                        if let Some(item) = st
-                            .snapshot
-                            .library
-                            .items
-                            .iter()
-                            .find(|i| i.id == id && i.kind == "clip" && i.exists)
-                        {
-                            let path = st.item_path(item);
-                            if let Ok(mut preview) = crate::player::ClipPlayer::open_silent(
-                                &path,
-                                st.snapshot.settings.preview_fps,
-                            ) {
-                                crate::log::info(format!(
-                                    "Hover preview opened at {} FPS for {}",
-                                    st.snapshot.settings.preview_fps, id
-                                ));
-                                preview.set_playing(true);
-                                st.hover_preview_last_tick = std::time::Instant::now();
-                                st.hover_player = Some((id, preview));
-                            }
-                        }
-                    }
+                    st.hover_open_rx = None;
+                    st.hover_request_since = std::time::Instant::now();
                 }
                 if prev != st.hover {
                     if st.engine.snapshot().recording {
@@ -3364,6 +3404,9 @@ unsafe extern "system" fn wnd_proc(
             with_state(|st| {
                 st.hover = None;
                 st.hover_player = None;
+                st.hover_requested = None;
+                st.hover_open_rx = None;
+                st.hover_request_since = std::time::Instant::now();
                 st.hover_preview_last_tick = std::time::Instant::now();
                 st.invalidate();
             });
