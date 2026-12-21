@@ -386,11 +386,11 @@ fn probe_candidate<T>(
 }
 
 impl VideoEncoder {
-    /// Create an encoder for `width` x `height` (already 16-aligned by the caller).
+    /// Create an encoder for an even-sized NV12 frame. Odd dimensions are padded, not cropped.
     pub fn new(width: u32, height: u32, fps: u32, bitrate: u32, prefer_h264: bool) -> Result<Self> {
         crate::encoder::init_media()?;
-        let width = (width & !15).max(16);
-        let height = (height & !15).max(16);
+        let width = width.max(2).saturating_add(width % 2);
+        let height = height.max(2).saturating_add(height % 2);
         let fps = fps.max(1);
         let _ = prefer_h264; // the replay ring stores H.264; software falls back to H.264 too
         unsafe {
