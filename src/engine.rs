@@ -934,6 +934,7 @@ impl Engine {
         let writer_generation = Arc::new(AtomicU64::new(0));
         let worker_generation = writer_generation.clone();
         let mut frame_generation = 0u64;
+        let mut first_loop_diagnostics = true;
         let frame_writer = std::thread::Builder::new()
             .name("clipvault-replay-jpeg".into())
             .stack_size(16 * 1024 * 1024)
@@ -951,6 +952,11 @@ impl Engine {
             .ok();
         loop {
             // The engine owns this buffer only while this Arc is the current one.
+            if first_loop_diagnostics {
+                crate::log::info(
+                    "Replay worker [JPEG]: waiting to check replay-buffer ownership mutex",
+                );
+            }
             let ownership_wait = std::time::Instant::now();
             let still_current = crate::sync::lock(&self.replay_buffer)
                 .as_ref()
@@ -970,6 +976,11 @@ impl Engine {
             }
             // Preserve the previous game buffer briefly while focus is on another app.
             // Do not append desktop frames/audio during this grace period.
+            if first_loop_diagnostics {
+                crate::log::info(
+                    "Replay worker [JPEG]: waiting to check foreground-target mutex",
+                );
+            }
             let target_wait = std::time::Instant::now();
             let foreground_target = crate::sync::lock(&self.target).clone();
             if target_wait.elapsed() >= Duration::from_millis(100) {
@@ -978,6 +989,8 @@ impl Engine {
                     target_wait.elapsed().as_secs_f64() * 1000.0
                 ));
             }
+            first_loop_diagnostics = false;
+            first_loop_diagnostics = false;
             if !self.replay_allowed_for(&foreground_target) {
                 if paused_at.is_none() {
                     crate::log::info(format!(
@@ -1211,7 +1224,13 @@ impl Engine {
         let mut first_video_encode_logged = false;
         let mut encoded_video_samples = 0u64;
         let mut last_video_output = std::time::Instant::now();
+        let mut first_loop_diagnostics = true;
         loop {
+            if first_loop_diagnostics {
+                crate::log::info(
+                    "Replay worker [encoded]: waiting to check replay-buffer ownership mutex",
+                );
+            }
             let ownership_wait = std::time::Instant::now();
             let still_current = crate::sync::lock(&self.replay_encoded_buffer)
                 .as_ref()
@@ -1231,6 +1250,11 @@ impl Engine {
             }
             // Keep the last game footage during a short alt-tab grace period. The
             // foreground application must not be appended to the previous game's buffer.
+            if first_loop_diagnostics {
+                crate::log::info(
+                    "Replay worker [encoded]: waiting to check foreground-target mutex",
+                );
+            }
             let target_wait = std::time::Instant::now();
             let foreground_target = crate::sync::lock(&self.target).clone();
             if target_wait.elapsed() >= Duration::from_millis(100) {
