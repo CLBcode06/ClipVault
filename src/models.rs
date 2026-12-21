@@ -214,13 +214,6 @@ impl Settings {
             || self.clip_any_target != other.clip_any_target
     }
 
-    /// Whether F8 replay clipping is allowed for a foreground target: always for a game,
-    /// otherwise only when the user enabled `clip_any_target`. Live recording (F9) is never
-    /// gated by this.
-    pub fn replay_allowed(&self, is_game: bool) -> bool {
-        is_game || self.clip_any_target
-    }
-
     /// Quality-preset factor applied to a bitrate: Low 0.5x, Medium 0.75x, High 1x, Ultra 1.5x.
     pub fn quality_factor(&self) -> f64 {
         match self.quality.as_str() {
@@ -289,16 +282,8 @@ mod tests {
     }
 
     #[test]
-    fn clipping_is_gated_to_games_unless_the_setting_allows_any_target() {
-        // Default: off. A game target may clip; desktop/apps/browsers may not.
-        let s = Settings::default();
-        assert!(!s.clip_any_target);
-        assert!(s.replay_allowed(true));
-        assert!(!s.replay_allowed(false));
-        // Opt-in setting: clipping is then allowed anywhere on screen.
-        let mut s = s;
-        s.clip_any_target = true;
-        assert!(s.replay_allowed(false));
+    fn clip_any_target_is_off_by_default_and_for_legacy_settings() {
+        assert!(!Settings::default().clip_any_target);
         // An old settings.json without the key loads it as false (serde default).
         let old: Settings =
             serde_json::from_str(r#"{"storage_limit_gb":40,"max_clip_seconds":30,"fps":60}"#)
