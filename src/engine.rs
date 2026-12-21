@@ -1177,7 +1177,9 @@ impl Engine {
                 }
                 Err(error) => {
                     let detail = format!("{error:#}");
-                    if detail.contains("No new frame is currently available from Windows Graphics Capture") {
+                    if detail.contains(
+                        "No new frame is currently available from Windows Graphics Capture",
+                    ) {
                         // WGC is update-driven. A tick without a new compositor frame is
                         // normal when the target presents below the requested replay rate;
                         // the previous frame is reused to keep the output timeline constant.
@@ -1526,8 +1528,7 @@ impl Engine {
                     "F8: replay clip preparation finished (save_started={started})"
                 ));
                 engine.post_refresh();
-            })
-        {
+            }) {
             Ok(_) => true,
             Err(e) => {
                 crate::log::error(format!("Could not start F8 replay request thread: {e}"));
