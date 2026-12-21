@@ -395,7 +395,7 @@ mod tests {
     #[test] fn sample_offsets_follow_interleaved_mdat_layout(){
         let samples=vec![
             Sample{data:vec![1,2,3],pts:0,duration:1,sync:true,track:Track::Video},
-            Sample{data:vec![4,5],pts:1,duration:1,sync:true,track:Track::Audio,offset:0},
+            Sample{data:vec![4,5],pts:1,duration:1,sync:true,track:Track::Audio},
         ];
         assert_eq!(sample_offsets(100,&samples).unwrap(),vec![100,103]);
     }
