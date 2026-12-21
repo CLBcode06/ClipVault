@@ -244,7 +244,9 @@ impl Engine {
         if crate::sync::lock(&self.recording).is_some()
             || self.recording_starting.load(Ordering::Acquire)
         {
-            // Live recording owns the capture pipeline; the replay buffer stays paused.
+            // Live recording owns the capture pipeline; a later replay start must earn a
+            // completely fresh stable-foreground interval.
+            *crate::sync::lock(&self.replay_candidate) = None;
             return;
         }
         // A closed game window is not an ordinary focus change. Stop the replay
@@ -324,6 +326,8 @@ impl Engine {
                 self.start_replay_buffer();
             }
         } else if running {
+            // Focus leaving an eligible target breaks any pending stability interval.
+            *crate::sync::lock(&self.replay_candidate) = None;
             let now = now_millis().max(0) as u64;
             let since = self.replay_disallowed_since_ms.load(Ordering::Acquire);
             if since == 0 {
