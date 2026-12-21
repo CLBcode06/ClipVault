@@ -161,9 +161,16 @@ pub fn gpu_for_window(gpu: &str, hwnd: Option<HWND>) -> String {
         while let Ok(adapter) = factory.EnumAdapters1(index) {
             let mut output_index = 0u32;
             while let Ok(output) = adapter.EnumOutputs(output_index) {
-                if output.GetDesc().map(|desc| desc.Monitor == monitor).unwrap_or(false) {
+                if output
+                    .GetDesc()
+                    .map(|desc| desc.Monitor == monitor)
+                    .unwrap_or(false)
+                {
                     if let Ok(desc) = adapter.GetDesc1() {
-                        return format!("{}:{}", desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart);
+                        return format!(
+                            "{}:{}",
+                            desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart
+                        );
                     }
                 }
                 output_index += 1;
