@@ -101,13 +101,6 @@ pub fn rotate_if_needed(path: &Path, max_bytes: u64) -> bool {
     fs::rename(path, &backup).is_ok()
 }
 
-fn append_line(path: &Path, line: &str) {
-    let _ = rotate_if_needed(path, MAX_LOG_BYTES);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = f.write_all(line.as_bytes());
-    }
-}
-
 fn writer_loop(path: PathBuf, receiver: Receiver<String>) {
     let mut file: Option<File> = OpenOptions::new()
         .create(true)
