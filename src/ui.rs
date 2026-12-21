@@ -1087,22 +1087,22 @@ impl AppState {
         }
     }
     fn item_path(&self, item: &MediaItem) -> PathBuf {
-        let lib = self.engine.lib.lock().unwrap();
-        for base in [&lib.working_dir, &lib.root] {
-            let candidate = base.join(&item.file);
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        lib.working_dir.join(&item.file)
+        // Render and hover paths must not acquire Engine::lib: capture/save workers may
+        // hold that mutex while updating the library index. LibraryPayload.root is part
+        // of the last background-published snapshot.
+        PathBuf::from(&self.snapshot.library.root)
+            .join("CaptureLibrary")
+            .join(&item.file)
     }
     fn folder_for(&self, slug: &str, category: &str) -> PathBuf {
-        let lib = self.engine.lib.lock().unwrap();
-        let dir = lib.captures_parent().join(category).join(slug);
+        let captures = PathBuf::from(&self.snapshot.library.root)
+            .join("CaptureLibrary")
+            .join("Captures");
+        let dir = captures.join(category).join(slug);
         if dir.exists() {
             dir
         } else {
-            lib.captures_parent()
+            captures
         }
     }
     fn search(&self) -> String {
@@ -2341,7 +2341,7 @@ fn run_action(st: &mut AppState, action: Action) {
         }
         Action::ExportSettings => {
             let s = st.draft();
-            let path = st.engine.root.lock().unwrap().join("settings-export.json");
+            let path = PathBuf::from(&st.snapshot.root).join("settings-export.json");
             if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&s).unwrap_or_default())
             {
                 st.error(format!("Export failed: {e}"));
@@ -2351,7 +2351,7 @@ fn run_action(st: &mut AppState, action: Action) {
             }
         }
         Action::ImportSettings => {
-            let path = st.engine.root.lock().unwrap().join("settings-export.json");
+            let path = PathBuf::from(&st.snapshot.root).join("settings-export.json");
             match std::fs::read(&path) {
                 Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
                     Ok(imported) => {
@@ -5958,9 +5958,8 @@ fn draw_games(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32, _hdc
             d.fill(cx + d.sc(12), gy + d.sc(62), cw - d.sc(24), 1, 0x252b37);
             let folder = st.folder_for(slug, cat2);
             let rel = {
-                let lib = st.engine.lib.lock().unwrap();
                 folder
-                    .strip_prefix(&lib.root)
+                    .strip_prefix(Path::new(&st.snapshot.library.root))
                     .unwrap_or(&folder)
                     .to_string_lossy()
                     .replace('\\', "/")
