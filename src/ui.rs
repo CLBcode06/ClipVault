@@ -981,7 +981,9 @@ impl AppState {
         self.sync_fields();
     }
     fn refresh(&mut self) {
-        let snap = self.engine.snapshot();
+        self.refresh_with_snapshot(self.engine.snapshot());
+    }
+    fn refresh_with_snapshot(&mut self, snap: Snapshot) {
         self.snapshot = snap;
         self.thumbs
             .retain(|id, _| self.snapshot.library.items.iter().any(|i| &i.id == id));
@@ -3095,12 +3097,16 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                         engine.set_target_now();
                         engine.refresh_target();
                         engine.start_replay_buffer();
-                        let _ = PostMessageW(
+                        let payload = Box::into_raw(Box::new(engine.snapshot()));
+                        let posted = PostMessageW(
                             Some(HWND(hwnd as *mut _)),
                             WM_BACKGROUND_POLL_DONE,
                             WPARAM(1),
-                            LPARAM(0),
+                            LPARAM(payload as isize),
                         );
+                        if posted.is_err() {
+                            drop(Box::from_raw(payload));
+                        }
                     });
                 if let Err(e) = spawned {
                     BACKGROUND_POLL_RUNNING.store(false, std::sync::atomic::Ordering::Release);
@@ -3258,6 +3264,7 @@ unsafe extern "system" fn wnd_proc(
                                     snap.target.category,
                                     snap.library.items.len(),
                                     snap.recording,
+                                    snap.replay,
                                     snap.hotkeys_ok,
                                     snap.status,
                                 ) != (
@@ -3266,16 +3273,23 @@ unsafe extern "system" fn wnd_proc(
                                     before.target.category,
                                     before.library.items.len(),
                                     before.recording,
+                                    before.replay,
                                     before.hotkeys_ok,
                                     before.status,
                                 );
-                                unsafe {
-                                    let _ = PostMessageW(
-                                        Some(HWND(hwnd as *mut _)),
-                                        WM_BACKGROUND_POLL_DONE,
-                                        WPARAM(changed as usize),
-                                        LPARAM(0),
-                                    );
+                                if changed {
+                                    let payload = Box::into_raw(Box::new(snap));
+                                    let posted = unsafe {
+                                        PostMessageW(
+                                            Some(HWND(hwnd as *mut _)),
+                                            WM_BACKGROUND_POLL_DONE,
+                                            WPARAM(1),
+                                            LPARAM(payload as isize),
+                                        )
+                                    };
+                                    if posted.is_err() {
+                                        unsafe { drop(Box::from_raw(payload)); }
+                                    }
                                 }
                             });
                         if let Err(e) = spawned {
@@ -3361,14 +3375,10 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_CLIPVAULT_REFRESH | WM_REPAINT_LATER => {
-            with_state(|st| {
-                if msg == WM_CLIPVAULT_REFRESH {
-                    st.refresh();
-                    st.invalidate();
-                } else if st.engine.snapshot().recording {
-                    st.invalidate();
-                }
-            });
+            // Engine notifications can arrive while capture or Media Foundation is starting.
+            // Do not acquire engine locks or clone the library on the window thread.
+            // The background poll obtains and delivers the next snapshot.
+            with_state(|st| st.invalidate());
             LRESULT(0)
         }
         WM_COPYDATA_LITE => {
@@ -3380,14 +3390,16 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_BACKGROUND_POLL_DONE => {
-            with_state(|st| {
-                if wparam.0 != 0 {
-                    st.refresh();
+            let payload = lparam.0 as *mut Snapshot;
+            if !payload.is_null() {
+                let snapshot = unsafe { *Box::from_raw(payload) };
+                with_state(|st| {
+                    st.refresh_with_snapshot(snapshot);
                     st.invalidate();
-                } else if st.snapshot.recording {
-                    st.invalidate();
-                }
-            });
+                });
+            } else if wparam.0 != 0 {
+                with_state(|st| st.invalidate());
+            }
             LRESULT(0)
         }
         WM_CAPTURE_ACCESS_DONE => {
