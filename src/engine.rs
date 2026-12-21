@@ -570,11 +570,12 @@ impl Engine {
         crate::log::info("Replay startup: creating audio capture pipeline");
         let mut audio_pipe =
             crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
-        match audio_pipe.start() {
-            Ok(()) => crate::log::info("Replay startup: audio capture pipeline started"),
-            Err(error) => crate::log::error(format!(
-                "Replay startup: audio capture pipeline failed to start: {error:#}"
-            )),
+        if audio_pipe.start() {
+            crate::log::info("Replay startup: audio capture pipeline started");
+        } else {
+            crate::log::warn(
+                "Replay startup: audio capture pipeline did not start (no enabled/available audio source)",
+            );
         }
         let audio = Arc::new(Mutex::new(audio_pipe));
         // One shared replay memory account across the live buffer and any in-flight save jobs.
