@@ -285,7 +285,7 @@ impl EncodedReplayBuffer {
         let empty_drain = || EncodedDrain {
             video: Vec::new(),
             audio: Vec::new(),
-            seconds: 0.0,
+            seconds: self.current_seconds(),
             fps: self.fps,
             width: self.width,
             height: self.height,
