@@ -289,13 +289,8 @@ impl Engine {
                             *since
                         }
                         _ => {
-                            *candidate = Some((
-                                identity.0,
-                                identity.1.clone(),
-                                identity.2,
-                                identity.3,
-                                now,
-                            ));
+                            *candidate =
+                                Some((identity.0, identity.1.clone(), identity.2, identity.3, now));
                             crate::log::info(format!(
                                 "Replay startup debounce: target '{}' ({}) at {}x{} became eligible; waiting {}s of stable foreground and size",
                                 target.title, target.process, identity.2, identity.3,
