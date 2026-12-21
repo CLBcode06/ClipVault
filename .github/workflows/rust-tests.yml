@@ -43,7 +43,7 @@ jobs:
       - name: Package portable ZIP and checksum
         shell: pwsh
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $version = (Get-Content Cargo.toml | Where-Object { $_ -match '^version' } | Select-Object -First 1).Split('"')[1]
           $stage = "ClipVault-$version-win64"
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item target/release/clipvault.exe "$stage/ClipVault.exe"
@@ -71,7 +71,7 @@ jobs:
       - name: Build installer and checksum
         shell: pwsh
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $version = (Get-Content Cargo.toml | Where-Object { $_ -match '^version' } | Select-Object -First 1).Split('"')[1]
           & iscc "/DAppVersion=$version" "setup/ClipVault.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
           $installer = "dist/ClipVault-$version-Setup-x64.exe"
