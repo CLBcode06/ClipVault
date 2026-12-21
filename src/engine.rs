@@ -288,7 +288,6 @@ impl Engine {
                 if now.saturating_sub(stable_since) < STABLE_FOREGROUND_MS {
                     return;
                 }
-                *crate::sync::lock(&self.replay_candidate) = None;
                 crate::log::info(format!(
                     "Replay startup debounce: target '{}' ({}) remained stable; starting capture",
                     target.title, target.process
@@ -712,6 +711,7 @@ impl Engine {
             );
             return;
         }
+        *crate::sync::lock(&self.replay_candidate) = None;
         crate::log::info("Replay startup: creating audio capture pipeline");
         let mut audio_pipe =
             crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
@@ -1895,6 +1895,10 @@ impl Engine {
             Ok(drain) => drain,
             Err(secs) => {
                 self.replay_save_gate.release();
+                crate::log::warn(format!(
+                    "F8 rejected: JPEG replay buffer still filling ({secs:.1}s available, {}s requested)",
+                    self.active_settings().max_clip_seconds
+                ));
                 self.set_status(format!(
                     "Replay buffer is still filling ({secs:.1}s of {}s) - try again",
                     self.active_settings().max_clip_seconds
