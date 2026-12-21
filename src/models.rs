@@ -324,7 +324,9 @@ mod tests {
 
     #[test]
     fn schema_three_migrates_close_to_tray_and_exit_confirmation() {
-        let old: Settings = serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#).unwrap();
+        let old: Settings =
+            serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#)
+                .unwrap();
         let migrated = old.sanitized();
         assert_eq!(migrated.schema_version, 4);
         // v0.4.x always hid the window in the tray when its close button was pressed.

@@ -20,15 +20,15 @@ use windows::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
     GetTextExtentPoint32W, InvalidateRect, ReleaseDC, ScreenToClient, SelectObject, SetBkMode,
     SetStretchBltMode, SetTextColor, StretchDIBits, ANTIALIASED_QUALITY, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, COLORONCOLOR, HBRUSH, HDC, HFONT, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, COLORONCOLOR, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT,
+    HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -409,11 +409,15 @@ fn draw_bgra_frame(hdc: HDC, x: i32, y: i32, w: i32, h: i32, bgra: &[u8], src_w:
 /// between frames; rebuilding its cards, text, hit targets and rounded shapes at video rate
 /// was starving presentation even though StretchDIBits itself was fast.
 fn present_player_frame(st: &mut AppState, hwnd: HWND) {
-    let Some((id, ps)) = st.player.as_mut() else { return };
+    let Some((id, ps)) = st.player.as_mut() else {
+        return;
+    };
     if st.selected.as_deref() != Some(id.as_str()) {
         return;
     }
-    let Some(frame) = ps.player.frame.clone() else { return };
+    let Some(frame) = ps.player.frame.clone() else {
+        return;
+    };
     unsafe {
         let mut client = RECT::default();
         if GetClientRect(hwnd, &mut client).is_err() {
@@ -444,7 +448,16 @@ fn present_player_frame(st: &mut AppState, hwnd: HWND) {
         let hdc = GetDC(Some(hwnd));
         if !hdc.is_invalid() {
             let started = std::time::Instant::now();
-            draw_bgra_frame(hdc, ix, iy, iw as i32, ih as i32, &frame.bgra, frame.width, frame.height);
+            draw_bgra_frame(
+                hdc,
+                ix,
+                iy,
+                iw as i32,
+                ih as i32,
+                &frame.bgra,
+                frame.width,
+                frame.height,
+            );
             let elapsed = started.elapsed();
             ps.paint_frames += 1;
             ps.paint_total += elapsed;
@@ -1149,9 +1162,13 @@ fn start_folder_picker(st: &mut AppState) {
                 crate::log::info("Library folder picker: Shell dialog returned");
                 FolderPickerResult { path, error: None }
             } else {
-                let error = format!("Could not initialise the folder picker COM apartment: {com_result:?}");
+                let error =
+                    format!("Could not initialise the folder picker COM apartment: {com_result:?}");
                 crate::log::error(error.clone());
-                FolderPickerResult { path: None, error: Some(error) }
+                FolderPickerResult {
+                    path: None,
+                    error: Some(error),
+                }
             };
             if com_result.is_ok() {
                 unsafe { CoUninitialize() };
@@ -1166,8 +1183,12 @@ fn start_folder_picker(st: &mut AppState) {
                 )
             };
             if posted.is_err() {
-                unsafe { drop(Box::from_raw(payload)); }
-                crate::log::warn("Library folder picker: could not post result to the UI (window closed)");
+                unsafe {
+                    drop(Box::from_raw(payload));
+                }
+                crate::log::warn(
+                    "Library folder picker: could not post result to the UI (window closed)",
+                );
             }
         });
     if let Err(error) = spawn {
@@ -2755,7 +2776,7 @@ fn tray_command(hwnd: HWND, id: u32) {
             6 => {
                 st.tab = Tab::Settings;
                 show_main_window(st, hwnd);
-            },
+            }
             2 => {
                 let was_recording = st.snapshot.recording;
                 toggle_record(st);
@@ -2802,7 +2823,12 @@ fn handle_tray_message(hwnd: HWND) {
             &windows::core::HSTRING::from("Open ClipVault"),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, 6, &windows::core::HSTRING::from("Settings"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            6,
+            &windows::core::HSTRING::from("Settings"),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
@@ -3157,7 +3183,9 @@ unsafe extern "system" fn wnd_proc(
                     ps.player.tick();
                     // Playback controls and timestamps need only a modest refresh cadence.
                     // Video pixels are presented by WM_CLIPVAULT_PLAYER_FRAME on frame arrival.
-                    if ps.player.playing && ps.last_render.elapsed() >= std::time::Duration::from_millis(250) {
+                    if ps.player.playing
+                        && ps.last_render.elapsed() >= std::time::Duration::from_millis(250)
+                    {
                         ps.last_render = std::time::Instant::now();
                         changed = true;
                     } else if !ps.player.playing && ps.last_render.elapsed().as_millis() < 500 {
@@ -3442,9 +3470,8 @@ unsafe extern "system" fn wnd_proc(
         WM_CLOSE => {
             // The close button follows the user's close-to-tray preference. Explicit tray Exit
             // always exits, even when close-to-tray is enabled.
-            let exiting = with_state(|st| {
-                st.exit_requested || !st.snapshot.settings.close_to_tray
-            }).unwrap_or(true);
+            let exiting = with_state(|st| st.exit_requested || !st.snapshot.settings.close_to_tray)
+                .unwrap_or(true);
             if exiting {
                 let was_recording = with_state(|st| {
                     if st.snapshot.recording {
@@ -3461,9 +3488,9 @@ unsafe extern "system" fn wnd_proc(
                     // has been finalized.
                     let wait = std::time::Instant::now();
                     while wait.elapsed() < std::time::Duration::from_secs(30) {
-                        let finished = with_state(|st| {
-                            st.engine.snapshot().status != "Finishing clip…"
-                        }).unwrap_or(true);
+                        let finished =
+                            with_state(|st| st.engine.snapshot().status != "Finishing clip…")
+                                .unwrap_or(true);
                         if finished {
                             break;
                         }
@@ -6389,7 +6416,15 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
     if y + sec2_h > body_top && y < body_top + body_h {
         d.card(x, y, w, sec2_h, PANEL, BORDER, 13);
         let mut sy = y + d.sc(16);
-        d.text("Storage and Application Behaviour", cx, sy, cw, d.sc(24), &d.fonts.h3, TEXT);
+        d.text(
+            "Storage and Application Behaviour",
+            cx,
+            sy,
+            cw,
+            d.sc(24),
+            &d.fonts.h3,
+            TEXT,
+        );
         d.text("Keep the library inside a size budget - the oldest unstarred captures are cleared first.", cx, sy + d.sc(23), cw, d.sc(18), &d.fonts.tiny, MUTED);
         sy += d.sc(52);
         d.text(
@@ -6473,12 +6508,28 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             false,
         );
         button(
-            st, d, control_x + field_w + d.sc(8), sy - d.sc(4),
-            browse_w, d.sc(36), "Browse.", Action::PickRoot, BtnStyle::Ghost, true,
+            st,
+            d,
+            control_x + field_w + d.sc(8),
+            sy - d.sc(4),
+            browse_w,
+            d.sc(36),
+            "Browse.",
+            Action::PickRoot,
+            BtnStyle::Ghost,
+            true,
         );
         button(
-            st, d, control_x + field_w + browse_w + d.sc(16), sy - d.sc(4),
-            reset_w, d.sc(36), "Restore", Action::ResetRoot, BtnStyle::Ghost, true,
+            st,
+            d,
+            control_x + field_w + browse_w + d.sc(16),
+            sy - d.sc(4),
+            reset_w,
+            d.sc(36),
+            "Restore",
+            Action::ResetRoot,
+            BtnStyle::Ghost,
+            true,
         );
         sy += d.sc(52);
         let mut ty = toggle_row(
@@ -6494,30 +6545,63 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         );
         ty += d.sc(6);
         ty = toggle_row(
-            st, d, cx, ty, cw,
+            st,
+            d,
+            cx,
+            ty,
+            cw,
             "Start ClipVault with Windows",
             "Register this app for the current Windows user only",
-            draft.start_with_windows, 5,
+            draft.start_with_windows,
+            5,
         );
         ty = toggle_row(
-            st, d, cx, ty, cw,
+            st,
+            d,
+            cx,
+            ty,
+            cw,
             "Close to system tray",
             "Keep recording and replay capture running when the window is closed",
-            draft.close_to_tray, 7,
+            draft.close_to_tray,
+            7,
         );
         ty = toggle_row(
-            st, d, cx, ty, cw,
+            st,
+            d,
+            cx,
+            ty,
+            cw,
             "Confirm exit while recording",
             "Ask before stopping an active recording and exiting",
-            draft.confirm_exit_while_recording, 8,
+            draft.confirm_exit_while_recording,
+            8,
         );
         d.text(
-            &format!("Videos: {}", PathBuf::from(&st.snapshot.root).join("Videos").display()),
-            cx, ty + d.sc(2), cw, d.sc(18), &d.fonts.tiny, MUTED_2,
+            &format!(
+                "Videos: {}",
+                PathBuf::from(&st.snapshot.root).join("Videos").display()
+            ),
+            cx,
+            ty + d.sc(2),
+            cw,
+            d.sc(18),
+            &d.fonts.tiny,
+            MUTED_2,
         );
         d.text(
-            &format!("Screenshots: {}", PathBuf::from(&st.snapshot.root).join("Screenshots").display()),
-            cx, ty + d.sc(20), cw, d.sc(18), &d.fonts.tiny, MUTED_2,
+            &format!(
+                "Screenshots: {}",
+                PathBuf::from(&st.snapshot.root)
+                    .join("Screenshots")
+                    .display()
+            ),
+            cx,
+            ty + d.sc(20),
+            cw,
+            d.sc(18),
+            &d.fonts.tiny,
+            MUTED_2,
         );
     }
     y += sec2_h + d.sc(14);
@@ -7657,7 +7741,9 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
     } else {
         format_duration(item.duration_seconds)
     };
-    let clip_fps = st.player.as_ref()
+    let clip_fps = st
+        .player
+        .as_ref()
         .map(|(_, ps)| ps.player.nominal_fps)
         .filter(|fps| *fps > 0.0)
         .map(|fps| format!("{fps:.2} FPS"))

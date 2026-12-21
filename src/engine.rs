@@ -90,7 +90,9 @@ impl Engine {
             crate::log::warn(warning);
         }
         if let Err(e) = crate::startup::apply(lib.settings.start_with_windows) {
-            crate::log::warn(format!("Could not synchronise Windows startup registration: {e:#}"));
+            crate::log::warn(format!(
+                "Could not synchronise Windows startup registration: {e:#}"
+            ));
         }
         let status = if lib.load_warnings.is_empty() {
             "Ready. Your foreground game is detected automatically.".to_string()
@@ -241,7 +243,8 @@ impl Engine {
             let now = now_millis().max(0) as u64;
             let since = self.replay_disallowed_since_ms.load(Ordering::Acquire);
             if since == 0 {
-                self.replay_disallowed_since_ms.store(now.max(1), Ordering::Release);
+                self.replay_disallowed_since_ms
+                    .store(now.max(1), Ordering::Release);
             } else if now.saturating_sub(since) >= 15_000 {
                 self.stop_replay_buffer();
             }
@@ -322,7 +325,11 @@ impl Engine {
         let slug = slugify(&display);
         // Keep the media tree simple and predictable: known games get their own folder;
         // anything not confidently identified as a game goes into Other.
-        let cat_dir = if category == "Games" { "Games" } else { "Other" };
+        let cat_dir = if category == "Games" {
+            "Games"
+        } else {
+            "Other"
+        };
         let media_root = if kind == "screenshot" {
             lib.screenshots_parent()
         } else {
@@ -508,7 +515,9 @@ impl Engine {
             .spawn(move || {
                 struct Reset<'a>(&'a AtomicBool);
                 impl Drop for Reset<'_> {
-                    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
                 }
                 let _reset = Reset(&engine.replay_starting);
                 engine.start_replay_buffer_inner();
@@ -571,7 +580,9 @@ impl Engine {
                 Ok((ve, ae))
             })()
         } else {
-            Err(anyhow!("H.265 replay uses the JPEG buffer so F8 can encode HEVC"))
+            Err(anyhow!(
+                "H.265 replay uses the JPEG buffer so F8 can encode HEVC"
+            ))
         };
         // F9 or a settings save may have invalidated this initialisation while the
         // hardware encoder was being created. Never publish a buffer built from stale settings.
@@ -769,9 +780,8 @@ impl Engine {
                 }
                 // Discard audio captured while the user is away from the game so it cannot
                 // be appended to the game's replay when focus returns.
-                let _ = crate::sync::lock(&audio).next_chunk(
-                    (crate::audio::SAMPLE_RATE / 10) as usize,
-                );
+                let _ =
+                    crate::sync::lock(&audio).next_chunk((crate::audio::SAMPLE_RATE / 10) as usize);
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
@@ -784,8 +794,8 @@ impl Engine {
                 if paused_at.is_none() {
                     paused_at = Some(std::time::Instant::now());
                 }
-                let _ = crate::sync::lock(&audio)
-                    .next_chunk((crate::audio::SAMPLE_RATE / 30) as usize);
+                let _ =
+                    crate::sync::lock(&audio).next_chunk((crate::audio::SAMPLE_RATE / 30) as usize);
                 // Invalidate queued JPEG work before clearing, so no pre-recording frame can be
                 // appended after the clear while the replay worker is paused.
                 frame_generation = frame_generation.wrapping_add(1);
@@ -958,9 +968,8 @@ impl Engine {
                 }
                 // Discard audio captured while the user is away from the game so it cannot
                 // be appended to the game's replay when focus returns.
-                let _ = crate::sync::lock(&audio).next_chunk(
-                    (crate::audio::SAMPLE_RATE / 10) as usize,
-                );
+                let _ =
+                    crate::sync::lock(&audio).next_chunk((crate::audio::SAMPLE_RATE / 10) as usize);
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
@@ -973,8 +982,8 @@ impl Engine {
                 if paused_at.is_none() {
                     paused_at = Some(std::time::Instant::now());
                 }
-                let _ = crate::sync::lock(&audio)
-                    .next_chunk((crate::audio::SAMPLE_RATE / 30) as usize);
+                let _ =
+                    crate::sync::lock(&audio).next_chunk((crate::audio::SAMPLE_RATE / 30) as usize);
                 {
                     let mut b = crate::sync::lock(&buffer);
                     b.clear();
@@ -1016,10 +1025,7 @@ impl Engine {
                             sequence_header = video_enc.sequence_header().to_vec();
                             let mut b = crate::sync::lock(&buffer);
                             b.clear();
-                            b.set_codec_config(
-                                video_enc.sequence_header(),
-                                &audio_enc.user_data(),
-                            );
+                            b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
                             true
                         }
                         (Ok(ve), Ok(_)) => {
@@ -1072,9 +1078,8 @@ impl Engine {
             let want_frames = if last_pts_us == 0 {
                 chunk_frames
             } else {
-                ((elapsed_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000)
-                    .max(1))
-                .min(crate::audio::SAMPLE_RATE as usize)
+                ((elapsed_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000).max(1))
+                    .min(crate::audio::SAMPLE_RATE as usize)
             };
             pcm_f32.clear();
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
@@ -1182,7 +1187,9 @@ impl Engine {
                                     replacement.name()
                                 ));
                                 self.stop_replay_buffer();
-                                self.set_status("Replay stopped because video encoder recovery was unavailable");
+                                self.set_status(
+                                    "Replay stopped because video encoder recovery was unavailable",
+                                );
                                 return;
                             }
                             Err(recovery) => {
@@ -1190,9 +1197,11 @@ impl Engine {
                                     "Replay video encoder recovery failed: {recovery:#}"
                                 ));
                                 self.stop_replay_buffer();
-                                self.set_status("Replay stopped because video encoder recovery failed");
+                                self.set_status(
+                                    "Replay stopped because video encoder recovery failed",
+                                );
                                 return;
-                            },
+                            }
                         }
                     }
                 }
@@ -1201,8 +1210,8 @@ impl Engine {
                 // The PCM packet covers the interval ending at this video timestamp.
                 // Stamp its start so the AAC timeline reflects the actual captured sample count.
                 let audio_frames = pcm16.len() / crate::audio::CHANNELS;
-                let audio_duration_us = audio_frames as u64 * 1_000_000
-                    / crate::audio::SAMPLE_RATE as u64;
+                let audio_duration_us =
+                    audio_frames as u64 * 1_000_000 / crate::audio::SAMPLE_RATE as u64;
                 let audio_pts_100ns = now_us.saturating_sub(audio_duration_us) as i64 * 10;
                 match audio_enc.encode_at(&pcm16, audio_pts_100ns) {
                     Ok(aud_samples) => {
@@ -1231,9 +1240,11 @@ impl Engine {
                                     "Replay audio encoder recovery failed: {recovery:#}"
                                 ));
                                 self.stop_replay_buffer();
-                                self.set_status("Replay stopped because audio encoder recovery failed");
+                                self.set_status(
+                                    "Replay stopped because audio encoder recovery failed",
+                                );
                                 return;
-                            },
+                            }
                         }
                     }
                 }
@@ -1349,7 +1360,9 @@ impl Engine {
             }
             Err(None) => {
                 self.replay_save_gate.release();
-                self.set_status("Replay buffer stopped before the clip could be captured - try again");
+                self.set_status(
+                    "Replay buffer stopped before the clip could be captured - try again",
+                );
                 return false;
             }
         };
@@ -1435,11 +1448,15 @@ impl Engine {
                         Ok(buf.drain())
                     }
                 }
-                None => return {
-                    self.replay_save_gate.release();
-                    self.set_status("Replay buffer stopped before the clip could be captured - try again");
-                    false
-                },
+                None => {
+                    return {
+                        self.replay_save_gate.release();
+                        self.set_status(
+                            "Replay buffer stopped before the clip could be captured - try again",
+                        );
+                        false
+                    }
+                }
             }
         };
         let drain = match drain_result {
@@ -1519,16 +1536,22 @@ impl Engine {
             .spawn(move || {
                 struct Reset<'a>(&'a AtomicBool);
                 impl Drop for Reset<'_> {
-                    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
                 }
                 let _reset = Reset(&engine.recording_starting);
                 crate::log::info("F9 recording initialisation started on background thread");
                 let started = engine.start_or_stop_recording(None);
-                crate::log::info(format!("F9 recording initialisation finished (started={started})"));
+                crate::log::info(format!(
+                    "F9 recording initialisation finished (started={started})"
+                ));
             });
         if let Err(e) = spawned {
             self.recording_starting.store(false, Ordering::Release);
-            crate::log::error(format!("Could not start recording initialisation thread: {e}"));
+            crate::log::error(format!(
+                "Could not start recording initialisation thread: {e}"
+            ));
             self.set_status(format!("Could not start recording: {e}"));
             return false;
         }
@@ -1780,12 +1803,15 @@ impl Engine {
             changed
         };
         if replay_pipeline_changed {
-            self.replay_settings_generation.fetch_add(1, Ordering::AcqRel);
+            self.replay_settings_generation
+                .fetch_add(1, Ordering::AcqRel);
             self.stop_replay_buffer();
             crate::log::info("F8 replay settings changed; old buffer stopped and will be rebuilt with the saved settings");
         }
         if let Err(e) = crate::startup::apply(ordered.start_with_windows) {
-            crate::log::error(format!("Could not update Windows startup registration: {e:#}"));
+            crate::log::error(format!(
+                "Could not update Windows startup registration: {e:#}"
+            ));
             return Err(e);
         }
         self.set_status("Settings saved");
@@ -1880,7 +1906,9 @@ impl Engine {
         let target = crate::sync::lock(&self.target).clone();
         let exe = target.process.trim().to_ascii_lowercase();
         if exe.is_empty() || exe == "clipvault.exe" {
-            return Err(anyhow!("There is no application executable to add as a game"));
+            return Err(anyhow!(
+                "There is no application executable to add as a game"
+            ));
         }
         if target.is_game {
             return Ok(target.title);
@@ -1897,7 +1925,11 @@ impl Engine {
             name.to_string()
         };
         let mut lib = crate::sync::lock(&self.lib);
-        if !lib.games.iter().any(|rule| rule.exe.eq_ignore_ascii_case(&exe)) {
+        if !lib
+            .games
+            .iter()
+            .any(|rule| rule.exe.eq_ignore_ascii_case(&exe))
+        {
             lib.games.push(GameRule {
                 name: name.clone(),
                 exe: exe.clone(),

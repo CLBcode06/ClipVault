@@ -18,9 +18,9 @@ mod png;
 mod replay;
 mod replay_encoded;
 mod replay_memory;
-mod sync;
 mod startup;
 mod storage;
+mod sync;
 mod ui;
 mod winrt;
 
@@ -379,7 +379,12 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
             {
                 lines.push(format!(
                     "replay_clip={} duration={:.1}s expected_wall_clock={:.1}s {}x{} {} bytes",
-                    item.file, item.duration_seconds, expected_replay_duration, item.width, item.height, item.size_bytes
+                    item.file,
+                    item.duration_seconds,
+                    expected_replay_duration,
+                    item.width,
+                    item.height,
+                    item.size_bytes
                 ));
                 if (item.duration_seconds - expected_replay_duration).abs() > 1.0 {
                     failures.push(format!(

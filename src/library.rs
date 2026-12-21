@@ -129,7 +129,9 @@ static RECOVERY_WARNINGS_LOGGED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::n
 
 fn log_recovery_warning_once(path: &Path, message: &str) {
     let logged = RECOVERY_WARNINGS_LOGGED.get_or_init(|| Mutex::new(HashSet::new()));
-    let Ok(mut logged) = logged.lock() else { return; };
+    let Ok(mut logged) = logged.lock() else {
+        return;
+    };
     if logged.insert(path.to_path_buf()) {
         crate::log::warn(message);
     }
@@ -1335,13 +1337,26 @@ mod tests {
     fn new_media_roots_are_separate_and_keep_legacy_captures_path() {
         let root = temp_root("media-roots");
         let lib = Library::open(root.clone()).unwrap();
-        assert_eq!(lib.videos_parent(), root.join("CaptureLibrary").join("Videos"));
-        assert_eq!(lib.screenshots_parent(), root.join("CaptureLibrary").join("Screenshots"));
-        assert_eq!(lib.captures_parent(), root.join("CaptureLibrary").join("Captures"));
+        assert_eq!(
+            lib.videos_parent(),
+            root.join("CaptureLibrary").join("Videos")
+        );
+        assert_eq!(
+            lib.screenshots_parent(),
+            root.join("CaptureLibrary").join("Screenshots")
+        );
+        assert_eq!(
+            lib.captures_parent(),
+            root.join("CaptureLibrary").join("Captures")
+        );
         fs::create_dir_all(lib.videos_parent().join("Games").join("test-game")).unwrap();
         fs::create_dir_all(lib.screenshots_parent().join("Other").join("desktop")).unwrap();
         assert!(lib.videos_parent().join("Games").join("test-game").is_dir());
-        assert!(lib.screenshots_parent().join("Other").join("desktop").is_dir());
+        assert!(lib
+            .screenshots_parent()
+            .join("Other")
+            .join("desktop")
+            .is_dir());
         let _ = fs::remove_dir_all(&root);
     }
 

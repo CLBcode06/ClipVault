@@ -514,20 +514,27 @@ pub fn noop_hotkeys() -> HotkeyState {
     HotkeyState::default()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn browsers_are_not_misclassified_as_games_for_replay_gating() {
-        let (is_game, category, _, _) =
-            classify("chrome.exe", r"C:\\Program Files\\Google\\Chrome\\chrome.exe", "YouTube - Google Chrome", "Chrome_WidgetWin_1");
+        let (is_game, category, _, _) = classify(
+            "chrome.exe",
+            r"C:\\Program Files\\Google\\Chrome\\chrome.exe",
+            "YouTube - Google Chrome",
+            "Chrome_WidgetWin_1",
+        );
         assert!(!is_game);
         assert_eq!(category, "Browser");
 
-        let (is_game, category, _, _) =
-            classify("firefox.exe", r"C:\\Program Files\\Mozilla Firefox\\firefox.exe", "Mozilla Firefox", "MozillaWindowClass");
+        let (is_game, category, _, _) = classify(
+            "firefox.exe",
+            r"C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+            "Mozilla Firefox",
+            "MozillaWindowClass",
+        );
         assert!(!is_game);
         assert_eq!(category, "Browser");
     }
