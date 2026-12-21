@@ -18,6 +18,26 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::Media::Multimedia::{timeBeginPeriod, timeEndPeriod};
+
+/// Requests 1 ms Windows timer resolution only while audible playback is active.
+/// Without this, default ~15.6 ms timer granularity throttles both the decode
+/// worker's short waits and the UI's 16 ms WM_TIMER presentation cadence.
+struct PlaybackTimerResolution;
+
+impl PlaybackTimerResolution {
+    fn begin() -> Option<Self> {
+        unsafe { (timeBeginPeriod(1) == 0).then_some(Self) }
+    }
+}
+
+impl Drop for PlaybackTimerResolution {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = timeEndPeriod(1);
+        }
+    }
+}
 
 static MF_INIT: std::sync::Once = std::sync::Once::new();
 
@@ -1057,13 +1077,8 @@ impl ClipPlayer {
                 // Keep the wait between decode attempts very short: each audible
                 // tick now consumes only one source frame, so a 60 FPS clip must not pay
                 // an extra 4 ms sleep after every ~15 ms decode/conversion operation.
-                let tick_interval_ms = if silent {
-                    worker_interval_ms
-                } else if core.nominal_fps > 0.0 {
-                    (250.0 / core.nominal_fps).round().clamp(1.0, 2.0) as u64
-                } else {
-                    1
-                };
+                let tick_interval_ms = if silent { worker_interval_ms } else { 1 };
+                let mut timer_resolution: Option<PlaybackTimerResolution> = None;
                 let mut published_frame: Option<std::sync::Arc<VideoFrame>> = None;
                 let mut published_ptr = 0usize;
                 let make_snapshot = |core: &PlayerCore,
@@ -1106,6 +1121,13 @@ impl ClipPlayer {
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             if core.playing { core.tick(); }
                         }
+                    }
+                    // timeBeginPeriod is process-wide on supported Windows versions, so this
+                    // also lets the UI's 16 ms WM_TIMER present frames at the intended cadence.
+                    if !silent && core.playing && timer_resolution.is_none() {
+                        timer_resolution = PlaybackTimerResolution::begin();
+                    } else if (!core.playing || silent) && timer_resolution.is_some() {
+                        timer_resolution.take();
                     }
                     let state = make_snapshot(&core, &mut published_frame, &mut published_ptr);
                     if let Ok(mut current) = worker_snapshot.lock() { *current = state; }
