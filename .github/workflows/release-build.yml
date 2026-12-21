@@ -1,9 +1,8 @@
 name: Release build (tag)
 
-# Triggered when a version tag (vX.Y.Z) is pushed. Builds the release executable on a
-# Windows runner, packages it with the docs and uploads the zip + SHA-256 as workflow
-# artifacts. It does NOT publish a GitHub Release: publishing is done manually after
-# checking the uploaded artifact (see docs/RELEASING.md if present, or dist/PUBLISH.md).
+# Builds the Windows executable and keeps the portable package and installer in
+# separate workflow artifacts. This lets users download the portable ZIP without
+# also receiving the unsigned installer executable.
 on:
   pull_request:
   push:
@@ -30,7 +29,7 @@ jobs:
       - name: Validate tag against Cargo.toml version
         shell: pwsh
         run: |
-          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
           if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$cargo") {
             Write-Error "Tag ${{ github.ref_name }} does not match Cargo.toml version $cargo"
             exit 1
@@ -46,7 +45,7 @@ jobs:
           if ($env:WINDOWS_CERTIFICATE_BASE64 -and $env:WINDOWS_CERTIFICATE_PASSWORD) {
             $certPath = Join-Path $env:RUNNER_TEMP "clipvault-signing.pfx"
             [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
-            $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+            $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\\Windows Kits\\10\\bin\\*\\x64\\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
             if (-not $signTool) { throw "Windows SDK SignTool was not found" }
             & $signTool.FullName sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /tr http://timestamp.digicert.com /td SHA256 "target/release/clipvault.exe"
             if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed" }
@@ -54,18 +53,18 @@ jobs:
           } else {
             Write-Host "No signing certificate configured; producing an unsigned build."
           }
-      - name: Package zip and SHA-256
+      - name: Package portable zip and checksum
         shell: pwsh
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
           $stage = "ClipVault-$version-win64"
           New-Item -ItemType Directory -Path $stage | Out-Null
           Copy-Item "target/release/clipvault.exe" "$stage/ClipVault.exe"
           foreach ($f in @("README.md", "CHANGELOG.md", "LICENSE")) {
             if (Test-Path $f) { Copy-Item $f "$stage/$f" }
           }
-          $hash = (Get-FileHash "$stage/ClipVault.exe" -Algorithm SHA256).Hash.ToLower()
-          "$hash  ClipVault.exe" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
+          $exeHash = (Get-FileHash "$stage/ClipVault.exe" -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  ClipVault.exe" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
           New-Item -ItemType Directory -Path dist | Out-Null
           $zip = "dist/ClipVault-$version-win64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zip
@@ -75,20 +74,32 @@ jobs:
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup --yes --no-progress
-      - name: Build Windows installer
+      - name: Build installer and checksum
         shell: pwsh
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
           & iscc "/DAppVersion=$version" "setup/ClipVault.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
-      - name: Upload release zip
+          $installer = "dist/ClipVault-$version-Setup-x64.exe"
+          if (-not (Test-Path $installer)) { throw "Expected installer was not produced: $installer" }
+          $installerHash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          "$installerHash  ClipVault-$version-Setup-x64.exe" | Set-Content "$installer.sha256" -Encoding ascii
+          Get-Content "$installer.sha256"
+      - name: Upload portable package only
         uses: actions/upload-artifact@v7
         with:
-          name: ClipVault-win64-${{ github.run_number }}
+          name: ClipVault-portable-win64-${{ github.run_number }}
           path: |
             dist/ClipVault-*-win64.zip
             dist/ClipVault-*-win64.zip.sha256
+          if-no-files-found: error
+      - name: Upload installer separately
+        uses: actions/upload-artifact@v7
+        with:
+          name: ClipVault-installer-win64-${{ github.run_number }}
+          path: |
             dist/ClipVault-*-Setup-x64.exe
+            dist/ClipVault-*-Setup-x64.exe.sha256
           if-no-files-found: error
       - name: Smoke-test the executable (--version)
         run: ./target/release/clipvault.exe --version
