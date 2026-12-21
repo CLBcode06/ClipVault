@@ -176,7 +176,7 @@ enum AudioCmd {
 impl AudioThread {
     fn spawn(rate: u32, channels: u16) -> Option<Self> {
         // Bound queued PCM so decode cannot run ahead of real-time playback and build latency.
-        let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(8);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(3);
         let handle = std::thread::Builder::new()
             .name("clipvault-audio-play".into())
             .stack_size(4 * 1024 * 1024)
@@ -254,7 +254,7 @@ pub struct PlayerCore {
     pub height: u32,
     pub playing: bool,
     pub ended: bool,
-    pub frame: Option<VideoFrame>,
+    pub frame: Option<std::sync::Arc<VideoFrame>>,
     frame_generation: usize,
     pub muted: bool,
     pub has_audio: bool,
@@ -282,6 +282,10 @@ unsafe impl Send for PlayerCore {}
 
 impl PlayerCore {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_audio(path, true)
+    }
+
+    fn open_with_audio(path: &Path, audio_enabled: bool) -> Result<Self> {
         use std::os::windows::ffi::OsStrExt;
 
         let com = init_player()?;
@@ -349,37 +353,39 @@ impl PlayerCore {
         let mut audio_channels = 2u16;
         let mut audio_error = None;
         let mut has_audio = false;
-        unsafe {
-            match MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None) {
-                Ok(a) => {
-                    let pcm_format = MFCreateMediaType().ok();
-                    let mut configured = false;
-                    if let Some(mt) = pcm_format {
-                        let _ = mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
-                        let _ = mt.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM);
-                        let _ = mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-                        if a.SetCurrentMediaType(AUDIO_STREAM, None, Some(&mt)).is_ok()
-                            && a.SetStreamSelection(AUDIO_STREAM, true).is_ok()
-                        {
-                            let _ = a.SetStreamSelection(VIDEO_STREAM, false);
-                            if let Ok(cur) = a.GetCurrentMediaType(AUDIO_STREAM) {
-                                if let Ok(r) = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) {
-                                    audio_rate = r.max(8000);
+        if audio_enabled {
+            unsafe {
+                match MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None) {
+                    Ok(a) => {
+                        let pcm_format = MFCreateMediaType().ok();
+                        let mut configured = false;
+                        if let Some(mt) = pcm_format {
+                            let _ = mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+                            let _ = mt.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+                            let _ = mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+                            if a.SetCurrentMediaType(AUDIO_STREAM, None, Some(&mt)).is_ok()
+                                && a.SetStreamSelection(AUDIO_STREAM, true).is_ok()
+                            {
+                                let _ = a.SetStreamSelection(VIDEO_STREAM, false);
+                                if let Ok(cur) = a.GetCurrentMediaType(AUDIO_STREAM) {
+                                    if let Ok(r) = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) {
+                                        audio_rate = r.max(8000);
+                                    }
+                                    if let Ok(c) = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) {
+                                        audio_channels = c.clamp(1, 2) as u16;
+                                    }
                                 }
-                                if let Ok(c) = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) {
-                                    audio_channels = c.clamp(1, 2) as u16;
-                                }
+                                configured = true;
+                                has_audio = true;
                             }
-                            configured = true;
-                            has_audio = true;
+                        }
+                        if configured {
+                            audio = Some(a);
                         }
                     }
-                    if configured {
-                        audio = Some(a);
+                    Err(_) => {
+                        audio_error = Some("Audio stream could not be opened".into());
                     }
-                }
-                Err(_) => {
-                    audio_error = Some("Audio stream could not be opened".into());
                 }
             }
         }
@@ -453,7 +459,7 @@ impl PlayerCore {
                         {
                             self.width = frame.width;
                             self.height = frame.height;
-                            self.frame = Some(frame);
+                            self.frame = Some(std::sync::Arc::new(frame));
 
                             self.frame_generation = self.frame_generation.wrapping_add(1);
                             self.current_time = self.current_time.max(fts);
@@ -660,7 +666,7 @@ impl PlayerCore {
                     {
                         self.width = frame.width;
                         self.height = frame.height;
-                        self.frame = Some(frame);
+                        self.frame = Some(std::sync::Arc::new(frame));
 
                         self.frame_generation = self.frame_generation.wrapping_add(1);
                         self.current_time = self.current_time.max(fts);
@@ -730,41 +736,49 @@ impl PlayerCore {
         let Some(audio) = self.audio.as_ref() else {
             return;
         };
+        // Aggregate several small Media Foundation AAC samples into a ~100 ms PCM
+        // block. waveOut otherwise has to restart a device write for every tiny sample,
+        // introducing audible gaps between blocks.
+        let target_samples = (self.audio_rate as usize * self.audio_channels as usize / 10).max(1);
         unsafe {
-            let mut flags = 0u32;
-            let mut sample: Option<IMFSample> = None;
-            if audio
-                .ReadSample(
-                    AUDIO_STREAM,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    None,
-                    Some(&mut sample),
-                )
-                .is_err()
-            {
-                self.audio_eof = true;
-                return;
-            }
-            if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                self.audio_eof = true;
-                return;
-            }
-            if let Some(s) = sample {
-                if let Ok(buffer) = s.ConvertToContiguousBuffer() {
-                    let mut ptr: *mut u8 = std::ptr::null_mut();
-                    let mut max_len = 0u32;
-                    let mut cur_len = 0u32;
-                    if buffer
-                        .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
-                        .is_ok()
-                    {
-                        let byte_len = cur_len as usize;
-                        let count = byte_len / 2;
-                        let src = std::slice::from_raw_parts(ptr as *const i16, count);
-                        self.pcm.extend_from_slice(src);
-                        let _ = buffer.Unlock();
+            for _ in 0..16 {
+                if self.pcm.len() >= target_samples || self.audio_eof {
+                    break;
+                }
+                let mut flags = 0u32;
+                let mut sample: Option<IMFSample> = None;
+                if audio
+                    .ReadSample(
+                        AUDIO_STREAM,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        None,
+                        Some(&mut sample),
+                    )
+                    .is_err()
+                {
+                    self.audio_eof = true;
+                    break;
+                }
+                if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                    self.audio_eof = true;
+                    break;
+                }
+                if let Some(s) = sample {
+                    if let Ok(buffer) = s.ConvertToContiguousBuffer() {
+                        let mut ptr: *mut u8 = std::ptr::null_mut();
+                        let mut max_len = 0u32;
+                        let mut cur_len = 0u32;
+                        if buffer
+                            .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
+                            .is_ok()
+                        {
+                            let count = cur_len as usize / 2;
+                            let src = std::slice::from_raw_parts(ptr as *const i16, count);
+                            self.pcm.extend_from_slice(src);
+                            let _ = buffer.Unlock();
+                        }
                     }
                 }
             }
@@ -817,6 +831,17 @@ pub struct ClipPlayer {
 
 impl ClipPlayer {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_internal(path, false, 8)
+    }
+
+    /// Open a video-only player used for hover previews and thumbnails. Audio is not
+    /// opened at all, so a preview can never briefly leak sound before a mute command.
+    pub fn open_silent(path: &Path, preview_fps: u32) -> Result<Self> {
+        let interval_ms = (1000 / preview_fps.clamp(10, 30)).max(1);
+        Self::open_internal(path, true, interval_ms)
+    }
+
+    fn open_internal(path: &Path, silent: bool, worker_interval_ms: u64) -> Result<Self> {
         let path = path.to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel::<PlayerCommand>();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<PlayerSnapshot, String>>(1);
@@ -831,7 +856,7 @@ impl ClipPlayer {
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 // COM and Media Foundation are initialized on the thread that owns the readers.
-                let mut core = match PlayerCore::open(&path) {
+                let mut core = match PlayerCore::open_with_audio(&path, !silent) {
                     Ok(p) => p,
                     Err(e) => {
                         let _ = ready_tx.send(Err(format!("{e:#}")));
@@ -846,7 +871,7 @@ impl ClipPlayer {
                     if let Some(current) = core.frame.as_ref() {
                         let ptr = core.frame_generation;
                         if ptr != *frame_ptr {
-                            *frame = Some(std::sync::Arc::new(current.clone()));
+                            *frame = Some(current.clone());
                             *frame_ptr = ptr;
                         }
                     }
@@ -870,7 +895,7 @@ impl ClipPlayer {
                 }
                 let _ = ready_tx.send(Ok(initial));
                 loop {
-                    match rx.recv_timeout(std::time::Duration::from_millis(8)) {
+                    match rx.recv_timeout(std::time::Duration::from_millis(worker_interval_ms)) {
                         Ok(PlayerCommand::SetPlaying(play)) => core.set_playing(play),
                         Ok(PlayerCommand::Toggle) => core.toggle(),
                         Ok(PlayerCommand::Seek(t)) => core.seek_to(t),
