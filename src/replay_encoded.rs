@@ -432,8 +432,16 @@ impl Drop for EncodedReplayBuffer {
 pub(crate) fn test_encoded_drain() -> EncodedDrain {
     EncodedDrain {
         video: vec![
-            EncodedSample { data: vec![0,0,0,1,0x65,1,2], pts_100ns: 0, keyframe: true },
-            EncodedSample { data: vec![0,0,0,1,0x41,3,4], pts_100ns: 333_333, keyframe: false },
+            EncodedSample {
+                data: vec![0, 0, 0, 1, 0x65, 1, 2],
+                pts_100ns: 0,
+                keyframe: true,
+            },
+            EncodedSample {
+                data: vec![0, 0, 0, 1, 0x41, 3, 4],
+                pts_100ns: 333_333,
+                keyframe: false,
+            },
         ],
         audio: Vec::new(),
         seconds: 0.066,
