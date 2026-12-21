@@ -892,7 +892,19 @@ impl ReplayCapture {
     ) -> Self {
         let w = (rect.right - rect.left).max(2) as u32;
         let h = (rect.bottom - rect.top).max(2) as u32;
-        let dup = DuplicationCapture::new(rect.left, rect.top, gpu).ok();
+        // Prefer WGC when requested and avoid creating a Desktop Duplication device
+        // alongside it. Initialising both paths needlessly exercises two DXGI capture
+        // stacks and can trigger driver stalls on hybrid-GPU systems.
+        let wgc = if prefer_wgc {
+            hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok())
+        } else {
+            None
+        };
+        let dup = if wgc.is_none() {
+            DuplicationCapture::new(rect.left, rect.top, gpu).ok()
+        } else {
+            None
+        };
         let dup_origin = dup
             .as_ref()
             .map(|d| d.desktop_origin)
@@ -901,11 +913,7 @@ impl ReplayCapture {
             rect,
             w,
             h,
-            wgc: if prefer_wgc {
-                hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok())
-            } else {
-                None
-            },
+            wgc,
             dup,
             dup_origin,
             use_gdi: false,
