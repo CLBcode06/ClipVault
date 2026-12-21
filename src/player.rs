@@ -862,7 +862,7 @@ impl PlayerCore {
                 let backpressure = audio.backpressure.swap(0, std::sync::atomic::Ordering::AcqRel);
                 crate::log::info(format!("Player audio diagnostics: queued_blocks={}, queued_audio={:.0} ms, backpressure_events/5s={}, output_rate={} Hz, channels={}", blocks, queued_ms, backpressure, self.audio_rate, self.audio_channels));
             } else if self.has_audio && !self.muted {
-                crate::log::info("Player audio diagnostics: output thread not running".to_string());
+                crate::log::info("Player audio diagnostics: output thread not running");
             }
             self.diag_window_started = Instant::now();
             self.diag_ticks = 0;
