@@ -236,7 +236,11 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
         Ok(probe) => lines.push(format!(
             "video_encoder={} acceleration={}",
             probe.name(),
-            if probe.is_hardware() { "hardware" } else { "software" }
+            if probe.is_hardware() {
+                "hardware"
+            } else {
+                "software"
+            }
         )),
         Err(e) => {
             lines.push(format!("video_encoder=FAILED {e:#}"));
