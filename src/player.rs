@@ -761,6 +761,8 @@ impl PlayerCore {
     }
 
     pub fn seek_to(&mut self, seconds: f64) {
+        // Stop advancing the wall clock before either SourceReader is repositioned.
+        self.clock_started = None;
         let target = seconds.clamp(
             0.0,
             if self.duration > 0.0 {
@@ -780,8 +782,7 @@ impl PlayerCore {
             self.current_time = target;
             self.clock_offset = target;
         }
-        // Freeze the clock until video is decoded and audio is repositioned.
-        self.clock_started = None;
+        // Keep the clock frozen until video is decoded and audio is repositioned.
         self.clock_offset = self.current_time;
         self.ended = false;
         self.pending_video_sample = None;
