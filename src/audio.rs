@@ -673,7 +673,6 @@ impl AudioPipe {
                     };
                     if ready_frames > 0 {
                         mixed.clear();
-                        mixed.reserve(ready_frames.saturating_mul(CHANNELS).saturating_sub(mixed.capacity()));
                         for _ in 0..ready_frames {
                             let (ml, mr) = if mic.is_some() {
                                 (
@@ -776,7 +775,7 @@ impl AudioPipe {
         let want = frames.saturating_mul(CHANNELS);
         out.clear();
         if out.capacity() < want {
-            out.reserve(want - out.capacity());
+            out.reserve(want);
         }
         if let Ok(mut q) = self.queue.lock() {
             let take = want.min(q.samples.len());
@@ -824,6 +823,14 @@ pub fn probe_capture(mic_name: &str) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elapsed_audio_chunks_are_independent_of_video_fps_and_bounded() {
+        assert_eq!(AudioPipe::frames_for_elapsed_us(1_000_000), 48_000);
+        assert_eq!(AudioPipe::frames_for_elapsed_us(2_500_000), 120_000);
+        assert_eq!(AudioPipe::frames_for_elapsed_us(0), 1);
+        assert_eq!(AudioPipe::frames_for_elapsed_us(30_000_000), 480_000);
+    }
 
     #[test]
     fn audio_sources_are_checked_independently_for_chunk_underruns() {
