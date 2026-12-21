@@ -1372,17 +1372,32 @@ fn decode_frame(
     display: (u32, u32),
 ) -> Option<(VideoFrame, f64)> {
     unsafe {
-        let ts = sample.GetSampleTime().ok().map(|t| t as f64 / 10_000_000.0).unwrap_or(0.0);
+        let ts = sample
+            .GetSampleTime()
+            .ok()
+            .map(|t| t as f64 / 10_000_000.0)
+            .unwrap_or(0.0);
         let mt: IMFMediaType = source.GetCurrentMediaType(stream).ok()?;
         let fs = mt.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
         let width = (fs >> 32) as u32;
         let height = (fs & 0xFFFF_FFFF) as u32;
-        if width == 0 || height == 0 { return None; }
-        let is_nv12 = mt.GetGUID(&MF_MT_SUBTYPE).is_ok_and(
-            |sub| sub == windows::Win32::Media::MediaFoundation::MFVideoFormat_NV12
-        );
-        let mut stride = mt.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(0);
-        if stride == 0 { stride = if is_nv12 { width as i32 } else { (width * 4) as i32 }; }
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let is_nv12 = mt
+            .GetGUID(&MF_MT_SUBTYPE)
+            .is_ok_and(|sub| sub == windows::Win32::Media::MediaFoundation::MFVideoFormat_NV12);
+        let mut stride = mt
+            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+            .map(|s| s as i32)
+            .unwrap_or(0);
+        if stride == 0 {
+            stride = if is_nv12 {
+                width as i32
+            } else {
+                (width * 4) as i32
+            };
+        }
 
         // Lock the decoder's native 2-D surface when available. Lock2D supplies the
         // actual scanline-zero pointer and signed pitch; relying only on DEFAULT_STRIDE
@@ -1407,21 +1422,30 @@ fn decode_frame(
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut max_len = 0u32;
             let mut cur_len = 0u32;
-            buffer.Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len)).ok()?;
+            buffer
+                .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
+                .ok()?;
             let converted = if ptr.is_null() || cur_len == 0 {
                 None
             } else {
                 let src = std::slice::from_raw_parts(ptr, cur_len as usize);
-                if is_nv12 { nv12_to_bgra(src, width, height, stride.unsigned_abs() as usize) }
-                else { bgra_from_rgb32(src, width, height, stride) }
+                if is_nv12 {
+                    nv12_to_bgra(src, width, height, stride.unsigned_abs() as usize)
+                } else {
+                    bgra_from_rgb32(src, width, height, stride)
+                }
             };
             let _ = buffer.Unlock();
             frame = converted;
         }
         let mut frame = frame?;
         let (mut vw, mut vh) = (width, height);
-        if display.0 >= 2 && display.1 >= 2 && display.0 <= width && display.1 <= height
-            && (display.0 != width || display.1 != height) {
+        if display.0 >= 2
+            && display.1 >= 2
+            && display.0 <= width
+            && display.1 <= height
+            && (display.0 != width || display.1 != height)
+        {
             let row = display.0 as usize * 4;
             let mut cropped = vec![0u8; row * display.1 as usize];
             for y in 0..display.1 as usize {
@@ -1429,17 +1453,35 @@ fn decode_frame(
                 let dst = y * row;
                 cropped[dst..dst + row].copy_from_slice(&frame[src..src + row]);
             }
-            vw = display.0; vh = display.1; frame = cropped;
+            vw = display.0;
+            vh = display.1;
+            frame = cropped;
         }
-        Some((VideoFrame { width: vw, height: vh, bgra: frame }, ts))
+        Some((
+            VideoFrame {
+                width: vw,
+                height: vh,
+                bgra: frame,
+            },
+            ts,
+        ))
     }
 }
 
 /// Copy RGB32 rows from an IMF2DBuffer scanline-zero pointer using its signed pitch.
-fn bgra_from_rgb32_2d(scanline0: *const u8, width: u32, height: u32, pitch: i32) -> Option<Vec<u8>> {
-    if scanline0.is_null() || pitch == 0 { return None; }
+fn bgra_from_rgb32_2d(
+    scanline0: *const u8,
+    width: u32,
+    height: u32,
+    pitch: i32,
+) -> Option<Vec<u8>> {
+    if scanline0.is_null() || pitch == 0 {
+        return None;
+    }
     let row_bytes = (width as usize).checked_mul(4)?;
-    if (pitch.unsigned_abs() as usize) < row_bytes { return None; }
+    if (pitch.unsigned_abs() as usize) < row_bytes {
+        return None;
+    }
     let mut out = vec![0u8; row_bytes.checked_mul(height as usize)?];
     for y in 0..height as usize {
         let row_offset = (y as isize).checked_mul(pitch as isize)?;
