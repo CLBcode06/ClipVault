@@ -959,7 +959,9 @@ impl Engine {
         ));
         crate::log::info("Replay worker [encoded]: constructing capture backend");
         let mut capture = Self::open_replay_capture(&current_target, &s, &mode);
-        crate::log::info("Replay worker [encoded]: capture backend constructed; entering frame loop");
+        crate::log::info(
+            "Replay worker [encoded]: capture backend constructed; entering frame loop",
+        );
         let nominal_fps = fps.nominal().unwrap_or(60).max(1);
         let chunk_frames = (crate::audio::SAMPLE_RATE / nominal_fps).max(1) as usize;
         let mut pcm_f32: Vec<f32> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
