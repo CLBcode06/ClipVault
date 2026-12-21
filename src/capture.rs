@@ -928,13 +928,44 @@ impl ReplayCapture {
         // Prefer WGC when requested and avoid creating a Desktop Duplication device
         // alongside it. Initialising both paths needlessly exercises two DXGI capture
         // stacks and can trigger driver stalls on hybrid-GPU systems.
+        crate::log::info(format!(
+            "Capture init: backend preference={}, target={w}x{h}, hwnd_present={}, gpu={}",
+            if prefer_wgc { "WGC" } else { "DXGI" },
+            hwnd.is_some(),
+            if gpu.trim().is_empty() { "Auto" } else { gpu }
+        ));
         let wgc = if prefer_wgc {
-            hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok())
+            match hwnd {
+                Some(hw) => match WgcCapture::new(hw.0 as isize, w, h, gpu, cursor) {
+                    Ok(capture) => {
+                        crate::log::info("Capture init: WGC backend ready");
+                        Some(capture)
+                    }
+                    Err(error) => {
+                        crate::log::error(format!("Capture init: WGC backend failed: {error:#}"));
+                        None
+                    }
+                },
+                None => {
+                    crate::log::warn("Capture init: WGC requested but target HWND is absent");
+                    None
+                }
+            }
         } else {
             None
         };
         let dup = if wgc.is_none() {
-            DuplicationCapture::new(rect.left, rect.top, gpu).ok()
+            crate::log::info("Capture init: attempting DXGI Desktop Duplication fallback");
+            match DuplicationCapture::new(rect.left, rect.top, gpu) {
+                Ok(capture) => {
+                    crate::log::info("Capture init: DXGI Desktop Duplication ready");
+                    Some(capture)
+                }
+                Err(error) => {
+                    crate::log::error(format!("Capture init: DXGI Desktop Duplication failed: {error:#}"));
+                    None
+                }
+            }
         } else {
             None
         };
@@ -955,8 +986,13 @@ impl ReplayCapture {
     }
     pub fn start(&mut self) -> Result<()> {
         if self.wgc.is_some() || self.dup.is_some() {
+            crate::log::info(format!(
+                "Capture init: selected backend={}",
+                if self.wgc.is_some() { "WGC" } else { "DXGI Desktop Duplication" }
+            ));
             return Ok(());
         }
+        crate::log::warn("Capture init: hardware capture backends unavailable; selecting GDI fallback");
         self.use_gdi = true;
         Ok(())
     }
