@@ -2055,9 +2055,9 @@ impl Engine {
                     let frames = buf.video_count();
                     let has_key = buf.has_keyframe();
                     let secs = buf.current_seconds();
-                    if frames < 2 || !has_key || secs + 0.05 < requested_seconds {
+                    if frames < 2 || !has_key {
                         crate::log::warn(format!(
-                            "F8 rejected: encoded replay not ready (video_samples={frames}, keyframes={}, buffered={secs:.2}s, requested={requested_seconds:.1}s)",
+                            "F8 rejected: encoded replay has insufficient samples (video_samples={frames}, keyframes={}, buffered={secs:.2}s)",
                             buf.keyframe_count()
                         ));
                         Err(secs)
@@ -2096,12 +2096,10 @@ impl Engine {
             Err(secs) => {
                 self.replay_save_gate.release();
                 crate::log::warn(format!(
-                    "F8 rejected: encoded replay buffer still filling ({secs:.1}s available, {}s requested)",
-                    self.active_settings().max_clip_seconds
+                    "F8 rejected: encoded replay buffer has insufficient footage ({secs:.1}s available)"
                 ));
                 self.set_status(format!(
-                    "Replay buffer is still filling ({secs:.1}s of {}s) - try again",
-                    self.active_settings().max_clip_seconds
+                    "Not enough replay footage yet ({secs:.1}s available) - keep playing and try again"
                 ));
                 return false;
             }
