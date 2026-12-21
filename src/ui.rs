@@ -86,6 +86,8 @@ const WM_CAPTURE_ACCESS_DONE: u32 = WM_APP + 7;
 pub const WM_SCREENSHOT_DONE: u32 = WM_APP + 8;
 static BACKGROUND_POLL_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static SNAPSHOT_REFRESH_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static BACKGROUND_POLL_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const TIMER_TICK: usize = 1;
 const HOTKEY_CLIP: i32 = 1;
@@ -919,7 +921,8 @@ impl AppState {
         st.engine
             .ui_hwnd
             .store(hwnd.0 as usize as u64, std::sync::atomic::Ordering::Relaxed);
-        st.snapshot = st.engine.snapshot();
+        // The initial library snapshot is delivered by the startup worker after the
+        // message pump begins; do not clone the library on the window thread.
         st.sync_fields();
         st
     }
@@ -982,7 +985,47 @@ impl AppState {
         self.sync_fields();
     }
     fn refresh(&mut self) {
-        self.refresh_with_snapshot(self.engine.snapshot());
+        self.invalidate();
+        if SNAPSHOT_REFRESH_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let engine = Arc::clone(&self.engine);
+        let hwnd = self.hwnd;
+        let spawned = std::thread::Builder::new()
+            .name("clipvault-ui-snapshot-refresh".into())
+            .spawn(move || {
+                struct SnapshotReset;
+                impl Drop for SnapshotReset {
+                    fn drop(&mut self) {
+                        SNAPSHOT_REFRESH_RUNNING.store(
+                            false,
+                            std::sync::atomic::Ordering::Release,
+                        );
+                    }
+                }
+                let _reset = SnapshotReset;
+                let payload = Box::into_raw(Box::new(engine.snapshot()));
+                if unsafe {
+                    PostMessageW(
+                        Some(hwnd),
+                        WM_BACKGROUND_POLL_DONE,
+                        WPARAM(0),
+                        LPARAM(payload as isize),
+                    )
+                }
+                .is_err()
+                {
+                    unsafe {
+                        drop(Box::from_raw(payload));
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            SNAPSHOT_REFRESH_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+            crate::log::error(format!(
+                "Could not start background UI snapshot refresh: {error}"
+            ));
+        }
     }
     fn refresh_with_snapshot(&mut self, snap: Snapshot) {
         self.snapshot = snap;
@@ -1941,7 +1984,8 @@ fn create_clip(st: &mut AppState) {
     st.invalidate();
 }
 fn toggle_record(st: &mut AppState) {
-    st.engine.refresh_target();
+    // Target discovery and recorder setup are performed by the engine's worker;
+    // the window procedure only consults the last posted snapshot.
     if st.snapshot.recording {
         st.engine.stop_recording();
         st.refresh();
