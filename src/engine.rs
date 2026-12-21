@@ -1794,7 +1794,7 @@ impl Engine {
             Err(None) => {
                 self.replay_save_gate.release();
                 crate::log::error(
-                    "F8 failed: encoded replay buffer stopped before a clip could be drained",
+                    "F8 failed: JPEG replay buffer stopped before a clip could be drained",
                 );
                 self.set_status(
                     "Replay buffer stopped before the clip could be captured - try again",
@@ -1886,12 +1886,6 @@ impl Engine {
                         Err(secs)
                     } else {
                         let drain = buf.drain();
-                        if drain.video.is_empty() {
-                            crate::log::error(format!(
-                                "F8 drain failed: replay ring could not reserve its copy (video_samples={frames}, keyframes={}, buffered={secs:.2}s)",
-                                buf.keyframe_count()
-                            ));
-                        }
                         Ok(drain)
                     }
                 }
