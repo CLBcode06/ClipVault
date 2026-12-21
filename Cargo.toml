@@ -75,3 +75,8 @@ strip = true
 name = "replay_memory"
 path = "benches/replay_memory.rs"
 harness = false
+
+[[bench]]
+name = "scaler"
+path = "benches/scaler.rs"
+harness = false
