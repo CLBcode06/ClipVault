@@ -216,10 +216,10 @@ fn classify(exe: &str, path: &str, title: &str, class: &str) -> (bool, String, S
         return (false, "Desktop".into(), "Desktop".into(), "Desktop".into());
     }
     if let Some((site, icon)) = browser_site(title, exe) {
-        return (true, "Browser".into(), site.clone(), icon);
+        return (false, "Browser".into(), site.clone(), icon);
     }
     if detect_browser(exe, title).is_some() {
-        return (true, "Browser".into(), "Browser".into(), "Globe".into());
+        return (false, "Browser".into(), "Browser".into(), "Globe".into());
     }
     // Common desktop applications should land in Applications, not in the Games library.
     let app_like = matches!(
@@ -512,4 +512,23 @@ pub fn adapter_choices() -> Vec<crate::models::AdapterInfo> {
 #[allow(dead_code)]
 pub fn noop_hotkeys() -> HotkeyState {
     HotkeyState::default()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browsers_are_not_misclassified_as_games_for_replay_gating() {
+        let (is_game, category, _, _) =
+            classify("chrome.exe", r"C:\\Program Files\\Google\\Chrome\\chrome.exe", "YouTube - Google Chrome", "Chrome_WidgetWin_1");
+        assert!(!is_game);
+        assert_eq!(category, "Browser");
+
+        let (is_game, category, _, _) =
+            classify("firefox.exe", r"C:\\Program Files\\Mozilla Firefox\\firefox.exe", "Mozilla Firefox", "MozillaWindowClass");
+        assert!(!is_game);
+        assert_eq!(category, "Browser");
+    }
 }
