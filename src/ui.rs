@@ -1930,7 +1930,7 @@ fn create_clip(st: &mut AppState) {
         return;
     }
     let started = st.engine.capture_replay_clip_async();
-    st.refresh();
+    // Keep the last background-published snapshot; never acquire engine locks on F8.
     st.selected = None;
     if started {
         st.toast("Preparing the replay clip in the background…");
@@ -3502,7 +3502,7 @@ unsafe extern "system" fn wnd_proc(
                     st.hover_request_since = std::time::Instant::now();
                 }
                 if prev != st.hover {
-                    if st.engine.snapshot().recording {
+                    if st.snapshot.recording {
                         schedule_repaint(hwnd);
                     } else {
                         let _ = InvalidateRect(Some(hwnd), None, false);
