@@ -1696,9 +1696,8 @@ fn save_settings(st: &mut AppState) {
             st.reset_editable_fields();
             st.refresh();
             register_hotkeys(st);
-            if !st.snapshot.recording {
-                st.engine.start_replay_buffer();
-            }
+            // Replay initialisation is scheduled by the background UI tick; never open
+            // audio devices or create Media Foundation encoders inside the Save click handler.
             let fallback = !st.hotkeys.iter().all(|x| *x);
             let named = hotkey_failure_summary(
                 [
@@ -1773,14 +1772,8 @@ fn toggle_record(st: &mut AppState) {
         st.error("Save or discard your unsaved settings before capturing");
         return;
     }
-    st.engine.start_or_stop_recording(None);
-    st.refresh();
-    if st.snapshot.recording {
-        st.toast(format!(
-            "Recording started - max {} - coordinates are locked to {}",
-            format_duration(st.snapshot.settings.max_clip_seconds as f64),
-            st.snapshot.target.title
-        ));
+    if st.engine.start_recording_async() {
+        st.toast("Starting recording…");
     } else {
         st.error(st.snapshot.status.clone());
     }
@@ -2008,10 +2001,14 @@ fn run_action(st: &mut AppState, action: Action) {
             }
         }
         Action::PickRoot => {
+            // Browse replaces the path being edited. Do not commit it first: committing a
+            // LibraryRoot field can synchronously move/re-index the library before the dialog.
             if st.editing_key.is_some() {
-                commit_field(st, false);
+                discard_edit(st);
             }
+            crate::log::info("Library folder picker: opening Windows folder dialog");
             if let Some(path) = pick_folder(st.hwnd) {
+                crate::log::info("Library folder picker: Windows folder dialog returned a selection");
                 if let Some(f) = st.fields.get_mut(&FieldKey::LibraryRoot) {
                     f.buffer = path.to_string_lossy().to_string();
                 }
