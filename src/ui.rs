@@ -3069,18 +3069,14 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                 .spawn(move || {
                     let access = winrt::probe_capture_access();
                     let payload = Box::into_raw(Box::new(access));
-                    let posted = unsafe {
-                        PostMessageW(
-                            Some(HWND(probe_hwnd as *mut _)),
-                            WM_CAPTURE_ACCESS_DONE,
-                            WPARAM(0),
-                            LPARAM(payload as isize),
-                        )
-                    };
+                    let posted = PostMessageW(
+                        Some(HWND(probe_hwnd as *mut _)),
+                        WM_CAPTURE_ACCESS_DONE,
+                        WPARAM(0),
+                        LPARAM(payload as isize),
+                    );
                     if posted.is_err() {
-                        unsafe {
-                            drop(Box::from_raw(payload));
-                        }
+                        drop(Box::from_raw(payload));
                     }
                 });
             if let Err(e) = probe {
@@ -3103,14 +3099,12 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                         engine.set_target_now();
                         engine.refresh_target();
                         engine.start_replay_buffer();
-                        unsafe {
-                            let _ = PostMessageW(
-                                Some(HWND(hwnd as *mut _)),
-                                WM_BACKGROUND_POLL_DONE,
-                                WPARAM(1),
-                                LPARAM(0),
-                            );
-                        }
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd as *mut _)),
+                            WM_BACKGROUND_POLL_DONE,
+                            WPARAM(1),
+                            LPARAM(0),
+                        );
                     });
                 if let Err(e) = spawned {
                     BACKGROUND_POLL_RUNNING.store(false, std::sync::atomic::Ordering::Release);
