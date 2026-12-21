@@ -29,6 +29,10 @@ pub struct Engine {
     pub lib: Mutex<Library>,
     pub target: Mutex<CaptureTarget>,
     pub recording: Mutex<Option<RecorderControl>>,
+    /// Prevent duplicate F9 starts while audio/capture devices initialise in the background.
+    pub recording_starting: AtomicBool,
+    /// Prevent concurrent replay-buffer initialisation from the UI timer/settings path.
+    pub replay_starting: AtomicBool,
     pub recording_target: Mutex<Option<CaptureTarget>>,
     pub recording_file: Mutex<Option<String>>,
     pub recording_started_ms: AtomicU64,
@@ -84,6 +88,8 @@ impl Engine {
             lib: Mutex::new(lib),
             target: Mutex::new(CaptureTarget::default()),
             recording: Mutex::new(None),
+            recording_starting: AtomicBool::new(false),
+            replay_starting: AtomicBool::new(false),
             recording_target: Mutex::new(None),
             recording_file: Mutex::new(None),
             recording_started_ms: AtomicU64::new(0),
@@ -468,6 +474,30 @@ impl Engine {
     }
 
     pub fn start_replay_buffer(self: &Arc<Self>) {
+        if self.replay_starting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let engine = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("clipvault-replay-start".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                struct Reset<'a>(&'a AtomicBool);
+                impl Drop for Reset<'_> {
+                    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+                }
+                let _reset = Reset(&engine.replay_starting);
+                engine.start_replay_buffer_inner();
+            });
+        if let Err(e) = spawned {
+            self.replay_starting.store(false, Ordering::Release);
+            crate::log::error(format!("Could not start replay initialisation thread: {e}"));
+            self.set_status(format!("Could not start replay buffer: {e}"));
+        }
+    }
+
+    fn start_replay_buffer_inner(self: &Arc<Self>) {
+        crate::log::info("Replay buffer initialisation started on background thread");
         let s = self.active_settings();
         let target = self.active_target();
         self.replay_disallowed_since_ms.store(0, Ordering::Release);
@@ -1394,6 +1424,40 @@ impl Engine {
         true
     }
 
+    /// Queue F9 startup away from the window thread. Device/encoder creation can block for
+    /// seconds on some Windows driver stacks, so the hotkey handler must only enqueue work.
+    pub fn start_recording_async(self: &Arc<Self>) -> bool {
+        if crate::sync::lock(&self.recording).is_some() {
+            return self.stop_recording();
+        }
+        if self.recording_starting.swap(true, Ordering::AcqRel) {
+            self.set_status("Recording is already starting…");
+            return false;
+        }
+        let engine = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("clipvault-record-start".into())
+            .stack_size(32 * 1024 * 1024)
+            .spawn(move || {
+                struct Reset<'a>(&'a AtomicBool);
+                impl Drop for Reset<'_> {
+                    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+                }
+                let _reset = Reset(&engine.recording_starting);
+                crate::log::info("F9 recording initialisation started on background thread");
+                let started = engine.start_or_stop_recording(None);
+                crate::log::info(format!("F9 recording initialisation finished (started={started})"));
+            });
+        if let Err(e) = spawned {
+            self.recording_starting.store(false, Ordering::Release);
+            crate::log::error(format!("Could not start recording initialisation thread: {e}"));
+            self.set_status(format!("Could not start recording: {e}"));
+            return false;
+        }
+        self.set_status("Starting recording…");
+        true
+    }
+
     pub fn start_or_stop_recording(
         self: &Arc<Self>,
         target_override: Option<CaptureTarget>,
@@ -1438,7 +1502,9 @@ impl Engine {
             });
         let mut audio_pipe =
             crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
+        crate::log::info("F9: starting audio capture");
         let _audio_started = audio_pipe.start();
+        crate::log::info("F9: audio capture initialisation returned");
         let audio = Arc::new(Mutex::new(audio_pipe));
         let stop_note: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let cfg = RecorderConfig {
@@ -1457,6 +1523,7 @@ impl Engine {
             audio: audio.clone(),
             stop_note: stop_note.clone(),
         };
+        crate::log::info("F9: opening video capture and encoder");
         let control = match capture::start_recording(cfg) {
             Ok(control) => control,
             Err(e) => {
@@ -1465,6 +1532,7 @@ impl Engine {
                 return false;
             }
         };
+        crate::log::info("F9: video capture and encoder initialised");
         *crate::sync::lock(&self.recording) = Some(control);
         *crate::sync::lock(&self.recording_target) = Some(target.clone());
         *crate::sync::lock(&self.recording_file) = Some(out_path.to_string_lossy().to_string());
