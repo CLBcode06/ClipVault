@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.2] - Unreleased
+
+### Improved
+- **Replay audio interval alignment:** the first JPEG and encoded replay audio packets now cover the elapsed interval up to the first captured video timestamp instead of consuming a full nominal frame period, avoiding an initial overlap when the first frame arrives early.
+- **Audio capture allocations:** WASAPI packet-to-stereo conversion reuses per-stream scratch storage instead of allocating a new vector for every packet. The resampler FIFO has an explicit stereo-frame bound and regression coverage for overflow trimming.
+- **Replay memory diagnostics:** debug builds now detect replay-memory releases larger than the outstanding reservation, helping expose double-release/accounting bugs.
+- **Replay-window warning:** Settings uses the active encoded H.264 bitrate plus AAC rate when the continuous encoded ring is running, and retains the JPEG + PCM estimate for the fallback path.
+- **First-run target policy:** new settings schema records whether the Clip on any target explanation has been shown. On first launch, users can enable F8 on any foreground target or retain the recognised-games-only default.
+
+### Fixed
+- **Self-test F9 sequence:** the automated live-recording check now waits for F9 startup, records briefly, sends the second F9 toggle to stop, and waits for a newly saved clip rather than accepting an older clip.
+
+### Still requires work and Windows validation
+- Issue #37 still needs real-game 60/144 FPS A/V validation and confirmation that the initial encoded and JPEG audio timelines remain aligned across real capture conditions.
+- Issue #48 still needs Windows validation of the existing 15-second grace period and Mark as game action; the first-run explanation is now implemented.
+- Issues #15, #16, #19, #41, #46, and #51 are not all complete. The allocation, accounting, scaler and low-FPS audio work needs further implementation and benchmarking before the release is ready.
+- The self-test still needs the remaining F8 duration/encoder checks from issue #54.
+- No claim of full Windows gameplay validation is made by CI alone.
+
 ## [0.5.1] - 2026-12-21
 
 ### Added
