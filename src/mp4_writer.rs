@@ -421,9 +421,17 @@ mod tests {
             let size = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
             assert!(size >= 8 && pos + size <= bytes.len());
             if &bytes[pos + 4..pos + 8] == b"moov" {
-                track_count = child_boxes(&bytes[pos + 8..pos + size])
-                    .filter(|(kind, _)| kind == b"trak")
-                    .count();
+                let mut child_pos = pos + 8;
+                while child_pos + 8 <= pos + size {
+                    let child_size = u32::from_be_bytes(
+                        bytes[child_pos..child_pos + 4].try_into().unwrap(),
+                    ) as usize;
+                    assert!(child_size >= 8 && child_pos + child_size <= pos + size);
+                    if &bytes[child_pos + 4..child_pos + 8] == b"trak" {
+                        track_count += 1;
+                    }
+                    child_pos += child_size;
+                }
                 break;
             }
             pos += size;
