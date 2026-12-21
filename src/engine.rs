@@ -176,7 +176,10 @@ impl Engine {
         if !t.is_game {
             // User-added executable rules are stored with the library and supplement the
             // built-in detection catalog, so uncatalogued games remain recognized on restart.
-            if let Some(rule) = crate::sync::lock(&self.lib).game_rule_for(&t.process, &t.title) {
+            if let Some(rule) = crate::sync::lock(&self.lib)
+                .game_rule_for(&t.process, &t.title)
+                .filter(|rule| rule.exe.eq_ignore_ascii_case(&t.process))
+            {
                 t.is_game = true;
                 t.category = "Games".into();
                 t.icon = "Gamepad".into();
