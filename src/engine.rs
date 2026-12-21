@@ -533,7 +533,9 @@ impl Engine {
                     }
                     .is_err()
                 {
-                    unsafe { drop(Box::from_raw(raw)); }
+                    unsafe {
+                        drop(Box::from_raw(raw));
+                    }
                 }
             }) {
             Ok(_) => {
@@ -876,7 +878,10 @@ impl Engine {
             if let Some(start) = paused_at.take() {
                 let paused = start.elapsed();
                 paused_total += paused;
-                crate::log::info(format!("Replay worker [encoded]: foreground target eligible again after {:.1}s pause", paused.as_secs_f64()));
+                crate::log::info(format!(
+                    "Replay worker [encoded]: foreground target eligible again after {:.1}s pause",
+                    paused.as_secs_f64()
+                ));
             }
             if crate::sync::lock(&self.recording).is_some() {
                 // Live recording owns the capture pipeline. Pause the replay media clock and
@@ -1095,7 +1100,9 @@ impl Engine {
                 .map(|b| Arc::ptr_eq(b, &buffer))
                 .unwrap_or(false);
             if !still_current {
-                crate::log::info("Replay worker [encoded]: buffer ownership changed; exiting frame loop");
+                crate::log::info(
+                    "Replay worker [encoded]: buffer ownership changed; exiting frame loop",
+                );
                 break;
             }
             // Keep the last game footage during a short alt-tab grace period. The
@@ -1649,7 +1656,9 @@ impl Engine {
             }
             Err(None) => {
                 self.replay_save_gate.release();
-                crate::log::error("F8 failed: encoded replay buffer stopped before a clip could be drained");
+                crate::log::error(
+                    "F8 failed: encoded replay buffer stopped before a clip could be drained",
+                );
                 self.set_status(
                     "Replay buffer stopped before the clip could be captured - try again",
                 );
