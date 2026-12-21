@@ -853,7 +853,11 @@ impl Engine {
             // Pair audio with the actual interval since the previous accepted frame.
             // This keeps fixed-FPS clips in real time when capture/JPEG work overruns.
             let want_frames = if last_pts_us == 0 {
-                chunk_frames
+                // The first PCM packet covers only the elapsed interval from the replay
+                // clock origin to this first captured frame; consuming a full nominal
+                // frame here overlaps the next packet when the first frame arrives early.
+                ((now_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000).max(1))
+                    .min(crate::audio::SAMPLE_RATE as usize)
             } else {
                 (((now_us.saturating_sub(last_pts_us)) as usize
                     * crate::audio::SAMPLE_RATE as usize
@@ -905,7 +909,7 @@ impl Engine {
                 // Keep the audio interval open across dropped queue frames: the next
                 // accepted frame receives the whole elapsed audio span in every FPS mode.
                 if queued {
-                    last_pts_us = now_us;
+                    last_pts_us = now_us.max(1);
                 }
             } else {
                 // No frame yet: keep real-time cadence while the first capture succeeds.
@@ -1076,7 +1080,11 @@ impl Engine {
             // packet grows to cover that interval instead of silently shortening the clip.
             let elapsed_us = now_us.saturating_sub(last_pts_us);
             let want_frames = if last_pts_us == 0 {
-                chunk_frames
+                // The first PCM packet covers only the elapsed interval from the replay
+                // clock origin to this first captured frame; consuming a full nominal
+                // frame here overlaps the next packet when the first frame arrives early.
+                ((now_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000).max(1))
+                    .min(crate::audio::SAMPLE_RATE as usize)
             } else {
                 ((elapsed_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000).max(1))
                     .min(crate::audio::SAMPLE_RATE as usize)
@@ -1250,7 +1258,7 @@ impl Engine {
                 }
                 // Advance the audio clock only after this frame/audio interval was
                 // submitted, so a dropped capture frame is included in the next interval.
-                last_pts_us = now_us;
+                last_pts_us = now_us.max(1);
             }
             // Pace against the start of the capture/encode cycle. Sleeping a full frame
             // interval after the work made the real cadence slower than the configured FPS
