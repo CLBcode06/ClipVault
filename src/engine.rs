@@ -773,9 +773,8 @@ impl Engine {
         let prefer_h264 = s.encoder != "H.265";
         let bitrate = s.mode_bitrate_bps(&mode);
         let audio_bitrate = 24_000u32 * 8;
-        // The continuous replay ring currently stores H.264 access units only. When the
-        // user selects H.265, use the JPEG ring so the F8 save encoder can honor that choice
-        // instead of silently writing H.264.
+        // The instant replay ring stores H.264 access units. H.265 remains an explicit
+        // slower JPEG/re-encode mode so the selected codec is never silently changed.
         let replay_d3d_device = preflight_capture.d3d_device();
         let encoded = if prefer_h264 {
             (|| -> Result<(VideoEncoder, AudioEncoder)> {
@@ -812,11 +811,22 @@ impl Engine {
             return;
         }
         match encoded {
-            Ok((video_enc, audio_enc)) if video_enc.is_hardware() => {
-                crate::log::info(format!(
-                    "Replay buffer: continuous H.264 using hardware encoder '{}'",
-                    video_enc.name()
-                ));
+            Ok((video_enc, audio_enc)) => {
+                if video_enc.is_hardware() {
+                    crate::log::info(format!(
+                        "Replay buffer: continuous H.264 using hardware encoder '{}'",
+                        video_enc.name()
+                    ));
+                    self.set_status("Instant replay active · hardware H.264");
+                } else {
+                    crate::log::warn(format!(
+                        "Replay buffer: hardware H.264 unavailable; using continuous software H.264 encoder '{}' (higher CPU usage, instant-save path retained)",
+                        video_enc.name()
+                    ));
+                    self.set_status(
+                        "Instant replay active · software H.264 fallback (higher CPU usage)",
+                    );
+                }
                 // Encoded path.
                 let buffer = Arc::new(Mutex::new(EncodedReplayBuffer::new(
                     s.max_clip_seconds as f64,
@@ -869,16 +879,13 @@ impl Engine {
                 );
                 return;
             }
-            Ok((video_enc, _)) => {
-                crate::log::info(format!(
-                    "Replay buffer: Media Foundation selected software H.264 encoder '{}'; a hardware encoder is required for the continuous replay ring, using JPEG replay buffer",
-                    video_enc.name()
-                ));
-            }
             Err(e) => {
-                crate::log::info(format!(
-                    "Continuous hardware H.264 encoder unavailable ({e:#}); using JPEG replay buffer"
+                crate::log::warn(format!(
+                    "Continuous H.264 replay unavailable ({e:#}); falling back to slower JPEG replay and F8 re-encoding"
                 ));
+                self.set_status(
+                    "Instant replay is using slower JPEG fallback · clips take longer to save",
+                );
             }
         }
 
@@ -1408,7 +1415,22 @@ impl Engine {
                         ),
                         AudioEncoder::new(24_000 * 8),
                     ) {
-                        (Ok(ve), Ok(ae)) if ve.is_hardware() => {
+                        (Ok(ve), Ok(ae)) => {
+                            if !ve.is_hardware() {
+                                crate::log::warn(format!(
+                                    "Replay target changed: hardware H.264 unavailable; continuing with software encoder '{}' (higher CPU usage)",
+                                    ve.name()
+                                ));
+                                self.set_status(
+                                    "Instant replay active · software H.264 fallback (higher CPU usage)",
+                                );
+                            } else {
+                                crate::log::info(format!(
+                                    "Replay target changed: hardware H.264 encoder '{}' active",
+                                    ve.name()
+                                ));
+                                self.set_status("Instant replay active · hardware H.264");
+                            }
                             video_enc = ve;
                             audio_enc = ae;
                             sequence_header = video_enc.sequence_header().to_vec();
@@ -1416,13 +1438,6 @@ impl Engine {
                             b.clear();
                             b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
                             true
-                        }
-                        (Ok(ve), Ok(_)) => {
-                            crate::log::error(format!(
-                                "Replay target changed, but replacement encoder '{}' is not hardware accelerated",
-                                ve.name()
-                            ));
-                            false
                         }
                         (Err(e), _) => {
                             crate::log::error(format!(
