@@ -331,7 +331,7 @@ mod tests {
             serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#)
                 .unwrap();
         let migrated = old.sanitized();
-        assert_eq!(migrated.schema_version, 4);
+        assert_eq!(migrated.schema_version, 5);
         // v0.4.x always hid the window in the tray when its close button was pressed.
         assert!(migrated.close_to_tray);
         assert!(migrated.confirm_exit_while_recording);
