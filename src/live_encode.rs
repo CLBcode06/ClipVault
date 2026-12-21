@@ -1232,6 +1232,31 @@ unsafe fn write_encoded_sample(
 mod tests {
     use super::*;
 
+    #[test]
+    fn extracts_sps_pps_from_annex_b_idr_sample() {
+        let sample = [
+            0, 0, 0, 1, 0x65, 0x88, 0x84,
+            0, 0, 1, 0x67, 0x64, 0, 0x28,
+            0, 0, 1, 0x68, 0xee, 0x3c, 0x80,
+        ];
+        let header = extract_h264_sequence_header(&sample).unwrap();
+        assert_eq!(&header[..6], &[1, 0x64, 0, 0x28, 0xff, 0xe1]);
+        assert_eq!(&header[6..8], &[0, 4]);
+        assert_eq!(&header[8..12], &[0x67, 0x64, 0, 0x28]);
+        assert_eq!(header[12], 1);
+        assert_eq!(&header[13..15], &[0, 4]);
+        assert_eq!(&header[15..], &[0x68, 0xee, 0x3c, 0x80]);
+    }
+
+    #[test]
+    fn extracts_sps_pps_from_avcc_length_prefixed_sample() {
+        let sample = [
+            0, 0, 0, 4, 0x67, 0x64, 0, 0x28,
+            0, 0, 0, 4, 0x68, 0xee, 0x3c, 0x80,
+        ];
+        assert!(extract_h264_sequence_header(&sample).is_some());
+    }
+
     fn solid_bgra(w: u32, h: u32, c: [u8; 3]) -> Vec<u8> {
         let mut v = vec![0u8; (w * h * 4) as usize];
         for px in v.as_chunks_mut::<4>().0 {
