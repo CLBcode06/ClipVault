@@ -84,9 +84,12 @@ const WM_CLIPVAULT_PLAYER_FRAME: u32 = WM_APP + 5;
 const WM_BACKGROUND_POLL_DONE: u32 = WM_APP + 6;
 const WM_CAPTURE_ACCESS_DONE: u32 = WM_APP + 7;
 pub const WM_SCREENSHOT_DONE: u32 = WM_APP + 8;
+const WM_ENGINE_ACTION_DONE: u32 = WM_APP + 9;
 static BACKGROUND_POLL_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static SNAPSHOT_REFRESH_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static ENGINE_ACTION_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static BACKGROUND_POLL_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const TIMER_TICK: usize = 1;
@@ -218,6 +221,15 @@ enum FieldKey {
 struct Field {
     rect: RECT,
     buffer: String,
+}
+
+enum EngineAction {
+    SaveSettings(Settings),
+    SwitchRoot(PathBuf),
+    RemoveItem(String),
+    Favorite(String, bool),
+    MarkTargetAsGame,
+    ResetCatalog,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1833,18 +1845,13 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                     if let Some(f) = st.fields.get_mut(&key) {
                         f.buffer = current;
                     }
-                } else if let Err(e) = st.engine.switch_root(Path::new(&target)) {
-                    st.error(format!("Could not use that library folder: {e}"));
+                } else if start_engine_action(
+                    st,
+                    EngineAction::SwitchRoot(PathBuf::from(&target)),
+                ) {
                     if let Some(f) = st.fields.get_mut(&key) {
-                        f.buffer = st.snapshot.root.clone();
+                        f.buffer = target;
                     }
-                } else {
-                    if let Some(f) = st.fields.get_mut(&key) {
-                        f.buffer = target.clone();
-                    }
-                    st.thumbs.clear();
-                    st.refresh();
-                    st.toast(format!("Library moved to {target}"));
                 }
             }
         }
@@ -1900,6 +1907,90 @@ fn discard_edit(st: &mut AppState) {
     }
 }
 
+fn start_engine_action(st: &mut AppState, action: EngineAction) -> bool {
+    if ENGINE_ACTION_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        st.toast("Another library operation is still running…");
+        return false;
+    }
+    let engine = Arc::clone(&st.engine);
+    let hwnd = st.hwnd.0 as usize;
+    let spawned = std::thread::Builder::new()
+        .name("clipvault-ui-engine-action".into())
+        .spawn(move || {
+            struct Reset;
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let _reset = Reset;
+            let result: std::result::Result<String, String> = match &action {
+                EngineAction::SaveSettings(settings) => engine
+                    .save_settings(settings.clone())
+                    .map(|_| "Settings saved".to_string())
+                    .map_err(|e| format!("Could not save settings: {e}")),
+                EngineAction::SwitchRoot(root) => engine
+                    .switch_root(root)
+                    .map(|_| format!("Library moved to {}", root.display()))
+                    .map_err(|e| format!("Could not use that library folder: {e}")),
+                EngineAction::RemoveItem(id) => {
+                    if engine.remove_item(id) {
+                        Ok("Capture deleted".into())
+                    } else {
+                        Err("Could not delete the capture".into())
+                    }
+                }
+                EngineAction::Favorite(_, fav) => {
+                    let id = match &action {
+                        EngineAction::Favorite(id, _) => id,
+                        _ => unreachable!(),
+                    };
+                    if engine.set_favorite(id, *fav) {
+                        Ok(if *fav {
+                            "Added to Favorites - automatic cleanup will skip it".into()
+                        } else {
+                            "Removed from Favorites".into()
+                        })
+                    } else {
+                        Err("Could not update the favorite".into())
+                    }
+                }
+                EngineAction::MarkTargetAsGame => engine
+                    .mark_target_as_game()
+                    .map(|name| format!("Added {name} to the game catalog"))
+                    .map_err(|e| format!("Could not add this app as a game: {e}")),
+                EngineAction::ResetCatalog => engine
+                    .reset_catalog()
+                    .map(|_| "Game catalog restored".into())
+                    .map_err(|e| format!("Could not reset catalog: {e}")),
+            };
+            let snapshot = engine.snapshot();
+            let payload = Box::into_raw(Box::new((action, snapshot, result)));
+            if unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as *mut _)),
+                    WM_ENGINE_ACTION_DONE,
+                    WPARAM(0),
+                    LPARAM(payload as isize),
+                )
+            }
+            .is_err()
+            {
+                unsafe {
+                    drop(Box::from_raw(payload));
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+        st.error(format!("Could not start background library operation: {error}"));
+        return false;
+    }
+    st.toast("Working in the background…");
+    st.invalidate();
+    true
+}
+
 fn save_settings(st: &mut AppState) {
     if st.editing_key.is_some() {
         commit_field(st, false);
@@ -1913,37 +2004,7 @@ fn save_settings(st: &mut AppState) {
         st.toast("No changes to save");
         return;
     };
-    match st.engine.save_settings(draft) {
-        Ok(_) => {
-            st.settings_draft = None;
-            st.settings_dirty = false;
-            // A hover player captures its worker cadence at open time. Drop it so the next
-            // hover opens with the newly saved preview_fps instead of retaining the old rate.
-            st.hover_player = None;
-            st.hover_preview_last_tick = std::time::Instant::now();
-            st.reset_editable_fields();
-            st.refresh();
-            register_hotkeys(st);
-            // Replay initialisation is scheduled by the background UI tick; never open
-            // audio devices or create Media Foundation encoders inside the Save click handler.
-            let fallback = !st.hotkeys.iter().all(|x| *x);
-            let named = hotkey_failure_summary(
-                [
-                    st.snapshot.settings.shortcut_clip.as_str(),
-                    st.snapshot.settings.shortcut_record.as_str(),
-                    st.snapshot.settings.shortcut_screenshot.as_str(),
-                    st.snapshot.settings.shortcut_show.as_str(),
-                ],
-                &st.hotkey_errors,
-            );
-            st.toast(match (fallback, named) {
-                (true, Some(s)) => format!("Settings saved - shortcut not registered: {s}"),
-                (true, None) => "Settings saved - one shortcut could not be registered".to_string(),
-                _ => "Settings saved - shortcuts registered".to_string(),
-            });
-        }
-        Err(e) => st.error(format!("Could not save settings: {e}")),
-    }
+    let _ = start_engine_action(st, EngineAction::SaveSettings(draft));
 }
 fn set_toggle(st: &mut AppState, key: u8, val: bool) {
     let d = st.draft_mut();
@@ -2078,29 +2139,16 @@ fn run_action(st: &mut AppState, action: Action) {
                     ) == IDYES
                 };
                 if yes {
-                    let ok = st.engine.remove_item(&id);
-                    st.thumbs.remove(&id);
-                    if st.selected.as_deref() == Some(&id) {
-                        st.selected = None;
+                    if start_engine_action(st, EngineAction::RemoveItem(id.clone())) {
+                        if st.selected.as_deref() == Some(&id) {
+                            st.selected = None;
+                        }
                     }
-                    st.refresh();
-                    st.toast(if ok {
-                        "Capture deleted"
-                    } else {
-                        "Could not delete the capture"
-                    });
                 }
             }
         }
         Action::Favorite(id, fav) => {
-            if st.engine.set_favorite(&id, fav) {
-                st.refresh();
-                st.toast(if fav {
-                    "Added to Favorites - automatic cleanup will skip it"
-                } else {
-                    "Removed from Favorites"
-                });
-            }
+            let _ = start_engine_action(st, EngineAction::Favorite(id, fav));
         }
         Action::CardMenu(id) => {
             card_menu(st, &id);
@@ -2219,23 +2267,12 @@ fn run_action(st: &mut AppState, action: Action) {
             }
             start_folder_picker(st);
         }
-        Action::MarkTargetAsGame => match st.engine.mark_target_as_game() {
-            Ok(name) => {
-                st.refresh();
-                st.toast(format!("Added {name} to the game catalog"));
-            }
-            Err(e) => st.error(format!("Could not add this app as a game: {e}")),
-        },
-        Action::ResetGames => match st.engine.reset_catalog() {
-            Ok(()) => {
-                st.refresh();
-                st.toast(format!(
-                    "Game catalog restored ? {} titles",
-                    st.snapshot.library.games.len()
-                ));
-            }
-            Err(e) => st.error(format!("Could not reset catalog: {e}")),
-        },
+        Action::MarkTargetAsGame => {
+            let _ = start_engine_action(st, EngineAction::MarkTargetAsGame);
+        }
+        Action::ResetGames => {
+            let _ = start_engine_action(st, EngineAction::ResetCatalog);
+        }
         Action::SetEncoder(v) => {
             if st.draft().encoder != v {
                 st.draft_mut().encoder = v;
