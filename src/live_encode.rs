@@ -479,20 +479,15 @@ unsafe fn build_video_encoder(
     })
 }
 
-/// For a hardware candidate, run `probe` before accepting it and rebuild a clean instance (via
-/// `rebuild`) after the probe succeeds. On probe failure the candidate is rejected while a
-/// software candidate is returned as-is. Pure over `T` so the rejection/rebuild contract can be
-/// unit-tested independently of the Media Foundation transforms.
+/// Run a short real encode probe before accepting any candidate, then rebuild a clean
+/// instance so probe frames and timestamps cannot leak into the replay stream. A candidate
+/// that cannot produce H.264 output is rejected before replay startup completes.
 fn probe_candidate<T>(
-    hardware: bool,
     candidate: T,
     probe: impl FnOnce(&mut T) -> Result<()>,
     rebuild: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let mut candidate = candidate;
-    if !hardware {
-        return Ok(candidate);
-    }
     probe(&mut candidate)?;
     drop(candidate);
     rebuild()
@@ -531,12 +526,12 @@ impl VideoEncoder {
                         activate, width, height, fps, bitrate, hardware, d3d_device,
                     )?;
                     let candidate = probe_candidate(
-                        hardware,
                         first,
                         |encoder| {
+                            let kind = if hardware { "hardware" } else { "software" };
                             encoder
                                 .probe_encode()
-                                .map_err(|e| anyhow!("hardware probe encode failed: {e:#}"))
+                                .map_err(|e| anyhow!("{kind} probe encode failed: {e:#}"))
                         },
                         || {
                             // ActivateObject caches its instance; shut it down so the real encoder
@@ -1436,11 +1431,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_hardware_probe_rejects_candidate_without_rebuilding() {
+    fn encoder_probe_rejects_candidates_that_cannot_encode_and_rebuilds_successes() {
         let mut probed = false;
         let mut rebuilt = false;
         let rejected: Result<u32> = probe_candidate(
-            true,
             7,
             |_| {
                 probed = true;
@@ -1455,25 +1449,10 @@ mod tests {
         assert!(probed);
         assert!(!rebuilt, "a rejected probe must not build a replacement");
 
-        // A successful hardware probe always rebuilds a fresh encoder so probe frames and
-        // timestamps cannot leak into the replay stream.
-        let accepted = probe_candidate(true, 7, |_| Ok(()), || Ok(9)).expect("probe success");
+        // Both hardware and software candidates must pass a real encode probe. Successful
+        // candidates are rebuilt so probe frames and timestamps cannot leak into replay.
+        let accepted = probe_candidate(7, |_| Ok(()), || Ok(9)).expect("probe success");
         assert_eq!(accepted, 9);
-
-        // Software candidates are returned unchanged without probing or rebuilding.
-        let mut software_probed = false;
-        let software = probe_candidate(
-            false,
-            7,
-            |_| {
-                software_probed = true;
-                Ok(())
-            },
-            || panic!("software candidate must not rebuild"),
-        )
-        .expect("software candidate");
-        assert_eq!(software, 7);
-        assert!(!software_probed);
     }
 
     #[test]
