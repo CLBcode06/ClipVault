@@ -1600,8 +1600,9 @@ impl Engine {
         } else {
             None
         };
+        let selected_gpu = capture::gpu_for_window(&s.gpu, hwnd);
         crate::log::info(format!(
-            "Replay capture: opening target='{}' process='{}' hwnd={} rect=({},{} {}x{}) backend_preference={} gpu={}",
+            "Replay capture: opening target='{}' process='{}' hwnd={} rect=({},{} {}x{}) backend_preference={} gpu={} (configured={})",
             target.title,
             target.process,
             target.hwnd,
@@ -1610,12 +1611,13 @@ impl Engine {
             (rect.right - rect.left).max(0),
             (rect.bottom - rect.top).max(0),
             if s.direct_capture { "WGC" } else { "DXGI" },
+            selected_gpu,
             if s.gpu.trim().is_empty() { "Auto" } else { &s.gpu }
         ));
         let mut cap = capture::ReplayCapture::new_rect(
             hwnd,
             rect,
-            &s.gpu,
+            &selected_gpu,
             s.capture_cursor,
             s.direct_capture,
         );
