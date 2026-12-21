@@ -159,7 +159,7 @@ where
                 Ok(value) => return Ok(value),
                 Err(e) => {
                     crate::log::info(format!(
-                        "Media Foundation candidate '{name}' ({}) was unavailable; trying the next encoder: {e:#}",
+                        "Media Foundation candidate '{name}' ({}) could not be activated; continuing encoder selection",
                         if hardware { "hardware" } else { "software" }
                     ));
                     last_error = Some(e);
