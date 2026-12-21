@@ -1200,7 +1200,14 @@ where
             } else {
                 None
             };
-        mux_encoded_to_mp4_with_progress(out_path, drain, &video, audio.as_ref(), fps, &mut progress)?;
+        mux_encoded_to_mp4_with_progress(
+            out_path,
+            drain,
+            &video,
+            audio.as_ref(),
+            fps,
+            &mut progress,
+        )?;
     }
     Ok(())
 }
@@ -1345,7 +1352,12 @@ where
         };
         writer.BeginWriting()?;
         let frame_dur = 10_000_000i64 / fps.max(1) as i64;
-        let total_samples = drain.video.len() + if audio_stream.is_some() { drain.audio.len() } else { 0 };
+        let total_samples = drain.video.len()
+            + if audio_stream.is_some() {
+                drain.audio.len()
+            } else {
+                0
+            };
         let total_samples = total_samples.max(1);
         let mut written = 0usize;
         progress(0);
