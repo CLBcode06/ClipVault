@@ -5833,7 +5833,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         sy = res_mode_row(st, d, cx, sy, label_w, control_x, true, rec.resolution);
         let scaling = crate::capture_mode::parse_scaling(&draft.resolution_scaling);
         d.text(
-            "When a preset is chosen",
+            "Preset scaling",
             cx,
             sy,
             label_w,
@@ -5842,7 +5842,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             TEXT,
         );
         d.text(
-            "Keep native size ignores the preset and captures at native size; Fit scales and letterboxes (no stretch, no crop)",
+            "Resolution presets always fit and letterbox the source to the exact preset size. Native keeps the source size.",
             cx,
             sy + d.sc(19),
             label_w,
@@ -5850,35 +5850,14 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             &d.fonts.tiny,
             MUTED,
         );
-        let keep = scaling == crate::capture_mode::Scaling::Native;
-        chips(
-            st,
-            d,
-            control_x,
-            sy - d.sc(2),
-            &["Keep native size", "Fit with letterbox"],
-            &[keep, !keep],
-            |i| {
-                Action::SetScaling(if i == 0 {
-                    crate::capture_mode::Scaling::Native
-                } else {
-                    crate::capture_mode::Scaling::Fit
-                })
-            },
-            |_| false,
-        );
-        // Explain what the current choice does when the source is smaller than the preset.
-        let note = if keep {
-            "Keep native size (default): the capture is not scaled; a preset only applies when Fit is selected."
-        } else {
-            "Fit: scales the captured frame into the chosen resolution, preserving aspect ratio with black bars; a smaller source is scaled up."
-        };
+        // The old scaling preference is retained in settings.json for backwards compatibility,
+        // but presets now always apply consistently and Native is the explicit no-scale option.
         d.text(
-            note,
+            "No additional scaling setting is needed. Existing settings are migrated without changing the selected resolution.",
             control_x,
-            sy + d.sc(30),
+            sy + d.sc(4),
             control_w - d.sc(12),
-            d.sc(18),
+            d.sc(36),
             &d.fonts.tiny,
             MUTED_2,
         );
