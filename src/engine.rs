@@ -188,14 +188,10 @@ impl Engine {
         }
         let prev = crate::sync::lock(&self.target).clone();
         // Never capture ClipVault's own dashboard/tray window as the target: keep the last real
-        // target while ClipVault is in front. Also avoid flickering to Desktop when Windows
-        // briefly reports no usable foreground window; real unknown applications remain visible
-        // so users can mark their executable as a game.
+        // target while ClipVault is in front. Desktop and unknown application targets remain
+        // visible so the replay worker can pause during alt-tab and users can mark unknown apps.
         let self_fg = game::foreground_is_self();
-        let keep = (self_fg && !prev.title.is_empty())
-            || (t.category == "Desktop"
-                && !prev.title.is_empty()
-                && prev.title != "Desktop");
+        let keep = self_fg && !prev.title.is_empty();
         if !keep {
             *crate::sync::lock(&self.target) = t;
         }
