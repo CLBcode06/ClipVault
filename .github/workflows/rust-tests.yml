@@ -37,6 +37,22 @@ jobs:
           tool: cargo-audit
       - name: Audit dependencies for known vulnerabilities
         run: cargo audit
+      - name: Build optimized Windows executable
+        run: cargo build --release --locked
+      - name: Package downloadable Windows build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item target/release/clipvault.exe package/
+          Copy-Item README.md, CHANGELOG.md, LICENSE package/
+          Compress-Archive -Path package/* -DestinationPath ClipVault-windows-x64.zip -Force
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClipVault-windows-x64
+          path: ClipVault-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
 
   coverage:
     name: Coverage (advisory)
