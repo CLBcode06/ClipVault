@@ -297,10 +297,10 @@ where
     let frame_time = Duration::from_secs_f64(1.0 / nominal_fps as f64);
     // Hold the first frame before creating the sink writer so output dimensions are known.
     let first = grab().context("grab first frame")?;
-    // Media Foundation H.264/HEVC encoders need macroblock-friendly frame sizes (multiples of 16);
-    // captured frames (e.g. WGC window textures) can be any size. Encode the largest top-left
-    // 16-aligned area that fits the captured frame; `write_nv12_sample` only reads `width`
-    // columns from each stride-wide row, so no crop copy is needed.
+    // Media Foundation NV12 input requires even dimensions, while captured frames (e.g. WGC
+    // window textures) can be any size. Keep the full frame and pad odd dimensions up by at most
+    // one pixel rather than cropping; `write_nv12_sample` only reads `width` columns from each
+    // stride-wide row and the padded edge is filled by the converter.
     let (width, height) = enc_size(first.width, first.height, fallback_w, fallback_h);
     let frames_per_audio_chunk = (crate::audio::SAMPLE_RATE / nominal_fps).max(1);
     let audio_index: i64 = 0;
@@ -785,6 +785,34 @@ mod tests {
         assert_eq!(enc_size(1366, 768, 0, 0), (1366, 768));
         assert_eq!(enc_size(1921, 1081, 0, 0), (1922, 1082));
         assert_eq!(enc_size(3840, 2160, 1920, 1080), (1920, 1080));
+    }
+
+    #[test]
+    fn replay_encode_1080p_keeps_exact_dimensions() {
+        let fps = 15u32;
+        let mut buffer = ReplayBuffer::new(5.0, fps, 1920, 1080);
+        for i in 0..2 {
+            let frame = solid_frame(1920, 1080, [(i * 40) as u8, 80, 160]);
+            buffer.push(&frame, vec![0i16; 3200]);
+        }
+        let drain = buffer.drain();
+        let dir = std::env::temp_dir().join(format!(
+            "clipvault-encoder-1080p-test-{}-{}",
+            std::process::id(),
+            crate::library::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("replay-1080p.mp4");
+        encode_replay_to_mp4(&out, &drain, 12_000_000, true).expect("encode 1080p replay");
+        let player = crate::player::ClipPlayer::open(&out).expect("open 1080p clip");
+        assert_eq!(
+            (player.width, player.height),
+            (1920, 1080),
+            "1080p output must not be cropped to a multiple of 16"
+        );
+        assert!(player.has_audio, "audio track missing");
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -401,9 +401,9 @@ pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> 
     }
 }
 
-/// Duration the replay buffer actually holds given the 96 MiB payload budget and the mode's
-/// resolution and frame rate. Used for the warning shown in Settings. Returns the number of
-/// seconds that are expected to fit (never more than the configured clip length).
+/// Duration the replay buffer actually holds given the adaptive/selected payload budget and the
+/// mode's resolution and frame rate. Used for the warning shown in Settings. Returns the number
+/// of seconds that are expected to fit (never more than the configured clip length).
 pub fn expected_replay_seconds(
     configured_seconds: f64,
     mode: &ModeConfig,
@@ -444,8 +444,16 @@ pub fn replay_budget_warning(
         Resolution::Native => "native resolution".to_string(),
         Resolution::Preset(p) => format!("{} ({}x{})", p.key(), p.dimensions().0, p.dimensions().1),
     };
+    let budget_label = if budget_bytes >= 1024 * 1024 * 1024 {
+        format!(
+            "{:.1} GiB",
+            budget_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        )
+    } else {
+        format!("{} MiB", (budget_bytes / (1024 * 1024)).max(1))
+    };
     Some(format!(
-        "At {res} and {what}, the 96 MiB replay buffer budget holds roughly {:.0}s of high-detail footage, shorter than the {}s clip length - the oldest footage is dropped first, so F8 may save less than {}s. Lower the resolution or frame rate for F8 to keep the full length.",
+        "At {res} and {what}, the {budget_label} replay buffer budget holds roughly {:.0}s of high-detail footage, shorter than the {}s clip length - the oldest footage is dropped first, so F8 may save less than {}s. Lower the resolution or frame rate for F8 to keep the full length.",
         est, configured_seconds as u32, configured_seconds as u32
     ))
 }
@@ -761,6 +769,9 @@ mod tests {
         let high = mode("144", "4K", "fit");
         let w = replay_budget_warning(30.0, &high, (1920, 1080), budget).expect("warning");
         assert!(w.contains("4K") && w.contains("144 fps") && w.contains("96 MiB"));
+        let w512 =
+            replay_budget_warning(30.0, &high, (1920, 1080), 512 * 1024 * 1024).expect("warning");
+        assert!(w512.contains("512 MiB"));
     }
 
     #[test]
