@@ -1407,8 +1407,7 @@ impl Engine {
             (rect.right - rect.left).max(2) as u32,
             (rect.bottom - rect.top).max(2) as u32,
         );
-        // Only scale when Fit + a resolution preset is chosen; the default (keep native size)
-        // leaves the capture frames untouched.
+        // A resolution preset always applies and fits the source; Native keeps the source size.
         let output =
             crate::capture_mode::frame_output(src_w, src_h, &mode).map(|(out_w, out_h)| {
                 capture::FrameOutput {
