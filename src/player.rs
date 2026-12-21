@@ -285,11 +285,11 @@ impl AudioThread {
     /// Queue audio without blocking the video decoder when the device is behind.
     fn try_play(&self, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
         use std::sync::atomic::Ordering;
-        // Keep the complete output pipeline below roughly 80 ms: PCM blocks are
-        // aggregated to ~40 ms and at most two may be queued across the channel + waveOut.
+        // Keep at most one short PCM block outstanding. Blocks are aggregated to
+        // about 20 ms, so application-side queued audio stays below 25 ms.
         let mut count = self.outstanding.load(Ordering::Acquire);
         loop {
-            if count >= 2 {
+            if count >= 1 {
                 self.backpressure.fetch_add(1, Ordering::Relaxed);
                 return Err(bytes);
             }
@@ -758,8 +758,11 @@ impl PlayerCore {
         unsafe {
             let mut newest_due: Option<IMFSample> = None;
             let mut empty_reads = 0u32;
-            let mut samples_read = 0u32;
-            while samples_read < 12 && empty_reads < 4 {
+            // Consume at most one due frame per worker tick. The previous catch-up loop
+            // read several overdue samples and retained only the newest, silently throwing
+            // away intermediate frames. On a 60 FPS clip that could halve presentation
+            // cadence even when conversion itself was fast enough.
+            while empty_reads < 4 {
                 let (flags, ts, sample) =
                     if let Some((sample, ts)) = self.pending_video_sample.take() {
                         (0u32, ts, Some(sample))
@@ -788,7 +791,6 @@ impl PlayerCore {
                     break;
                 }
                 if let Some(sample) = sample {
-                    samples_read += 1;
                     samples_this_tick += 1;
                     let sample_time = sample.GetSampleTime().ok().unwrap_or(ts);
                     let sample_seconds = sample_time as f64 / 10_000_000.0;
@@ -797,7 +799,7 @@ impl PlayerCore {
                         break;
                     }
                     newest_due = Some(sample);
-                    empty_reads = 0;
+                    break;
                 } else {
                     empty_reads += 1;
                 }
@@ -925,9 +927,9 @@ impl PlayerCore {
         let Some(audio) = self.audio.as_ref() else {
             return;
         };
-        // Aggregate small AAC samples into ~40 ms PCM blocks. Combined with the
-        // two-block output cap this keeps latency near 80 ms instead of ~430 ms.
-        let target_samples = (self.audio_rate as usize * self.audio_channels as usize / 25).max(1);
+        // Aggregate AAC output into ~20 ms blocks. AudioThread permits only one
+        // outstanding block, keeping application-side PCM buffering below 25 ms.
+        let target_samples = (self.audio_rate as usize * self.audio_channels as usize / 50).max(1);
         unsafe {
             for _ in 0..16 {
                 if self.pcm.len() >= target_samples || self.audio_eof {
@@ -1052,15 +1054,15 @@ impl ClipPlayer {
                         return;
                     }
                 };
-                // Wake the playback worker at least twice per source frame. This reduces
-                // scheduler wait overhead for 60 FPS clips while leaving low-rate previews
-                // on their configured cadence.
+                // Keep the wait between decode attempts very short: each audible
+                // tick now consumes only one source frame, so a 60 FPS clip must not pay
+                // an extra 4 ms sleep after every ~15 ms decode/conversion operation.
                 let tick_interval_ms = if silent {
                     worker_interval_ms
                 } else if core.nominal_fps > 0.0 {
-                    (250.0 / core.nominal_fps).round().clamp(1.0, 8.0) as u64
+                    (250.0 / core.nominal_fps).round().clamp(1.0, 2.0) as u64
                 } else {
-                    4
+                    1
                 };
                 let mut published_frame: Option<std::sync::Arc<VideoFrame>> = None;
                 let mut published_ptr = 0usize;
