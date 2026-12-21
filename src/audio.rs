@@ -447,8 +447,8 @@ struct Resampler {
 impl Resampler {
     fn new() -> Self {
         Self {
-            fifo: std::collections::VecDeque::new(),
-            src: std::collections::VecDeque::new(),
+            fifo: std::collections::VecDeque::with_capacity(SAMPLE_RATE as usize * 2 * CHANNELS),
+            src: std::collections::VecDeque::with_capacity(SAMPLE_RATE as usize * 4 * CHANNELS),
             src_rate: SAMPLE_RATE,
             phase: 0.0,
             max_src_frames: SAMPLE_RATE as usize * 4,
@@ -464,16 +464,9 @@ impl Resampler {
     /// Push endpoint-native stereo frames; canonicalize immediately if the endpoint runs at 48 kHz.
     fn push_stereo(&mut self, frames: &[(f32, f32)], rate: u32, _channels: usize) {
         self.src_rate = rate;
-        if rate == SAMPLE_RATE {
-            for (l, r) in frames {
-                self.src.push_back(*l);
-                self.src.push_back(*r);
-            }
-        } else {
-            for (l, r) in frames {
-                self.src.push_back(*l);
-                self.src.push_back(*r);
-            }
+        for (l, r) in frames {
+            self.src.push_back(*l);
+            self.src.push_back(*r);
         }
         self.bound();
     }
@@ -518,7 +511,9 @@ impl Resampler {
             let consume = self.phase.floor() as usize;
             if consume > 0 {
                 let n = (consume * CHANNELS).min(self.src.len());
-                self.src.drain(..n);
+                for _ in 0..n {
+                    let _ = self.src.pop_front();
+                }
                 self.phase -= (n / CHANNELS) as f64;
             }
             if self.phase > 4096.0 {
@@ -573,7 +568,9 @@ impl AudioPipe {
             mic_wanted,
             system_wanted,
             queue: std::sync::Arc::new(std::sync::Mutex::new(AudioQueue {
-                samples: std::collections::VecDeque::new(),
+                samples: std::collections::VecDeque::with_capacity(
+                    SAMPLE_RATE as usize * AUDIO_QUEUE_SECONDS * CHANNELS,
+                ),
             })),
             stop: std::sync::Arc::new(AtomicBool::new(false)),
             worker: None,
@@ -648,6 +645,7 @@ impl AudioPipe {
                 let mut mic_rs = Resampler::new();
                 let mut sys_rs = Resampler::new();
                 let max_samples = SAMPLE_RATE as usize * AUDIO_QUEUE_SECONDS * CHANNELS;
+                let mut mixed = Vec::with_capacity(max_samples);
                 while !stop.load(Ordering::Acquire) {
                     if let Some(stream) = mic.as_mut() {
                         stream.pump(&mut mic_rs, None);
@@ -674,7 +672,8 @@ impl AudioPipe {
                         (false, false) => 0,
                     };
                     if ready_frames > 0 {
-                        let mut mixed = Vec::with_capacity(ready_frames * CHANNELS);
+                        mixed.clear();
+                        mixed.reserve(ready_frames.saturating_mul(CHANNELS).saturating_sub(mixed.capacity()));
                         for _ in 0..ready_frames {
                             let (ml, mr) = if mic.is_some() {
                                 (
@@ -696,13 +695,15 @@ impl AudioPipe {
                             mixed.push((mr + sr).clamp(-1.0, 1.0));
                         }
                         if let Ok(mut q) = queue.lock() {
-                            q.samples.extend(mixed);
+                            q.samples.extend(mixed.drain(..));
                             if q.samples.len() > max_samples {
                                 let excess = q.samples.len() - max_samples;
                                 // Keep stereo frame alignment when trimming old backlog.
                                 let drop = excess + (excess % CHANNELS);
                                 let drain_count = drop.min(q.samples.len());
-                                q.samples.drain(..drain_count);
+                                for _ in 0..drain_count {
+                                    let _ = q.samples.pop_front();
+                                }
                             }
                         }
                     } else {
@@ -765,8 +766,18 @@ impl AudioPipe {
     }
 
     pub fn next_chunk_now(&mut self, frames: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(frames.saturating_mul(CHANNELS));
+        self.next_chunk_into(frames, &mut out);
+        out
+    }
+
+    /// Fill caller-owned interleaved stereo storage, reusing its allocation across video ticks.
+    pub fn next_chunk_into(&mut self, frames: usize, out: &mut Vec<f32>) {
         let want = frames.saturating_mul(CHANNELS);
-        let mut out = Vec::with_capacity(want);
+        out.clear();
+        if out.capacity() < want {
+            out.reserve(want - out.capacity());
+        }
         if let Ok(mut q) = self.queue.lock() {
             let take = want.min(q.samples.len());
             out.extend(q.samples.drain(..take));
@@ -774,7 +785,14 @@ impl AudioPipe {
         // Keep the encoder clock moving if the OS/device genuinely under-runs. Crucially,
         // this padding is local to the consumer and never blocks video or capture.
         out.resize(want, 0.0);
-        out
+    }
+
+    /// Convert an elapsed capture-clock interval into canonical stereo frames. A ten-second
+    /// ceiling bounds a single recovery chunk after a long capture stall without tying audio
+    /// granularity to the configured video FPS.
+    pub fn frames_for_elapsed_us(elapsed_us: u64) -> usize {
+        (elapsed_us.saturating_mul(SAMPLE_RATE as u64) / 1_000_000)
+            .clamp(1, SAMPLE_RATE as u64 * 10) as usize
     }
 
     pub fn available(&self) -> bool {
