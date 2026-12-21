@@ -62,6 +62,9 @@ pub struct Engine {
     pub replay_started_ms: AtomicU64,
     /// Start time of the short grace window after focus leaves an eligible game.
     pub replay_disallowed_since_ms: AtomicU64,
+    /// Backoff after a capture backend fails to deliver its initial frame; prevents an
+    /// automatic encoder/capture restart loop on a broken target or driver.
+    pub replay_retry_after_ms: AtomicU64,
     pub replay_fps: AtomicU64,
     pub replay_audio: Mutex<Option<Arc<Mutex<crate::audio::AudioPipe>>>>,
     pub replay_target: Mutex<Option<CaptureTarget>>,
@@ -117,6 +120,7 @@ impl Engine {
             replay_memory: ReplayMemory::new(crate::replay_memory::recommended_budget_bytes()),
             replay_started_ms: AtomicU64::new(0),
             replay_disallowed_since_ms: AtomicU64::new(0),
+            replay_retry_after_ms: AtomicU64::new(0),
             replay_fps: AtomicU64::new(30),
             replay_audio: Mutex::new(None),
             replay_target: Mutex::new(None),
@@ -237,6 +241,11 @@ impl Engine {
         if allowed {
             self.replay_disallowed_since_ms.store(0, Ordering::Release);
             if !running {
+                let now = now_millis().max(0) as u64;
+                let retry_after = self.replay_retry_after_ms.load(Ordering::Acquire);
+                if now < retry_after {
+                    return;
+                }
                 self.start_replay_buffer();
             }
         } else if running {
@@ -1134,9 +1143,16 @@ impl Engine {
                     "Replay worker [encoded]: capture did not produce an initial frame; stopping this replay session cleanly ({reason})"
                 ));
                 crate::sync::lock(&buffer).clear();
+                self.replay_retry_after_ms.store(
+                    (now_millis().max(0) as u64).saturating_add(15_000),
+                    Ordering::Release,
+                );
                 self.stop_replay_buffer();
                 self.set_status("Replay paused because Windows did not provide a capture frame");
                 return;
+            }
+            if first_capture {
+                self.replay_retry_after_ms.store(0, Ordering::Release);
             }
             first_capture = false;
             let now_us = clock_start
