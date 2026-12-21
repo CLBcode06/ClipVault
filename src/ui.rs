@@ -3052,7 +3052,9 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
         *TRAY_ICON.lock().unwrap() = icon.0 as isize;
         *TRAY_HWND.lock().unwrap() = hwnd.0 as usize as u64;
         let tray_ok = tray_add(hwnd, icon.0 as isize);
-        crate::log::info(format!("UI startup: tray icon registration complete (success={tray_ok})"));
+        crate::log::info(format!(
+            "UI startup: tray icon registration complete (success={tray_ok})"
+        ));
         with_state(|st| {
             register_hotkeys(st);
             // Show the dashboard immediately. Target discovery and replay startup can
