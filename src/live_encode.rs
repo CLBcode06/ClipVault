@@ -345,9 +345,17 @@ unsafe fn build_video_encoder(
     d3d_device: Option<&ID3D11Device>,
 ) -> Result<VideoEncoder> {
     let friendly_name = mft_friendly_name(activate);
-    let transform: IMFTransform = activate
-        .ActivateObject()
-        .map_err(|e| anyhow!("activate transform '{friendly_name}': {e}"))?;
+    let transform: IMFTransform = match activate.ActivateObject() {
+        Ok(transform) => transform,
+        Err(error) => {
+            // The caller owns IMFActivate shutdown even when activation fails; some vendor
+            // activators partially initialise before returning an HRESULT.
+            let _ = activate.ShutdownObject();
+            return Err(anyhow!(
+                "activate transform '{friendly_name}': {error}"
+            ));
+        }
+    };
     let attrs = transform
         .GetAttributes()
         .map_err(|e| anyhow!("get attributes on '{friendly_name}': {e}"))?;
