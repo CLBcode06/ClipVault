@@ -1917,7 +1917,8 @@ fn set_toggle(st: &mut AppState, key: u8, val: bool) {
 }
 
 fn create_clip(st: &mut AppState) {
-    st.engine.refresh_target();
+    // Do not refresh target discovery or acquire replay-buffer locks in the window
+    // procedure. F8 queues all preparation and saving on a dedicated worker thread.
     if st.snapshot.recording {
         st.toast("A recording is already in progress - stop it first");
         return;
@@ -1926,20 +1927,15 @@ fn create_clip(st: &mut AppState) {
         st.error("Save or discard your unsaved settings before capturing");
         return;
     }
-    // F8 "Capture clip" saves the previous N seconds from the rolling replay buffer.
-    let started = st.engine.capture_replay_clip();
+    let started = st.engine.capture_replay_clip_async();
     st.refresh();
     st.selected = None;
     if started {
-        st.toast(format!(
-            "Saving the previous {}s of gameplay to your library…",
-            st.snapshot.settings.max_clip_seconds
-        ));
-        st.invalidate();
+        st.toast("Preparing the replay clip in the background…");
     } else {
         st.error(st.snapshot.status.clone());
-        st.invalidate();
     }
+    st.invalidate();
 }
 fn toggle_record(st: &mut AppState) {
     st.engine.refresh_target();
