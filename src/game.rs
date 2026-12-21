@@ -365,9 +365,14 @@ fn foreground_valid() -> Option<HWND> {
 
 /// True when the current foreground window belongs to ClipVault itself (dashboard or tray).
 pub fn foreground_is_self() -> bool {
-    let Some(hwnd) = foreground_valid() else {
+    // Do not use foreground_valid() here: it intentionally rejects invisible or unusually
+    // small windows. During startup that can misclassify ClipVault's own dashboard as "no
+    // foreground window", causing current_target() to manufacture a Desktop target and start
+    // full-screen DXGI replay capture while the user is still on the dashboard.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
         return false;
-    };
+    }
     let (_, exe, _) = window_process(hwnd);
     exe.eq_ignore_ascii_case("clipvault.exe")
 }
