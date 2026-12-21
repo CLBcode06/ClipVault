@@ -3,6 +3,8 @@
 ## [0.5.2] - Unreleased
 
 ### Improved
+- **JPEG allocation reuse:** the replay buffer recycles one compressed JPEG output vector after eviction, alongside its retained BGRA-to-BGR conversion scratch buffer.
+- **CPU scaler:** bilinear interpolation uses f32 arithmetic and precomputed axis coordinate maps; Windows CI runs a 1080p/1440p/4K microbenchmark. GPU scaling remains future work.
 - **Replay audio interval alignment:** JPEG and encoded replay loops timestamp each audio interval after capture returns, so capture stalls are included in the matching interval; audio chunk sizing is elapsed-time based, independent of video FPS, and bounded to ten seconds for recovery.
 - **Audio capture allocations:** WASAPI packet conversion, mixer output, resampler queues and consumer PCM storage now retain reusable capacity; resampler and mixed queues are bounded and trimmed on complete stereo-frame boundaries. Elapsed-time chunks can span slow capture ticks up to a ten-second safety bound.
 - **Replay memory diagnostics:** debug builds now detect replay-memory releases larger than the outstanding reservation, helping expose double-release/accounting bugs.
