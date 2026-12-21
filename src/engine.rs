@@ -780,8 +780,7 @@ impl Engine {
                 }
                 // Discard audio captured while the user is away from the game so it cannot
                 // be appended to the game's replay when focus returns.
-                crate::sync::lock(&audio)
-                    .discard_frames((crate::audio::SAMPLE_RATE / 10) as usize);
+                crate::sync::lock(&audio).discard_frames((crate::audio::SAMPLE_RATE / 10) as usize);
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
@@ -794,8 +793,7 @@ impl Engine {
                 if paused_at.is_none() {
                     paused_at = Some(std::time::Instant::now());
                 }
-                crate::sync::lock(&audio)
-                    .discard_frames((crate::audio::SAMPLE_RATE / 30) as usize);
+                crate::sync::lock(&audio).discard_frames((crate::audio::SAMPLE_RATE / 30) as usize);
                 // Invalidate queued JPEG work before clearing, so no pre-recording frame can be
                 // appended after the clear while the replay worker is paused.
                 frame_generation = frame_generation.wrapping_add(1);
