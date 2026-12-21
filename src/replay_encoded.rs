@@ -429,6 +429,26 @@ impl Drop for EncodedReplayBuffer {
 }
 
 #[cfg(test)]
+pub(crate) fn test_encoded_drain() -> EncodedDrain {
+    EncodedDrain {
+        video: vec![
+            EncodedSample { data: vec![0,0,0,1,0x65,1,2], pts_100ns: 0, keyframe: true },
+            EncodedSample { data: vec![0,0,0,1,0x41,3,4], pts_100ns: 333_333, keyframe: false },
+        ],
+        audio: Vec::new(),
+        seconds: 0.066,
+        fps: 30,
+        width: 640,
+        height: 480,
+        video_codec: "H264".into(),
+        sequence_header: vec![1,0x42,0,0x1e,0xff,0xe1,0,4,0x67,0x42,0,0x1e,1,0,2,0x68,0xce],
+        audio_user_data: Vec::new(),
+        memory: None,
+        charged: 0,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
