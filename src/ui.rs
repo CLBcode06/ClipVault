@@ -7259,7 +7259,7 @@ fn capture_section_height(
         snap.target.height.max(2) as u32,
     );
     let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
-    let encoded_bitrate = if crate::sync::lock(&engine.replay_encoded_buffer).is_some() {
+    let encoded_bitrate = if snap.replay_encoded {
         Some(draft.mode_bitrate_bps(&rep))
     } else {
         None
