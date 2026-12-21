@@ -330,6 +330,17 @@ pub struct PlayerCore {
     diag: String,
     /// Real display size from the container (crop target for NV12's padded height).
     display_size: (u32, u32),
+    /// Rolling performance counters, emitted every five seconds while playing.
+    diag_window_started: Instant,
+    diag_ticks: u64,
+    diag_samples: u64,
+    diag_frames: u64,
+    diag_read_total: std::time::Duration,
+    diag_read_max: std::time::Duration,
+    diag_convert_total: std::time::Duration,
+    diag_convert_max: std::time::Duration,
+    diag_audio_total: std::time::Duration,
+    diag_audio_max: std::time::Duration,
 }
 
 unsafe impl Send for PlayerCore {}
@@ -470,6 +481,16 @@ impl PlayerCore {
                 video_mt_err, display_size.0, display_size.1
             ),
             display_size,
+            diag_window_started: Instant::now(),
+            diag_ticks: 0,
+            diag_samples: 0,
+            diag_frames: 0,
+            diag_read_total: std::time::Duration::ZERO,
+            diag_read_max: std::time::Duration::ZERO,
+            diag_convert_total: std::time::Duration::ZERO,
+            diag_convert_max: std::time::Duration::ZERO,
+            diag_audio_total: std::time::Duration::ZERO,
+            diag_audio_max: std::time::Duration::ZERO,
         };
         player.decode_until(0.0, true)?;
         if player.frame.is_none() {
@@ -670,11 +691,16 @@ impl PlayerCore {
         }
         let now = self.compute_time();
         let mut reached_end = false;
+        let mut samples_this_tick = 0u64;
+        let mut published_frame = false;
+        let mut read_elapsed = std::time::Duration::ZERO;
+        let mut convert_elapsed = std::time::Duration::ZERO;
         // Read ahead through due samples, but convert only the newest one for display.
         // Converting every overdue sample to BGRA wastes substantial memory bandwidth at
         // 1080p60 when the UI or decoder has briefly fallen behind: all but the last frame
         // are immediately replaced before they can be painted. Keep the first future sample
         // for the next tick so the presentation clock never consumes it early.
+        let read_started = Instant::now();
         unsafe {
             let mut newest_due: Option<IMFSample> = None;
             let mut empty_reads = 0u32;
@@ -709,6 +735,7 @@ impl PlayerCore {
                 }
                 if let Some(sample) = sample {
                     samples_read += 1;
+                    samples_this_tick += 1;
                     let sample_time = sample.GetSampleTime().ok().unwrap_or(ts);
                     let sample_seconds = sample_time as f64 / 10_000_000.0;
                     if sample_seconds > now + 0.002 {
@@ -721,7 +748,9 @@ impl PlayerCore {
                     empty_reads += 1;
                 }
             }
+            read_elapsed = read_started.elapsed();
             if let Some(sample) = newest_due {
+                let convert_started = Instant::now();
                 if let Some((frame, fts)) =
                     decode_frame(&self.video, VIDEO_STREAM, &sample, self.display_size)
                 {
@@ -730,7 +759,9 @@ impl PlayerCore {
                     self.frame = Some(std::sync::Arc::new(frame));
                     self.frame_generation = self.frame_generation.wrapping_add(1);
                     self.current_time = self.current_time.max(fts);
+                    published_frame = true;
                 }
+                convert_elapsed = convert_started.elapsed();
             }
         }
         self.current_time = self.current_time.max(now.min(if self.duration > 0.0 {
@@ -739,8 +770,46 @@ impl PlayerCore {
             now
         }));
         // Audio: decode a chunk, then play if the device is free.
+        let audio_started = Instant::now();
         if !self.muted && self.has_audio && !self.audio_eof {
             self.play_audio_tick();
+        }
+        let audio_elapsed = audio_started.elapsed();
+        self.diag_ticks += 1;
+        self.diag_samples += samples_this_tick;
+        self.diag_frames += u64::from(published_frame);
+        self.diag_read_total += read_elapsed;
+        self.diag_read_max = self.diag_read_max.max(read_elapsed);
+        self.diag_convert_total += convert_elapsed;
+        self.diag_convert_max = self.diag_convert_max.max(convert_elapsed);
+        self.diag_audio_total += audio_elapsed;
+        self.diag_audio_max = self.diag_audio_max.max(audio_elapsed);
+        if self.diag_window_started.elapsed() >= std::time::Duration::from_secs(5) {
+            let seconds = self.diag_window_started.elapsed().as_secs_f64().max(0.001);
+            let ticks = self.diag_ticks as f64;
+            let frames = self.diag_frames as f64;
+            crate::log::info(format!(
+                "Player decode diagnostics: {:.1} ticks/s, {:.1} displayed frames/s, {:.1} source samples/s; read avg/max {:.2}/{:.2} ms, BGRA conversion avg/max {:.2}/{:.2} ms, audio work avg/max {:.2}/{:.2} ms",
+                ticks / seconds,
+                frames / seconds,
+                self.diag_samples as f64 / seconds,
+                self.diag_read_total.as_secs_f64() * 1000.0 / ticks.max(1.0),
+                self.diag_read_max.as_secs_f64() * 1000.0,
+                self.diag_convert_total.as_secs_f64() * 1000.0 / frames.max(1.0),
+                self.diag_convert_max.as_secs_f64() * 1000.0,
+                self.diag_audio_total.as_secs_f64() * 1000.0 / ticks.max(1.0),
+                self.diag_audio_max.as_secs_f64() * 1000.0,
+            ));
+            self.diag_window_started = Instant::now();
+            self.diag_ticks = 0;
+            self.diag_samples = 0;
+            self.diag_frames = 0;
+            self.diag_read_total = std::time::Duration::ZERO;
+            self.diag_read_max = std::time::Duration::ZERO;
+            self.diag_convert_total = std::time::Duration::ZERO;
+            self.diag_convert_max = std::time::Duration::ZERO;
+            self.diag_audio_total = std::time::Duration::ZERO;
+            self.diag_audio_max = std::time::Duration::ZERO;
         }
         if reached_end || (self.duration > 0.0 && now >= self.duration) {
             self.playing = false;
