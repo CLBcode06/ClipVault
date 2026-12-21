@@ -154,9 +154,7 @@ automatic cleanup.
   prompt and default gating of uncatalogued games (the 15-second alt-tab grace period and **Mark
   as game** action are implemented in 0.5.1). Implementation fixes for #38, #39, #40, #44, #47 and
   #49 are included in 0.5.1.
-- `--self-test` can time out in its live-recording step because the script does not press the
-  second F9 stop; this is a known script limitation, not evidence that manual F9 recording is
-  broken.
+- The v0.5.2 `--self-test` now issues the second F9 press and reports the selected video encoder and hardware/software acceleration. It still requires a successful Windows run to validate actual start/stop/save behaviour.
 - The adaptive replay payload budget is not a process RAM cap; high-resolution/high-entropy content
   can hold a much shorter window than the configured F8 length, and Windows reports available
   memory at startup only.
