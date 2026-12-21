@@ -197,16 +197,49 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     settings.replay_resolution = "native".into();
     settings.resolution_scaling = "native".into();
     engine.save_settings(settings)?;
+    let before_live_count = engine
+        .snapshot()
+        .library
+        .items
+        .iter()
+        .filter(|i| i.kind == "clip")
+        .count();
+    // F9 is a toggle: explicitly wait for startup, record for two seconds, then
+    // send the second F9 press to stop and finalize the test recording.
     engine.start_or_stop_recording(None);
-    let start = std::time::Instant::now();
-    // Wait for the background finalizer started by stop_recording to persist the clip.
-    while start.elapsed() < std::time::Duration::from_secs(25) {
+    let start_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut live_started = false;
+    while std::time::Instant::now() < start_deadline {
         engine.tick();
-        let snap = engine.snapshot();
-        if !snap.recording && snap.library.items.iter().any(|i| i.kind == "clip") {
+        if engine.snapshot().recording {
+            live_started = true;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if live_started {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        engine.start_or_stop_recording(None);
+    } else {
+        lines.push("live_recording_start=FAILED timeout".into());
+        failures.push("live recording did not start within 10 seconds".into());
+    }
+    // Wait for the stop/finalizer to persist a new clip, not merely any older clip.
+    let save_deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    let mut live_saved = false;
+    while live_started && std::time::Instant::now() < save_deadline {
+        engine.tick();
+        let snap = engine.snapshot();
+        let clip_count = snap.library.items.iter().filter(|i| i.kind == "clip").count();
+        if !snap.recording && clip_count > before_live_count {
+            live_saved = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if live_started && !live_saved {
+        lines.push("live_recording_stop_save=FAILED timeout".into());
+        failures.push("live recording did not stop and save within 25 seconds".into());
     }
     // Allow the finalizer a moment to update the status message and index.
     std::thread::sleep(std::time::Duration::from_millis(300));
