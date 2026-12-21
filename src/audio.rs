@@ -475,7 +475,9 @@ impl Resampler {
         let max = self.max_src_frames * CHANNELS;
         if self.src.len() > max {
             let drop = self.src.len() - max;
-            self.src.drain(..drop);
+            for _ in 0..drop {
+                let _ = self.src.pop_front();
+            }
             self.phase = self.phase.min(1.0);
         }
     }
@@ -529,7 +531,9 @@ fn bound_stereo_fifo(fifo: &mut std::collections::VecDeque<f32>, max_samples: us
     if fifo.len() > max_samples {
         let excess = fifo.len() - max_samples;
         let drop = (excess + (excess % CHANNELS)).min(fifo.len());
-        fifo.drain(..drop);
+        for _ in 0..drop {
+            let _ = fifo.pop_front();
+        }
     }
 }
 
@@ -768,6 +772,17 @@ impl AudioPipe {
         let mut out = Vec::with_capacity(frames.saturating_mul(CHANNELS));
         self.next_chunk_into(frames, &mut out);
         out
+    }
+
+    /// Discard queued samples without allocating an output vector (used while replay is paused).
+    pub fn discard_frames(&mut self, frames: usize) {
+        let want = frames.saturating_mul(CHANNELS);
+        if let Ok(mut q) = self.queue.lock() {
+            let take = want.min(q.samples.len());
+            for _ in 0..take {
+                let _ = q.samples.pop_front();
+            }
+        }
     }
 
     /// Fill caller-owned interleaved stereo storage, reusing its allocation across video ticks.
