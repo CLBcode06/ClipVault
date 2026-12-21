@@ -1148,6 +1148,8 @@ impl Default for Snapshot {
             recording_elapsed: 0.0,
             replay: false,
             replay_encoded: false,
+            replay_save_active: false,
+            replay_save_progress: 0,
             replay_elapsed: 0.0,
             capture_ready: false,
             capture_mode: String::new(),
@@ -5090,6 +5092,19 @@ fn draw_home(
         st.hit(r, action);
     }
     cy += qh + d.sc(22);
+    if st.snapshot.replay_save_active {
+        let progress = st.snapshot.replay_save_progress.min(100) as i32;
+        let label = format!("Saving clip… {progress}%");
+        d.text(&label, x, cy, w, d.sc(18), &d.fonts.small_bold, TEXT);
+        let bar_y = cy + d.sc(22);
+        let bar_h = d.sc(7);
+        d.round(x, bar_y, w, bar_h, CARD_2, 4);
+        let fill_w = (w * progress / 100).clamp(0, w);
+        if fill_w > 0 {
+            d.round(x, bar_y, fill_w, bar_h, ACCENT, 4);
+        }
+        cy += d.sc(42);
+    }
     let _ = recent_count;
 
     // Recent captures
