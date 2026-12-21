@@ -241,7 +241,7 @@ impl AudioThread {
                 // Open the output device before reporting ready, not on the first PCM block.
                 let opened = WaveOut::open(rate, channels).ok();
                 let _ = ready_tx.send(opened.is_some());
-                let Some(mut wo) = opened else { return; };
+                let Some(wo) = opened else { return; };
                 let mut queued: std::collections::VecDeque<QueuedWaveBuffer> =
                     std::collections::VecDeque::new();
                 loop {
