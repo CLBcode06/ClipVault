@@ -756,6 +756,7 @@ impl Engine {
                 "Replay startup: no audio source is active; continuing with silent capture",
             );
         }
+        let audio_clock_start = std::time::Instant::now();
         let audio = Arc::new(Mutex::new(audio_pipe));
         // One shared replay memory account across the live buffer and any in-flight save jobs.
         // out_w/out_h came from the first real captured frame above, not the DWM window rect.
@@ -838,6 +839,7 @@ impl Engine {
                     bitrate,
                     preflight_capture,
                     preflight_frame,
+                    audio_clock_start,
                 );
                 return;
             }
@@ -900,6 +902,7 @@ impl Engine {
             mode,
             preflight_capture,
             preflight_frame,
+            audio_clock_start,
         );
     }
 
@@ -913,6 +916,7 @@ impl Engine {
         mode: crate::capture_mode::ModeConfig,
         mut capture: capture::ReplayCapture,
         initial_frame: capture::Frame,
+        clock_start: std::time::Instant,
     ) {
         let s = self.active_settings();
         let mut current_target = initial_target;
@@ -940,7 +944,7 @@ impl Engine {
         let target_check_frames = nominal_fps.max(1);
         // Unlimited timestamps: capture-clock microseconds since the first buffered frame, and
         // audio sized to the real gap between frames so audio stays paired with the video.
-        let clock_start = std::time::Instant::now();
+
         let mut paused_at: Option<std::time::Instant> = None;
         let mut paused_total = Duration::ZERO;
         let mut last_pts_us = 0u64;
@@ -1209,6 +1213,7 @@ impl Engine {
         bitrate: u32,
         mut capture: capture::ReplayCapture,
         initial_frame: capture::Frame,
+        clock_start: std::time::Instant,
     ) {
         let s = self.active_settings();
         let mut current_target = initial_target;
