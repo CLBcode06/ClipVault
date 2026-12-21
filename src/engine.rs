@@ -695,6 +695,10 @@ impl Engine {
                     last_frame = None;
                     let mut b = crate::sync::lock(&buffer);
                     b.clear();
+                    last_pts_us = clock_start
+                        .elapsed()
+                        .saturating_sub(paused_total)
+                        .as_micros() as u64;
                 }
             }
             // Start the frame-time budget before audio/capture/encoding work. If we start the
@@ -911,6 +915,10 @@ impl Engine {
                     last_frame = None;
                     let mut b = crate::sync::lock(&buffer);
                     b.clear();
+                    last_pts_us = clock_start
+                        .elapsed()
+                        .saturating_sub(paused_total)
+                        .as_micros() as u64;
                 }
             }
             let now_us = clock_start
