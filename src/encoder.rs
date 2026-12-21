@@ -311,8 +311,6 @@ where
         MFCreateAttributes(&mut attrs, 3)?;
         let attrs = attrs.ok_or_else(|| anyhow!("Media attributes unavailable"))?;
         let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-        // Replay clips are offline jobs: do not pace compressed writes against the media clock.
-        let _ = attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1);
         let _ = attrs.SetGUID(
             &MFTranscodeContainerType_MPEG4,
             &MFTranscodeContainerType_MPEG4,
