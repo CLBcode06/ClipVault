@@ -477,6 +477,21 @@ mod tests {
     }
 
     #[test]
+    fn evicted_jpeg_output_capacity_is_reused_for_the_next_frame() {
+        let mem = ReplayMemory::new(8 * 1024 * 1024);
+        let mut buffer = ReplayBuffer::with_memory(1.0, 1, 64, 64, mem);
+        let frame = raw_frame(64, 64);
+
+        buffer.push(&frame, vec![0; 8]);
+        buffer.push(&frame, vec![0; 8]);
+        buffer.push(&frame, vec![0; 8]); // Evicts the first JPEG into the one-slot pool.
+        let recycled_capacity = buffer.jpeg_pool[0].capacity();
+
+        buffer.push(&frame, vec![0; 8]); // Consumes the recycled output allocation.
+        assert_eq!(buffer.frames.back().unwrap().jpeg.capacity(), recycled_capacity);
+    }
+
+    #[test]
     fn push_counts_frames_and_audio_and_releases_on_clear() {
         let mem = ReplayMemory::new(64 * 1024 * 1024);
         let mut buffer = buf_with(10.0, 15, mem.clone());
