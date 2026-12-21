@@ -1133,6 +1133,8 @@ pub struct ClipPlayer {
     pub audio_error: Option<String>,
     pub last_error: Option<String>,
     snapshot: std::sync::Arc<std::sync::Mutex<PlayerSnapshot>>,
+    /// At most one frame-ready message may be queued for the UI at a time.
+    frame_notify_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     tx: std::sync::mpsc::Sender<PlayerCommand>,
 }
 
@@ -1181,6 +1183,8 @@ impl ClipPlayer {
             last_error: None,
         }));
         let worker_snapshot = snapshot.clone();
+        let frame_notify_pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_frame_notify_pending = frame_notify_pending.clone();
         std::thread::Builder::new()
             .name("clipvault-player-decode".into())
             .stack_size(8 * 1024 * 1024)
@@ -1261,16 +1265,24 @@ impl ClipPlayer {
                         *current = state;
                     }
                     if published_ptr != previous_frame_generation && notify_hwnd != 0 {
-                        // Wake the UI for each newly decoded frame instead of waiting for its
-                        // coalesced WM_TIMER. The UI reads the newest snapshot, so stale frames
-                        // are naturally skipped if it is briefly busy.
-                        unsafe {
-                            let _ = PostMessageW(
-                                Some(HWND(notify_hwnd as _)),
-                                0x8000 + 5,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
+                        // Coalesce frame notifications: if the UI is busy presenting a frame,
+                        // keep only one queued message and let it read the newest snapshot.
+                        use std::sync::atomic::Ordering;
+                        if worker_frame_notify_pending
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                        {
+                            let posted = unsafe {
+                                PostMessageW(
+                                    Some(HWND(notify_hwnd as _)),
+                                    0x8000 + 5,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                )
+                            };
+                            if posted.is_err() {
+                                worker_frame_notify_pending.store(false, Ordering::Release);
+                            }
                         }
                     }
                 }
@@ -1297,8 +1309,16 @@ impl ClipPlayer {
             audio_error: initial.audio_error,
             last_error: initial.last_error,
             snapshot,
+            frame_notify_pending,
             tx,
         })
+    }
+
+    /// Acknowledge a queued frame notification before reading the latest worker snapshot.
+    /// Clearing first allows a concurrent frame publish to enqueue one follow-up notification.
+    pub fn acknowledge_frame_notification(&self) {
+        self.frame_notify_pending
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     /// Refresh UI-visible state without performing any decoding or waiting on Media Foundation.
