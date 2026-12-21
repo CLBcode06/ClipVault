@@ -18,17 +18,19 @@ use anyhow::{anyhow, Result};
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 use windows::core::{IUnknown, Interface, GUID, HRESULT};
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncMPVGOPSize, IMFActivate, IMFDXGIDeviceManager, IMFMediaEvent,
     IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformDrainComplete,
-    METransformHaveOutput, METransformNeedInput,
-    MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    METransformHaveOutput, METransformNeedInput, MFAudioFormat_AAC, MFAudioFormat_PCM,
+    MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
     MFMediaType_Audio, MFMediaType_Video, MFSampleExtension_CleanPoint, MFTEnumEx,
     MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFVideoInterlace_Progressive, MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_FLAG_ALL, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_SET_D3D_MANAGER,
-    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NO_WAIT, MF_E_NO_EVENTS_AVAILABLE,
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
@@ -39,7 +41,6 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA, MF_TRANSFORM_ASYNC,
     MF_TRANSFORM_ASYNC_UNLOCK,
 };
-use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
 
@@ -529,13 +530,7 @@ impl VideoEncoder {
                 true,
                 |activate, hardware| {
                     let first = build_video_encoder(
-                        activate,
-                        width,
-                        height,
-                        fps,
-                        bitrate,
-                        hardware,
-                        d3d_device,
+                        activate, width, height, fps, bitrate, hardware, d3d_device,
                     )?;
                     let candidate = probe_candidate(
                         hardware,
@@ -552,13 +547,7 @@ impl VideoEncoder {
                                 .ShutdownObject()
                                 .map_err(|e| anyhow!("shutdown probe transform: {e}"))?;
                             build_video_encoder(
-                                activate,
-                                width,
-                                height,
-                                fps,
-                                bitrate,
-                                hardware,
-                                d3d_device,
+                                activate, width, height, fps, bitrate, hardware, d3d_device,
                             )
                         },
                     )?;
