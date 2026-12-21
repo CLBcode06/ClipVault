@@ -827,7 +827,11 @@ mod tests {
     #[test]
     fn next_chunk_into_reuses_storage_and_zero_pads_underflow() {
         let mut pipe = AudioPipe::new(false, "Default", false);
-        pipe.queue.lock().unwrap().samples.extend([1.0, 2.0, 3.0, 4.0]);
+        pipe.queue
+            .lock()
+            .unwrap()
+            .samples
+            .extend([1.0, 2.0, 3.0, 4.0]);
         let mut scratch = Vec::with_capacity(16);
         let capacity = scratch.capacity();
         pipe.next_chunk_into(2, &mut scratch);
