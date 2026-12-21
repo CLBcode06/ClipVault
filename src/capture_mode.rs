@@ -375,10 +375,14 @@ pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> 
         // with the frame buffer and particularly reduce CPU work at 1440p/4K.
         let x_map: Vec<(usize, usize, f32)> = (0..dw)
             .map(|ox| {
-                let fx = ((ox as f32 + 0.5) * sx - 0.5)
-                    .clamp(0.0, frame.width.saturating_sub(1) as f32);
+                let fx =
+                    ((ox as f32 + 0.5) * sx - 0.5).clamp(0.0, frame.width.saturating_sub(1) as f32);
                 let x0 = fx.floor() as usize;
-                (x0, (x0 + 1).min(frame.width.saturating_sub(1) as usize), fx - x0 as f32)
+                (
+                    x0,
+                    (x0 + 1).min(frame.width.saturating_sub(1) as usize),
+                    fx - x0 as f32,
+                )
             })
             .collect();
         let y_map: Vec<(usize, usize, f32)> = (0..dh)
@@ -386,7 +390,11 @@ pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> 
                 let fy = ((oy as f32 + 0.5) * sy - 0.5)
                     .clamp(0.0, frame.height.saturating_sub(1) as f32);
                 let y0 = fy.floor() as usize;
-                (y0, (y0 + 1).min(frame.height.saturating_sub(1) as usize), fy - y0 as f32)
+                (
+                    y0,
+                    (y0 + 1).min(frame.height.saturating_sub(1) as usize),
+                    fy - y0 as f32,
+                )
             })
             .collect();
         for (oy, &(y0, y1, ty)) in y_map.iter().enumerate() {
