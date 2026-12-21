@@ -4,8 +4,8 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Settings schema version. Version 4 adds exit preferences; version 5 is retained for compatibility.
-    /// Older settings files are migrated by `sanitized()` and retain their existing options.
+    /// Settings schema version. Version 6 defaults legacy installations to Windows Graphics Capture.
+    /// Older settings files are migrated by `sanitized()`.
     #[serde(default)]
     pub schema_version: u32,
     pub storage_limit_gb: u64,
@@ -61,7 +61,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            schema_version: 5,
+            schema_version: 6,
             storage_limit_gb: 40,
             max_clip_seconds: 30,
             preview_fps: 15,
@@ -155,7 +155,13 @@ impl Settings {
             self.close_to_tray = true;
             self.confirm_exit_while_recording = true;
         }
-        self.schema_version = 5;
+        // Schema v6 switches legacy installs to the recommended Windows Graphics Capture
+        // path. DXGI Desktop Duplication has caused driver-level startup stalls on some
+        // hybrid-GPU systems. Users can still explicitly turn this off in Settings.
+        if self.schema_version < 6 {
+            self.direct_capture = true;
+        }
+        self.schema_version = 6;
         if !matches!(self.quality.as_str(), "Low" | "Medium" | "High" | "Ultra") {
             self.quality = "High".into();
         }
@@ -328,7 +334,7 @@ mod tests {
             serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#)
                 .unwrap();
         let migrated = old.sanitized();
-        assert_eq!(migrated.schema_version, 5);
+        assert_eq!(migrated.schema_version, 6);
         // v0.4.x always hid the window in the tray when its close button was pressed.
         assert!(migrated.close_to_tray);
         assert!(migrated.confirm_exit_while_recording);
@@ -342,6 +348,25 @@ mod tests {
         let configured = configured.sanitized();
         assert!(!configured.close_to_tray);
         assert!(!configured.confirm_exit_while_recording);
+    }
+
+    #[test]
+    fn schema_five_migrates_to_windows_graphics_capture() {
+        let old: Settings = serde_json::from_str(
+            r#"{ "schema_version": 5, "direct_capture": false }"#
+        ).unwrap();
+        let migrated = old.sanitized();
+        assert_eq!(migrated.schema_version, 6);
+        assert!(migrated.direct_capture);
+    }
+
+    #[test]
+    fn schema_six_preserves_explicit_capture_choice() {
+        let configured: Settings = serde_json::from_str(
+            r#"{ "schema_version": 6, "direct_capture": false }"#
+        ).unwrap();
+        let configured = configured.sanitized();
+        assert!(!configured.direct_capture);
     }
 
     #[test]
