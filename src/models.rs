@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Settings schema version. Version 4 adds configurable close-to-tray and exit confirmation.
+    /// Settings schema version. Version 4 adds exit preferences; version 5 tracks the first-run target-policy prompt.
     /// Older settings files are migrated by `sanitized()` and retain their existing options.
     #[serde(default)]
     pub schema_version: u32,
