@@ -879,12 +879,20 @@ impl Engine {
                 );
                 return;
             }
-            Err(e) => {
+            Err(e) if prefer_h264 => {
                 crate::log::warn(format!(
                     "Continuous H.264 replay unavailable ({e:#}); falling back to slower JPEG replay and F8 re-encoding"
                 ));
                 self.set_status(
                     "Instant replay is using slower JPEG fallback · clips take longer to save",
+                );
+            }
+            Err(e) => {
+                crate::log::info(format!(
+                    "H.265 replay selected; using JPEG replay and slower F8 HEVC encoding ({e:#})"
+                ));
+                self.set_status(
+                    "H.265 replay uses slower JPEG fallback · clips take longer to save",
                 );
             }
         }
