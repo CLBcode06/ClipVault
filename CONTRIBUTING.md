@@ -27,11 +27,14 @@ cargo build --release --locked
 target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 ```
 
-CI runs the same formatting check (`cargo fmt --all -- --check`), Clippy -D warnings, unit
-tests, all-targets build, and `cargo audit` on `windows-latest`. `--self-test` needs a desktop
-session/audio devices and has a known live-recording script limitation (it does not press the
-second F9 stop itself and can time out); see the wiki Building and Testing page. The replay
-benchmark is run manually or on a schedule:
+CI runs the same formatting check (`cargo fmt --all -- --check`), Clippy with warnings denied,
+unit tests, all-targets build, the CPU scaler benchmark (`cargo bench --locked --bench scaler`),
+`cargo audit`, the optimized Windows executable build, portable ZIP/checksum and Inno Setup
+installer/checksum packaging, and a `--version` smoke test on `windows-latest`. `--self-test`
+needs a desktop session, capture devices and audio devices; its live-recording check now waits
+for F9 startup, records briefly, sends the stop toggle and verifies a newly saved clip, but it
+still depends on the real Windows environment (see the wiki Building and Testing page). The
+replay allocation benchmark remains available manually or on a schedule:
 `cargo bench --locked --bench replay_memory -- --runs 10`.
 
 ## Pull requests
@@ -51,5 +54,7 @@ benchmark is run manually or on a schedule:
 ## Code map
 
 See the source layout in [README.md](README.md#source-layout) and the wiki
-`Architecture.md` page for how capture, the replay buffer, the encoder, the library and the
-dashboard fit together.
+`Architecture.md` page for how capture, the replay buffer, the native MP4 writer, the encoder,
+the library and the dashboard fit together. Encoded F8 clips are written by `src/mp4_writer.rs`
+first, with the Media Foundation mux path in `src/live_encode.rs` as the fallback; JPEG + PCM
+replay is re-encoded through `src/encoder.rs`.

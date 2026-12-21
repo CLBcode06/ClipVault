@@ -2,9 +2,16 @@
 
 > Historical baseline note: this Phase 0 document describes the pre-v0.5.0 fixed-budget work
 > (192 MiB/96 MiB). ClipVault 0.5.0 introduced the adaptive 64 MiB–1 GiB replay payload budget (still
-used in 0.5.1) with a
+> used in 0.5.1 and 0.6.0) with a
 > 256 MiB fallback, computed at startup from Windows memory information. The measurements and
 > decisions below are retained as historical context.
+>
+> 0.6.0 note: replay audio/video buffers now reuse capacity in the hot paths, the JPEG replay buffer
+> retains a reusable RGB scratch buffer and recycles one compressed JPEG output allocation (both
+> outside the payload budget), Settings replay-window warnings use the active encoded bitrate plus
+> the AAC rate where applicable, and debug builds detect replay-memory over-release. The CPU scaler
+> uses f32 interpolation with precomputed axis maps and has a 1080p/1440p/4K benchmark in
+> `benches/scaler.rs`; these are implementation changes, not a new end-to-end memory measurement.
 
 Branch: `perf/comprehensive-memory-optimisation`. Base: `dc7f91f` (v0.1.2).
 

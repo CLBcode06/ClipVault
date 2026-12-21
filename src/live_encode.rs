@@ -1,11 +1,10 @@
 //! Continuous H.264/AAC encoding for the replay buffer (v0.3.0).
 //!
 //! Instead of storing JPEG frames and re-encoding them on F8, the replay loop encodes each
-//! frame once with a hardware H.264 MFT and stores the finished access units in
-//! [`crate::replay_encoded::EncodedReplayBuffer`]. Saving a clip is then a pure remux (copy the
-//! encoded samples into an MP4), which is why F8 becomes almost instant. When no hardware H.264
-//! encoder is available the caller uses the JPEG replay path instead, so ClipVault never keeps a
-//! software encoder running continuously in the background.
+//! frame once with a hardware-first H.264 MFT (software H.264 is the explicit CPU fallback) and
+//! stores finished access units in [`crate::replay_encoded::EncodedReplayBuffer`]. Saving a clip
+//! is then a pure remux (copy the encoded samples into an MP4), keeping F8 fast. JPEG replay is
+//! reserved for cases where continuous H.264 cannot be started or H.265 is explicitly selected.
 //!
 //! The encoder is deliberately long-lived: creating an MFT per frame would be far slower than
 //! the JPEG path. It is recreated (and the ring cleared) when the capture target or its size
@@ -17,28 +16,31 @@ use crate::replay_encoded::{EncodedAudio, EncodedSample};
 use anyhow::{anyhow, Result};
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
-use windows::core::Interface;
+use windows::core::{IUnknown, Interface, GUID, HRESULT};
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
-    METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MFAudioFormat_AAC,
-    MFAudioFormat_PCM, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Audio,
-    MFMediaType_Video, MFSampleExtension_CleanPoint, MFTEnumEx, MFT_FRIENDLY_NAME_Attribute,
-    MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    CODECAPI_AVEncMPVGOPSize, IMFActivate, IMFDXGIDeviceManager, IMFMediaEvent,
+    IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformDrainComplete,
+    METransformHaveOutput, METransformNeedInput, MFAudioFormat_AAC, MFAudioFormat_PCM,
+    MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFMediaType_Audio, MFMediaType_Video, MFSampleExtension_CleanPoint, MFTEnumEx,
+    MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER,
+    MFT_ENUM_FLAG_ALL, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NO_WAIT, MF_E_NO_EVENTS_AVAILABLE,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
-    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
-    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
-    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-    MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NO_WAIT,
+    MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+    MF_LOW_LATENCY, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
+    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA,
+    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
 
 fn pack_u32_pair(a: u32, b: u32) -> u64 {
     ((a as u64) << 32) | b as u64
@@ -159,7 +161,7 @@ where
                 Ok(value) => return Ok(value),
                 Err(e) => {
                     crate::log::warn(format!(
-                        "Media Foundation candidate '{name}' ({}) failed: {e:#}",
+                        "Media Foundation candidate '{name}' ({}) failed activation/configuration: {e:#}; continuing encoder selection",
                         if hardware { "hardware" } else { "software" }
                     ));
                     last_error = Some(e);
@@ -258,6 +260,79 @@ pub struct VideoEncoder {
     drain_complete: bool,
     /// Maximum time to wait for one asynchronous encoder event before declaring it stalled.
     event_timeout: Duration,
+    /// Keeps the capture adapter's D3D11 manager alive for hardware MFTs.
+    _d3d_manager: Option<IMFDXGIDeviceManager>,
+}
+
+// ICodecAPI is declared by codecapi.h but is not exposed by the windows 0.62 metadata.
+#[repr(transparent)]
+#[derive(Clone)]
+struct ICodecApi(IUnknown);
+
+unsafe impl Interface for ICodecApi {
+    type Vtable = ICodecApi_Vtbl;
+    const IID: GUID = GUID::from_u128(0x901db4c7_31ce_41a2_85dc_8fa0bf41b8da);
+}
+
+#[repr(C)]
+#[allow(non_snake_case)]
+struct ICodecApi_Vtbl {
+    base__: windows::core::IUnknown_Vtbl,
+    IsSupported: usize,
+    IsModifiable: usize,
+    GetParameterRange: usize,
+    GetParameterValues: usize,
+    GetDefaultValue: usize,
+    GetValue: usize,
+    SetValue:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *const GUID, *const VARIANT) -> HRESULT,
+    RegisterForEvent: usize,
+    UnregisterForEvent: usize,
+    SetAllDefaults: usize,
+    SetValueWithNotify: usize,
+    SetAllDefaultsWithNotify: usize,
+    GetAllSettings: usize,
+    SetAllSettings: usize,
+    SetAllSettingsWithNotify: usize,
+}
+
+fn set_encoder_gop(transform: &IMFTransform, fps: u32, name: &str) {
+    let codec: ICodecApi = match transform.cast() {
+        Ok(codec) => codec,
+        Err(error) => {
+            crate::log::warn(format!(
+                "H.264 encoder '{name}' does not expose ICodecAPI; one-second GOP could not be requested: {error}"
+            ));
+            return;
+        }
+    };
+    let value = VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_UI4,
+                Anonymous: VARIANT_0_0_0 { ulVal: fps.max(1) },
+                ..Default::default()
+            }),
+        },
+    };
+    let result = unsafe {
+        (Interface::vtable(&codec).SetValue)(
+            Interface::as_raw(&codec),
+            &CODECAPI_AVEncMPVGOPSize,
+            &value,
+        )
+        .ok()
+    };
+    match result {
+        Ok(()) => crate::log::info(format!(
+            "H.264 encoder '{name}': requested GOP={} frames (~1 second)",
+            fps.max(1)
+        )),
+        Err(error) => crate::log::warn(format!(
+            "H.264 encoder '{name}' rejected one-second GOP request ({} frames): {error}",
+            fps.max(1)
+        )),
+    }
 }
 
 unsafe fn build_video_encoder(
@@ -267,26 +342,140 @@ unsafe fn build_video_encoder(
     fps: u32,
     bitrate: u32,
     hardware: bool,
+    d3d_device: Option<&ID3D11Device>,
 ) -> Result<VideoEncoder> {
     let friendly_name = mft_friendly_name(activate);
-    let transform: IMFTransform = activate
-        .ActivateObject()
-        .map_err(|e| anyhow!("activate transform '{friendly_name}': {e}"))?;
+    let transform: IMFTransform = match activate.ActivateObject() {
+        Ok(transform) => transform,
+        Err(error) => {
+            // The caller owns IMFActivate shutdown even when activation fails; some vendor
+            // activators partially initialise before returning an HRESULT.
+            let _ = activate.ShutdownObject();
+            return Err(anyhow!("activate transform '{friendly_name}': {error}"));
+        }
+    };
     let attrs = transform
         .GetAttributes()
         .map_err(|e| anyhow!("get attributes on '{friendly_name}': {e}"))?;
+    // Determine async capability and unlock the transform before sending any MFT messages.
+    // Some hardware MFTs (notably Intel Quick Sync) reject SET_D3D_MANAGER until unlocked.
     let is_async = attrs
         .GetUINT32(&MF_TRANSFORM_ASYNC)
         .map(|v| v != 0)
         .unwrap_or(false);
     if is_async {
-        // Hardware encoder MFTs are asynchronous. Unlocking allows this module to drive them,
-        // but their input/output still arrives through events.
         attrs
             .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
             .map_err(|e| anyhow!("unlock async transform '{friendly_name}': {e}"))?;
     }
+
+    // A hybrid laptop may capture on NVIDIA while Quick Sync belongs to Intel. Never pass
+    // another vendor's D3D device to a hardware encoder: create a device on the encoder's
+    // adapter instead. Keep the device manager alive in the encoder for the MFT lifetime.
+    let encoder_vendor = {
+        let lower = friendly_name.to_ascii_lowercase();
+        if lower.contains("intel") {
+            Some("intel")
+        } else if lower.contains("nvidia") {
+            Some("nvidia")
+        } else {
+            None
+        }
+    };
+    let capture_adapter_name = d3d_device.and_then(|device| unsafe {
+        device
+            .cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>()
+            .ok()
+            .and_then(|dxgi| dxgi.GetAdapter().ok())
+            .and_then(|adapter| {
+                adapter
+                    .cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>()
+                    .ok()
+            })
+            .and_then(|adapter| adapter.GetDesc1().ok())
+            .map(|desc| {
+                let end = desc
+                    .Description
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(desc.Description.len());
+                String::from_utf16_lossy(&desc.Description[..end])
+            })
+    });
+    let alternate_device = if hardware
+        && encoder_vendor.is_some_and(|vendor| {
+            !capture_adapter_name
+                .as_deref()
+                .is_some_and(|name| name.to_ascii_lowercase().contains(vendor))
+        }) {
+        let vendor = encoder_vendor.unwrap();
+        let adapter = crate::capture::list_adapters()
+            .into_iter()
+            .find(|(_, name, _, software)| !software && name.to_ascii_lowercase().contains(vendor));
+        match adapter {
+            Some((id, name, _, _)) => {
+                crate::log::info(format!(
+                    "H.264 encoder '{friendly_name}': capture GPU does not match encoder vendor; creating D3D11 device on '{name}'"
+                ));
+                Some(crate::capture::create_graphics_device(&id).map_err(|e| {
+                    anyhow!("create encoder-adapter D3D11 device for '{friendly_name}': {e:#}")
+                })?)
+            }
+            None => {
+                crate::log::warn(format!(
+                    "H.264 encoder '{friendly_name}': no matching {vendor} adapter found; leaving D3D manager unbound"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let capture_matches_encoder = encoder_vendor.is_none_or(|vendor| {
+        capture_adapter_name
+            .as_deref()
+            .is_some_and(|name| name.to_ascii_lowercase().contains(vendor))
+    });
+    let encoder_device = if capture_matches_encoder {
+        d3d_device
+    } else {
+        alternate_device.as_ref().map(|graphics| &graphics.device)
+    };
+    let d3d_manager = if hardware {
+        if let Some(device) = encoder_device {
+            let mut reset_token = 0u32;
+            let mut manager: Option<IMFDXGIDeviceManager> = None;
+            MFCreateDXGIDeviceManager(&mut reset_token, &mut manager)
+                .map_err(|e| anyhow!("create DXGI device manager for '{friendly_name}': {e}"))?;
+            let manager = manager.ok_or_else(|| {
+                anyhow!("DXGI device manager creation returned no manager for '{friendly_name}'")
+            })?;
+            let unknown: IUnknown = device
+                .cast()
+                .map_err(|e| anyhow!("query encoder D3D11 device for '{friendly_name}': {e}"))?;
+            manager
+                .ResetDevice(&unknown, reset_token)
+                .map_err(|e| anyhow!("bind matching GPU to '{friendly_name}': {e}"))?;
+            transform
+                .ProcessMessage(
+                    MFT_MESSAGE_SET_D3D_MANAGER,
+                    Interface::as_raw(&manager) as usize,
+                )
+                .map_err(|e| anyhow!("set matching GPU on '{friendly_name}': {e}"))?;
+            crate::log::info(format!(
+                "H.264 encoder '{friendly_name}' bound to its matching D3D11 adapter"
+            ));
+            Some(manager)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+    // Configure the GOP before media-type negotiation; several hardware MFTs ignore
+    // codec properties applied after SetInputType/SetOutputType.
+    set_encoder_gop(&transform, fps, &friendly_name);
 
     let out = MFCreateMediaType()?;
     out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -363,23 +552,19 @@ unsafe fn build_video_encoder(
         input_credits: 0,
         drain_complete: false,
         event_timeout: Duration::from_secs(5),
+        _d3d_manager: d3d_manager,
     })
 }
 
-/// For a hardware candidate, run `probe` before accepting it and rebuild a clean instance (via
-/// `rebuild`) after the probe succeeds. On probe failure the candidate is rejected while a
-/// software candidate is returned as-is. Pure over `T` so the rejection/rebuild contract can be
-/// unit-tested independently of the Media Foundation transforms.
+/// Run a short real encode probe before accepting any candidate, then rebuild a clean
+/// instance so probe frames and timestamps cannot leak into the replay stream. A candidate
+/// that cannot produce H.264 output is rejected before replay startup completes.
 fn probe_candidate<T>(
-    hardware: bool,
     candidate: T,
     probe: impl FnOnce(&mut T) -> Result<()>,
     rebuild: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let mut candidate = candidate;
-    if !hardware {
-        return Ok(candidate);
-    }
     probe(&mut candidate)?;
     drop(candidate);
     rebuild()
@@ -388,6 +573,18 @@ fn probe_candidate<T>(
 impl VideoEncoder {
     /// Create an encoder for an even-sized NV12 frame. Odd dimensions are padded, not cropped.
     pub fn new(width: u32, height: u32, fps: u32, bitrate: u32, prefer_h264: bool) -> Result<Self> {
+        Self::new_with_device(width, height, fps, bitrate, prefer_h264, None)
+    }
+
+    /// Create an encoder pinned to the D3D11 adapter used by the replay capture backend.
+    pub fn new_with_device(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate: u32,
+        prefer_h264: bool,
+        d3d_device: Option<&ID3D11Device>,
+    ) -> Result<Self> {
         crate::encoder::init_media()?;
         let width = width.max(2).saturating_add(width % 2);
         let height = height.max(2).saturating_add(height % 2);
@@ -402,15 +599,16 @@ impl VideoEncoder {
                 MFVideoFormat_H264,
                 true,
                 |activate, hardware| {
-                    let first =
-                        build_video_encoder(activate, width, height, fps, bitrate, hardware)?;
+                    let first = build_video_encoder(
+                        activate, width, height, fps, bitrate, hardware, d3d_device,
+                    )?;
                     let candidate = probe_candidate(
-                        hardware,
                         first,
                         |encoder| {
+                            let kind = if hardware { "hardware" } else { "software" };
                             encoder
                                 .probe_encode()
-                                .map_err(|e| anyhow!("hardware probe encode failed: {e:#}"))
+                                .map_err(|e| anyhow!("{kind} probe encode failed: {e:#}"))
                         },
                         || {
                             // ActivateObject caches its instance; shut it down so the real encoder
@@ -418,7 +616,9 @@ impl VideoEncoder {
                             activate
                                 .ShutdownObject()
                                 .map_err(|e| anyhow!("shutdown probe transform: {e}"))?;
-                            build_video_encoder(activate, width, height, fps, bitrate, hardware)
+                            build_video_encoder(
+                                activate, width, height, fps, bitrate, hardware, d3d_device,
+                            )
                         },
                     )?;
                     crate::log::info(format!(
@@ -629,6 +829,15 @@ impl VideoEncoder {
         pts_100ns: i64,
     ) -> Result<Vec<EncodedSample>> {
         if stride < self.width as usize * 4 || bgra.len() < stride * self.height as usize {
+            crate::log::warn(format!(
+                "H.264 encoder skipped undersized frame: encoder={}x{} stride={} bytes={} (required stride>={} bytes>={})",
+                self.width,
+                self.height,
+                stride,
+                bgra.len(),
+                self.width as usize * 4,
+                stride.saturating_mul(self.height as usize)
+            ));
             return Ok(Vec::new());
         }
         bgra_to_nv12(bgra, stride, self.width, self.height, &mut self.nv12);
@@ -1005,6 +1214,20 @@ pub fn mux_drain_to_mp4(
     bitrate: u32,
     fps: u32,
 ) -> Result<()> {
+    mux_drain_to_mp4_with_progress(out_path, drain, bitrate, fps, |_| {})
+}
+
+/// Remux while reporting the proportion of compressed samples written to the MP4 sink.
+pub fn mux_drain_to_mp4_with_progress<F>(
+    out_path: &std::path::Path,
+    drain: &crate::replay_encoded::EncodedDrain,
+    bitrate: u32,
+    fps: u32,
+    mut progress: F,
+) -> Result<()>
+where
+    F: FnMut(u32),
+{
     use windows::Win32::Media::MediaFoundation::{
         IMFMediaType, MFAudioFormat_AAC, MFCreateMediaType, MFMediaType_Audio, MFMediaType_Video,
         MFVideoFormat_H264, MFVideoInterlace_Progressive, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
@@ -1013,9 +1236,18 @@ pub fn mux_drain_to_mp4(
         MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
         MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA,
     };
-    if drain.sequence_header.is_empty() {
-        return Err(anyhow!("Replay buffer has no H.264 sequence header"));
-    }
+    // Some hardware MFTs publish SPS/PPS only in-band with their first IDR
+    // sample rather than through MF_MT_MPEG_SEQUENCE_HEADER.
+    let sequence_header = if drain.sequence_header.is_empty() {
+        drain
+            .video
+            .iter()
+            .find(|sample| sample.keyframe)
+            .and_then(|sample| extract_h264_sequence_header(&sample.data))
+            .ok_or_else(|| anyhow!("Replay buffer has no H.264 sequence header (encoder type and first keyframe both lacked SPS/PPS)"))?
+    } else {
+        drain.sequence_header.clone()
+    };
     let fps = fps.max(1);
     unsafe {
         let video: IMFMediaType = MFCreateMediaType()?;
@@ -1028,7 +1260,7 @@ pub fn mux_drain_to_mp4(
         video.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
         let _ = video.SetUINT32(&MF_MT_MPEG2_PROFILE, 77);
         let _ = video.SetUINT32(&MF_MT_MPEG2_LEVEL, 42);
-        video.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &drain.sequence_header)?;
+        video.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &sequence_header)?;
 
         let audio: Option<IMFMediaType> =
             if !drain.audio.is_empty() && !drain.audio_user_data.is_empty() {
@@ -1045,9 +1277,89 @@ pub fn mux_drain_to_mp4(
             } else {
                 None
             };
-        mux_encoded_to_mp4(out_path, drain, &video, audio.as_ref(), fps)?;
+        mux_encoded_to_mp4_with_progress(
+            out_path,
+            drain,
+            &video,
+            audio.as_ref(),
+            fps,
+            &mut progress,
+        )?;
     }
     Ok(())
+}
+
+/// Build an AVCDecoderConfigurationRecord from SPS/PPS NAL units carried in a sample.
+fn extract_h264_sequence_header(data: &[u8]) -> Option<Vec<u8>> {
+    let mut nals: Vec<&[u8]> = Vec::new();
+    let mut i = 0usize;
+    let mut annex_b = false;
+    while i + 3 < data.len() {
+        let start_len = if data[i..].starts_with(&[0, 0, 0, 1]) {
+            Some(4)
+        } else if data[i..].starts_with(&[0, 0, 1]) {
+            Some(3)
+        } else {
+            None
+        };
+        if let Some(prefix) = start_len {
+            annex_b = true;
+            let start = i + prefix;
+            let mut end = start;
+            while end + 3 < data.len()
+                && !data[end..].starts_with(&[0, 0, 1])
+                && !data[end..].starts_with(&[0, 0, 0, 1])
+            {
+                end += 1;
+            }
+            let nal_end = if end + 3 >= data.len() {
+                data.len()
+            } else {
+                end
+            };
+            if nal_end > start {
+                nals.push(&data[start..nal_end]);
+            }
+            i = nal_end;
+        } else {
+            i += 1;
+        }
+    }
+    if !annex_b {
+        // Media Foundation H.264 samples may use four-byte AVCC length prefixes.
+        let mut offset = 0usize;
+        while offset + 4 <= data.len() {
+            let len = u32::from_be_bytes(data[offset..offset + 4].try_into().ok()?) as usize;
+            offset += 4;
+            if len == 0 || offset.checked_add(len)? > data.len() {
+                return None;
+            }
+            nals.push(&data[offset..offset + len]);
+            offset += len;
+        }
+        if offset != data.len() {
+            return None;
+        }
+    }
+    let sps = nals
+        .iter()
+        .copied()
+        .find(|nal| nal.first().map(|b| b & 0x1f) == Some(7))?;
+    let pps = nals
+        .iter()
+        .copied()
+        .find(|nal| nal.first().map(|b| b & 0x1f) == Some(8))?;
+    if sps.len() < 4 || sps.len() > u16::MAX as usize || pps.len() > u16::MAX as usize {
+        return None;
+    }
+    let mut header = Vec::with_capacity(11 + sps.len() + pps.len());
+    header.extend_from_slice(&[1, sps[1], sps[2], sps[3], 0xff, 0xe1]);
+    header.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+    header.extend_from_slice(sps);
+    header.push(1);
+    header.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+    header.extend_from_slice(pps);
+    Some(header)
 }
 
 /// Remux a drained encoded ring into an MP4 without re-encoding: the MPEG-4 sink accepts the
@@ -1059,6 +1371,20 @@ pub fn mux_encoded_to_mp4(
     audio_type: Option<&IMFMediaType>,
     fps: u32,
 ) -> Result<()> {
+    mux_encoded_to_mp4_with_progress(out_path, drain, video_type, audio_type, fps, &mut |_| {})
+}
+
+fn mux_encoded_to_mp4_with_progress<F>(
+    out_path: &std::path::Path,
+    drain: &crate::replay_encoded::EncodedDrain,
+    video_type: &IMFMediaType,
+    audio_type: Option<&IMFMediaType>,
+    fps: u32,
+    progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(u32),
+{
     if drain.video.is_empty() {
         return Err(anyhow!("Replay buffer has no encoded frames"));
     }
@@ -1077,6 +1403,7 @@ pub fn mux_encoded_to_mp4(
             IMFAttributes, MFCreateAttributes, MFCreateFile, MFCreateMPEG4MediaSink,
             MFCreateSinkWriterFromMediaSink, MF_ACCESSMODE_WRITE, MF_FILEFLAGS_NONE,
             MF_MPEG4SINK_MOOV_BEFORE_MDAT, MF_OPENMODE_DELETE_IF_EXIST,
+            MF_SINK_WRITER_DISABLE_THROTTLING,
         };
         let stream = MFCreateFile(
             MF_ACCESSMODE_WRITE,
@@ -1089,6 +1416,12 @@ pub fn mux_encoded_to_mp4(
         MFCreateAttributes(&mut attrs_opt, 2)?;
         if let Some(attrs) = &attrs_opt {
             let _ = attrs.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1);
+            // Replay clips are offline remuxes, not real-time recordings. The default
+            // Sink Writer throttles WriteSample to a media clock and can make a 20-30s
+            // clip take roughly its full playback duration to mux. Disable that pacing
+            // so already-encoded H.264/AAC samples are written as quickly as the sink
+            // and storage can accept them.
+            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
         }
         let writer = MFCreateSinkWriterFromMediaSink(&sink, attrs_opt.as_ref())?;
         let video_stream = writer.AddStream(video_type)?;
@@ -1103,30 +1436,98 @@ pub fn mux_encoded_to_mp4(
         };
         writer.BeginWriting()?;
         let frame_dur = 10_000_000i64 / fps.max(1) as i64;
-        for (i, s) in drain.video.iter().enumerate() {
-            let dur = drain
-                .video
-                .get(i + 1)
-                .map(|n| (n.pts_100ns - s.pts_100ns).max(1))
-                .unwrap_or(frame_dur);
-            write_encoded_sample(&writer, video_stream, &s.data, s.pts_100ns, dur)?;
-        }
-        if let Some(stream) = audio_stream {
-            for (i, a) in drain.audio.iter().enumerate() {
+        let total_samples = drain.video.len()
+            + if audio_stream.is_some() {
+                drain.audio.len()
+            } else {
+                0
+            };
+        let total_samples = total_samples.max(1);
+        let mut written = 0usize;
+        let mut video_index = 0usize;
+        let mut audio_index = 0usize;
+        let mut last_progress_log = Instant::now();
+        let write_started = Instant::now();
+        progress(0);
+
+        // Media Foundation's sink writer has bounded per-stream queues. Feeding the entire
+        // video stream before audio can block WriteSample while the sink waits for the other
+        // stream to advance. Interleave by presentation timestamp so neither queue starves.
+        while video_index < drain.video.len()
+            || (audio_stream.is_some() && audio_index < drain.audio.len())
+        {
+            let write_video = match (
+                drain.video.get(video_index),
+                drain
+                    .audio
+                    .get(audio_index)
+                    .filter(|_| audio_stream.is_some()),
+            ) {
+                (Some(video), Some(audio)) => video.pts_100ns <= audio.pts_100ns,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+
+            if write_video {
+                let sample = &drain.video[video_index];
+                let dur = drain
+                    .video
+                    .get(video_index + 1)
+                    .map(|next| (next.pts_100ns - sample.pts_100ns).max(1))
+                    .unwrap_or(frame_dur);
+                write_encoded_sample(&writer, video_stream, &sample.data, sample.pts_100ns, dur)?;
+                video_index += 1;
+            } else if let Some(stream) = audio_stream {
+                let sample = &drain.audio[audio_index];
                 let dur = drain
                     .audio
-                    .get(i + 1)
-                    .map(|n| (n.pts_100ns - a.pts_100ns).max(1))
+                    .get(audio_index + 1)
+                    .map(|next| (next.pts_100ns - sample.pts_100ns).max(1))
                     .unwrap_or(1024 * 10_000_000 / crate::audio::SAMPLE_RATE as i64);
-                write_encoded_sample(&writer, stream, &a.data, a.pts_100ns, dur)?;
+                write_encoded_sample(&writer, stream, &sample.data, sample.pts_100ns, dur)?;
+                audio_index += 1;
+            }
+
+            written += 1;
+            if written.is_multiple_of(16) || written == total_samples {
+                progress(1 + (written * 89 / total_samples) as u32);
+            }
+            if written.is_multiple_of(256) && last_progress_log.elapsed() >= Duration::from_secs(1)
+            {
+                crate::log::info(format!(
+                    "F8 save: mux sample writes {written}/{total_samples} (video={video_index}/{}, audio={audio_index}/{}, elapsed={:.1}s)",
+                    drain.video.len(), drain.audio.len(), write_started.elapsed().as_secs_f64()
+                ));
+                last_progress_log = Instant::now();
             }
         }
+        crate::log::info(format!(
+            "F8 save: mux sample writes complete (video={}, audio={}, elapsed={:.2}s)",
+            video_index,
+            audio_index,
+            write_started.elapsed().as_secs_f64()
+        ));
+        // SinkWriter::Finalize has no progress callback; reserve this phase honestly rather
+        // than claiming 100% while the MP4 index/container is still being written.
+        progress(95);
+        let finalize_started = Instant::now();
+        crate::log::info(format!(
+            "F8 save: MP4 finalization started after {:.2}s of sample writes",
+            write_started.elapsed().as_secs_f64()
+        ));
         writer.Finalize()?;
+        crate::log::info(format!(
+            "F8 save: MP4 finalization completed in {:.2}s",
+            finalize_started.elapsed().as_secs_f64()
+        ));
+        progress(97);
     }
     if std::fs::metadata(out_path)
         .map(|m| m.len() > 32)
         .unwrap_or(false)
     {
+        progress(98);
         Ok(())
     } else {
         Err(anyhow!("Encoder produced no output"))
@@ -1159,6 +1560,29 @@ unsafe fn write_encoded_sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_sps_pps_from_annex_b_idr_sample() {
+        let sample = [
+            0, 0, 0, 1, 0x65, 0x88, 0x84, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 1, 0x68, 0xee, 0x3c,
+            0x80,
+        ];
+        let header = extract_h264_sequence_header(&sample).unwrap();
+        assert_eq!(&header[..6], &[1, 0x64, 0, 0x28, 0xff, 0xe1]);
+        assert_eq!(&header[6..8], &[0, 4]);
+        assert_eq!(&header[8..12], &[0x67, 0x64, 0, 0x28]);
+        assert_eq!(header[12], 1);
+        assert_eq!(&header[13..15], &[0, 4]);
+        assert_eq!(&header[15..], &[0x68, 0xee, 0x3c, 0x80]);
+    }
+
+    #[test]
+    fn extracts_sps_pps_from_avcc_length_prefixed_sample() {
+        let sample = [
+            0, 0, 0, 4, 0x67, 0x64, 0, 0x28, 0, 0, 0, 4, 0x68, 0xee, 0x3c, 0x80,
+        ];
+        assert!(extract_h264_sequence_header(&sample).is_some());
+    }
 
     fn solid_bgra(w: u32, h: u32, c: [u8; 3]) -> Vec<u8> {
         let mut v = vec![0u8; (w * h * 4) as usize];
@@ -1194,11 +1618,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_hardware_probe_rejects_candidate_without_rebuilding() {
+    fn encoder_probe_rejects_candidates_that_cannot_encode_and_rebuilds_successes() {
         let mut probed = false;
         let mut rebuilt = false;
         let rejected: Result<u32> = probe_candidate(
-            true,
             7,
             |_| {
                 probed = true;
@@ -1213,25 +1636,10 @@ mod tests {
         assert!(probed);
         assert!(!rebuilt, "a rejected probe must not build a replacement");
 
-        // A successful hardware probe always rebuilds a fresh encoder so probe frames and
-        // timestamps cannot leak into the replay stream.
-        let accepted = probe_candidate(true, 7, |_| Ok(()), || Ok(9)).expect("probe success");
+        // Both hardware and software candidates must pass a real encode probe. Successful
+        // candidates are rebuilt so probe frames and timestamps cannot leak into replay.
+        let accepted = probe_candidate(7, |_| Ok(()), || Ok(9)).expect("probe success");
         assert_eq!(accepted, 9);
-
-        // Software candidates are returned unchanged without probing or rebuilding.
-        let mut software_probed = false;
-        let software = probe_candidate(
-            false,
-            7,
-            |_| {
-                software_probed = true;
-                Ok(())
-            },
-            || panic!("software candidate must not rebuild"),
-        )
-        .expect("software candidate");
-        assert_eq!(software, 7);
-        assert!(!software_probed);
     }
 
     #[test]

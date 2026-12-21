@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 /// Releases the single-save permit even if a replay save worker exits by unwinding.
 struct ReplaySaveGuard(Arc<Engine>);
@@ -22,6 +23,8 @@ struct ReplaySaveGuard(Arc<Engine>);
 impl Drop for ReplaySaveGuard {
     fn drop(&mut self) {
         self.0.replay_save_gate.release();
+        self.0.replay_save_active.store(false, Ordering::Release);
+        self.0.post_refresh();
     }
 }
 
@@ -32,6 +35,15 @@ impl Drop for ReplayWorkerGuard {
     fn drop(&mut self) {
         self.0.replay_workers.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+#[derive(Clone, Debug)]
+struct ReplayCandidate {
+    hwnd: isize,
+    process: String,
+    width: u32,
+    height: u32,
+    since_ms: u64,
 }
 
 pub struct Engine {
@@ -62,11 +74,20 @@ pub struct Engine {
     pub replay_started_ms: AtomicU64,
     /// Start time of the short grace window after focus leaves an eligible game.
     pub replay_disallowed_since_ms: AtomicU64,
+    /// Foreground target identity and first-seen time used to debounce launch/focus churn.
+    replay_candidate: Mutex<Option<ReplayCandidate>>,
+    /// Backoff after a capture backend fails to deliver its initial frame; prevents an
+    /// automatic encoder/capture restart loop on a broken target or driver.
+    pub replay_retry_after_ms: AtomicU64,
     pub replay_fps: AtomicU64,
     pub replay_audio: Mutex<Option<Arc<Mutex<crate::audio::AudioPipe>>>>,
     pub replay_target: Mutex<Option<CaptureTarget>>,
     /// One F8 replay save at a time; a second press while a save is running is rejected.
     pub replay_save_gate: SaveGate,
+    /// Whether an F8 clip is currently being written/finalized.
+    pub replay_save_active: AtomicBool,
+    /// Determinate progress through muxing/finalization (0-100).
+    pub replay_save_progress: AtomicU64,
     /// Monotonic counter used to give each F8 save its own temporary MP4 path.
     pub replay_save_seq: AtomicU64,
     pub status: Mutex<String>,
@@ -117,10 +138,14 @@ impl Engine {
             replay_memory: ReplayMemory::new(crate::replay_memory::recommended_budget_bytes()),
             replay_started_ms: AtomicU64::new(0),
             replay_disallowed_since_ms: AtomicU64::new(0),
+            replay_candidate: Mutex::new(None),
+            replay_retry_after_ms: AtomicU64::new(0),
             replay_fps: AtomicU64::new(30),
             replay_audio: Mutex::new(None),
             replay_target: Mutex::new(None),
             replay_save_gate: SaveGate::new(),
+            replay_save_active: AtomicBool::new(false),
+            replay_save_progress: AtomicU64::new(0),
             replay_save_seq: AtomicU64::new(0),
             status: Mutex::new(status),
             started_at: now_millis(),
@@ -171,6 +196,9 @@ impl Engine {
             recording: crate::sync::lock(&self.recording).is_some(),
             recording_elapsed: elapsed,
             replay: crate::sync::lock(&self.replay_buffer).is_some(),
+            replay_encoded: crate::sync::lock(&self.replay_encoded_buffer).is_some(),
+            replay_save_active: self.replay_save_active.load(Ordering::Acquire),
+            replay_save_progress: self.replay_save_progress.load(Ordering::Relaxed).min(100) as u8,
             replay_elapsed: if self.replay_started_ms.load(Ordering::Relaxed) > 0 {
                 ((now_millis().max(0) as u64)
                     .saturating_sub(self.replay_started_ms.load(Ordering::Relaxed)))
@@ -195,6 +223,14 @@ impl Engine {
     }
 
     pub fn refresh_target(&self) {
+        // Do not translate ClipVault's own foreground window into a synthetic Desktop target.
+        // On first launch there is no previous target to retain; doing so used to start a
+        // full-screen DXGI replay capture of the desktop while the dashboard was foreground.
+        // That needlessly exercises the display driver's duplication path during startup and
+        // can stall the entire desktop on affected hybrid-GPU systems.
+        if game::foreground_is_self() {
+            return;
+        }
         let mut t = game::current_target();
         if !t.is_game {
             // User-added executable rules are stored with the library and supplement the
@@ -209,15 +245,7 @@ impl Engine {
                 t.color = rule.accent;
             }
         }
-        let prev = crate::sync::lock(&self.target).clone();
-        // Never capture ClipVault's own dashboard/tray window as the target: keep the last real
-        // target while ClipVault is in front. Desktop and unknown application targets remain
-        // visible so the replay worker can pause during alt-tab and users can mark unknown apps.
-        let self_fg = game::foreground_is_self();
-        let keep = self_fg && !prev.title.is_empty();
-        if !keep {
-            *crate::sync::lock(&self.target) = t;
-        }
+        *crate::sync::lock(&self.target) = t;
     }
 
     /// Start or stop the replay buffer as the foreground target changes and the
@@ -227,8 +255,25 @@ impl Engine {
         if crate::sync::lock(&self.recording).is_some()
             || self.recording_starting.load(Ordering::Acquire)
         {
-            // Live recording owns the capture pipeline; the replay buffer stays paused.
+            // Live recording owns the capture pipeline; a later replay start must earn a
+            // completely fresh stable-foreground interval.
+            *crate::sync::lock(&self.replay_candidate) = None;
             return;
+        }
+        // A closed game window is not an ordinary focus change. Stop the replay
+        // session as soon as Windows reports that its capture HWND no longer exists.
+        // This runs on the background target-sync worker, never the UI thread.
+        let replay_target = crate::sync::lock(&self.replay_target).clone();
+        if let Some(target) = replay_target.filter(|target| target.hwnd != 0) {
+            let hwnd = HWND(target.hwnd as *mut _);
+            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                crate::log::warn(format!(
+                    "Replay target window was destroyed (title='{}', process='{}', hwnd={:#x}); stopping replay immediately",
+                    target.title, target.process, target.hwnd
+                ));
+                self.stop_replay_buffer();
+                return;
+            }
         }
         let target = crate::sync::lock(&self.target).clone();
         let allowed = self.replay_allowed_for(&target);
@@ -237,19 +282,78 @@ impl Engine {
         if allowed {
             self.replay_disallowed_since_ms.store(0, Ordering::Release);
             if !running {
+                const STABLE_FOREGROUND_MS: u64 = 5_000;
+                let now = now_millis().max(0) as u64;
+                let retry_after = self.replay_retry_after_ms.load(Ordering::Acquire);
+                if now < retry_after {
+                    return;
+                }
+                let rect = if target.hwnd != 0 {
+                    game::target_rect(&target)
+                } else {
+                    game::highlighted_rect(0)
+                };
+                let identity = (
+                    target.hwnd,
+                    target.process.to_ascii_lowercase(),
+                    (rect.right - rect.left).max(2) as u32,
+                    (rect.bottom - rect.top).max(2) as u32,
+                );
+                let stable_since = {
+                    let mut candidate_state = crate::sync::lock(&self.replay_candidate);
+                    match candidate_state.as_ref() {
+                        Some(candidate)
+                            if candidate.hwnd == identity.0
+                                && candidate.process == identity.1
+                                && candidate.width == identity.2
+                                && candidate.height == identity.3 =>
+                        {
+                            candidate.since_ms
+                        }
+                        _ => {
+                            *candidate_state = Some(ReplayCandidate {
+                                hwnd: identity.0,
+                                process: identity.1.clone(),
+                                width: identity.2,
+                                height: identity.3,
+                                since_ms: now,
+                            });
+                            crate::log::info(format!(
+                                "Replay startup debounce: target '{}' ({}) at {}x{} became eligible; waiting {}s of stable foreground and size",
+                                target.title, target.process, identity.2, identity.3,
+                                STABLE_FOREGROUND_MS / 1000
+                            ));
+                            return;
+                        }
+                    }
+                };
+                if now.saturating_sub(stable_since) < STABLE_FOREGROUND_MS {
+                    return;
+                }
+                crate::log::info(format!(
+                    "Replay startup debounce: target '{}' ({}) remained stable at {}x{}; starting capture",
+                    target.title, target.process, identity.2, identity.3
+                ));
                 self.start_replay_buffer();
             }
         } else if running {
+            // Focus leaving an eligible target breaks any pending stability interval.
+            *crate::sync::lock(&self.replay_candidate) = None;
             let now = now_millis().max(0) as u64;
             let since = self.replay_disallowed_since_ms.load(Ordering::Acquire);
             if since == 0 {
                 self.replay_disallowed_since_ms
                     .store(now.max(1), Ordering::Release);
             } else if now.saturating_sub(since) >= 15_000 {
+                crate::log::warn(format!(
+                    "Replay buffer stopped after 15s without an eligible foreground target (title='{}', process='{}', hwnd={:#x})",
+                    target.title, target.process, target.hwnd
+                ));
                 self.stop_replay_buffer();
             }
         } else {
             self.replay_disallowed_since_ms.store(0, Ordering::Release);
+            *crate::sync::lock(&self.replay_candidate) = None;
         }
     }
 
@@ -477,13 +581,57 @@ impl Engine {
         Ok(item)
     }
 
+    /// Run the full WGC/D3D screenshot path away from the native window thread.
+    pub fn take_screenshot_async(self: &Arc<Self>) -> bool {
+        let engine = Arc::clone(self);
+        match std::thread::Builder::new()
+            .name("clipvault-screenshot".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                engine.refresh_target();
+                let result = engine.take_screenshot(None).map_err(|error| {
+                    crate::log::error(format!("Screenshot failed: {error:#}"));
+                    error.to_string()
+                });
+                let snapshot = engine.snapshot();
+                let payload = Box::new((snapshot, result));
+                let raw = Box::into_raw(payload);
+                let hwnd = engine.ui_hwnd.load(Ordering::Relaxed);
+                if hwnd == 0
+                    || unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            Some(HWND(hwnd as *mut _)),
+                            crate::ui::WM_SCREENSHOT_DONE,
+                            Default::default(),
+                            windows::Win32::Foundation::LPARAM(raw as isize),
+                        )
+                    }
+                    .is_err()
+                {
+                    unsafe {
+                        drop(Box::from_raw(raw));
+                    }
+                }
+            }) {
+            Ok(_) => {
+                self.set_status("Taking screenshot in the background…");
+                true
+            }
+            Err(error) => {
+                crate::log::error(format!("Could not start screenshot worker: {error}"));
+                self.set_status(format!("Could not start screenshot: {error}"));
+                false
+            }
+        }
+    }
+
     /// (Re)start the rolling replay buffer for the current settings. Called at UI startup and after
     /// saving settings. The buffer only records while idle; F9 live recordings pause it.
     /// Whether the replay buffer is allowed to run for `target` under the current settings.
     /// By default (clip_any_target = false) only game targets are buffered, so F8 has nothing
     /// to save on the desktop or in apps. F9 live recording is unaffected.
     pub fn replay_allowed_for(&self, target: &CaptureTarget) -> bool {
-        self.active_settings().replay_allowed(target.is_game)
+        replay_target_allowed(target, self.active_settings().clip_any_target)
     }
 
     /// Stop the rolling replay buffer (if running) and release its audio pipe. The worker
@@ -511,7 +659,7 @@ impl Engine {
         let engine = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("clipvault-replay-start".into())
-            .stack_size(8 * 1024 * 1024)
+            .stack_size(32 * 1024 * 1024)
             .spawn(move || {
                 struct Reset<'a>(&'a AtomicBool);
                 impl Drop for Reset<'_> {
@@ -541,41 +689,113 @@ impl Engine {
         let target = self.active_target();
         self.replay_disallowed_since_ms.store(0, Ordering::Release);
         if !self.replay_allowed_for(&target) {
+            crate::log::info(format!(
+                "Replay startup skipped: no eligible foreground target (title='{}', process='{}', is_game={}, clip_any_target={})",
+                target.title, target.process, target.is_game, s.clip_any_target
+            ));
             self.stop_replay_buffer();
             return;
         }
+        // Retain the initial target rectangle for the worker's capture backend; encoder
+        // dimensions below are taken from the first actual captured frame instead.
         let rect: RECT = if target.hwnd != 0 {
             game::target_rect(&target)
         } else {
             game::highlighted_rect(0)
         };
-        let w = (rect.right - rect.left).max(2) as u32;
-        let h = (rect.bottom - rect.top).max(2) as u32;
         // F8 replay mode: its own frame rate (default 15 fps, migrated from the fixed replay
         // rate) and resolution, independent of the F9 live-recording mode.
         let mode = s.replay_mode();
         let fps = mode.fps;
         let nominal_fps = fps.nominal().unwrap_or(60);
         crate::log::info(format!(
-            "F8 settings applied: fps={fps:?}, resolution={:?}, bitrate={} bps, encoder={}, gpu={}, direct_capture={}, cursor={}, microphone={}, system_audio={}",
+            "F8 settings applied: fps={fps:?}, resolution={:?}, bitrate={} bps, encoder={}, gpu={}, direct_capture={}, clip_any_target={}, cursor={}, microphone={}, system_audio={}",
             mode.resolution, s.mode_bitrate_bps(&mode), s.encoder, s.gpu,
-            s.direct_capture, s.capture_cursor, s.microphone, s.system_audio
+            s.direct_capture, s.clip_any_target, s.capture_cursor, s.microphone, s.system_audio
         ));
+        // Prove that the target can actually deliver a frame before starting audio,
+        // enumerating Media Foundation encoders, or running the synthetic encoder probe.
+        // Use the real WGC ContentSize (or actual fallback frame size), not DWM's
+        // potentially border-inclusive GetWindowRect dimensions.
+        crate::log::info(
+            "Replay startup: opening capture backend before audio/encoder initialisation",
+        );
+        let mut preflight_capture = Self::open_replay_capture(&target, &s, &mode);
+        crate::log::info("Replay startup: first frame acquisition begin");
+        let preflight_started = std::time::Instant::now();
+        let preflight_frame = match preflight_capture.grab() {
+            Ok(frame) => {
+                crate::log::info(format!(
+                    "Replay startup: first frame acquired {}x{} stride={} bytes={} in {:.1} ms",
+                    frame.width,
+                    frame.height,
+                    frame.stride,
+                    frame.bgra.len(),
+                    preflight_started.elapsed().as_secs_f64() * 1000.0
+                ));
+                frame
+            }
+            Err(error) => {
+                let detail = format!("{error:#}");
+                crate::log::error(format!(
+                    "Replay startup: initial frame acquisition failed after {:.1} ms: {detail}",
+                    preflight_started.elapsed().as_secs_f64() * 1000.0
+                ));
+                self.replay_retry_after_ms
+                    .store(now_millis().max(0) as u64 + 5_000, Ordering::Release);
+                self.set_status(format!(
+                    "Replay waiting for capture to become ready: {detail}"
+                ));
+                return;
+            }
+        };
+        let (out_w, out_h) =
+            crate::encoder::enc_size(preflight_frame.width, preflight_frame.height, 0, 0);
+        crate::log::info(format!(
+            "Replay startup: encoder dimensions derived from first captured frame: {out_w}x{out_h}"
+        ));
+        let current_target = self.active_target();
+        if !self.replay_allowed_for(&current_target)
+            || current_target.hwnd != target.hwnd
+            || !current_target.process.eq_ignore_ascii_case(&target.process)
+        {
+            crate::log::info(format!(
+                "Replay startup cancelled after first-frame preflight: target identity changed (initial hwnd={:#x}, process='{}'; current hwnd={:#x}, process='{}')",
+                target.hwnd, target.process, current_target.hwnd, current_target.process
+            ));
+            return;
+        }
+        *crate::sync::lock(&self.replay_candidate) = None;
+        crate::log::info("Replay startup: creating audio capture pipeline");
         let mut audio_pipe =
             crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
-        let _ = audio_pipe.start();
+        if audio_pipe.start() {
+            crate::log::info("Replay startup: audio capture pipeline started");
+        } else {
+            crate::log::info(
+                "Replay startup: no audio source is active; continuing with silent capture",
+            );
+        }
+        let audio_clock_start = std::time::Instant::now();
         let audio = Arc::new(Mutex::new(audio_pipe));
         // One shared replay memory account across the live buffer and any in-flight save jobs.
-        let (out_w, out_h) = crate::capture_mode::output_size(w, h, &mode);
+        // out_w/out_h came from the first real captured frame above, not the DWM window rect.
         let prefer_h264 = s.encoder != "H.265";
         let bitrate = s.mode_bitrate_bps(&mode);
         let audio_bitrate = 24_000u32 * 8;
-        // The continuous replay ring currently stores H.264 access units only. When the
-        // user selects H.265, use the JPEG ring so the F8 save encoder can honor that choice
-        // instead of silently writing H.264.
+        // The instant replay ring stores H.264 access units. H.265 remains an explicit
+        // slower JPEG/re-encode mode so the selected codec is never silently changed.
+        let replay_d3d_device = preflight_capture.d3d_device();
         let encoded = if prefer_h264 {
             (|| -> Result<(VideoEncoder, AudioEncoder)> {
-                let ve = VideoEncoder::new(out_w, out_h, nominal_fps, bitrate, true)?;
+                let ve = VideoEncoder::new_with_device(
+                    out_w,
+                    out_h,
+                    nominal_fps,
+                    bitrate,
+                    true,
+                    replay_d3d_device.as_ref(),
+                )?;
                 let ae = AudioEncoder::new(audio_bitrate)?;
                 Ok((ve, ae))
             })()
@@ -586,18 +806,37 @@ impl Engine {
         };
         // F9 or a settings save may have invalidated this initialisation while the
         // hardware encoder was being created. Never publish a buffer built from stale settings.
+        let current_target = self.active_target();
         if self.recording_starting.load(Ordering::Acquire)
             || crate::sync::lock(&self.recording).is_some()
             || self.replay_settings_generation.load(Ordering::Acquire) != settings_generation
+            || !self.replay_allowed_for(&current_target)
+            || current_target.hwnd != target.hwnd
+            || !current_target.process.eq_ignore_ascii_case(&target.process)
         {
+            crate::log::info(format!(
+                "Replay startup cancelled after encoder initialisation: recording/settings/foreground target changed (initial hwnd={:#x}, process='{}'; current hwnd={:#x}, process='{}')",
+                target.hwnd, target.process, current_target.hwnd, current_target.process
+            ));
             return;
         }
         match encoded {
-            Ok((video_enc, audio_enc)) if video_enc.is_hardware() => {
-                crate::log::info(format!(
-                    "Replay buffer: continuous H.264 using hardware encoder '{}'",
-                    video_enc.name()
-                ));
+            Ok((video_enc, audio_enc)) => {
+                if video_enc.is_hardware() {
+                    crate::log::info(format!(
+                        "Replay buffer: continuous H.264 using hardware encoder '{}'",
+                        video_enc.name()
+                    ));
+                    self.set_status("Instant replay active · hardware H.264");
+                } else {
+                    crate::log::warn(format!(
+                        "Replay buffer: hardware H.264 unavailable; using continuous software H.264 encoder '{}' (higher CPU usage, instant-save path retained)",
+                        video_enc.name()
+                    ));
+                    self.set_status(
+                        "Instant replay active · software H.264 fallback (higher CPU usage)",
+                    );
+                }
                 // Encoded path.
                 let buffer = Arc::new(Mutex::new(EncodedReplayBuffer::new(
                     s.max_clip_seconds as f64,
@@ -627,36 +866,44 @@ impl Engine {
                 self.replay_started_ms
                     .store(now_millis().max(0) as u64, Ordering::Relaxed);
                 self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
-                let engine = Arc::clone(self);
                 self.replay_workers.fetch_add(1, Ordering::AcqRel);
-                let guard_engine = Arc::clone(&engine);
-                let spawned = std::thread::Builder::new()
-                    .name("clipvault-replay".into())
-                    .stack_size(32 * 1024 * 1024)
-                    .spawn(move || {
-                        let _worker_guard = ReplayWorkerGuard(guard_engine);
-                        engine.replay_loop_encoded(
-                            buffer, audio, target, rect, fps, mode, video_enc, audio_enc, out_w,
-                            out_h, bitrate,
-                        );
-                    });
-                if let Err(e) = spawned {
-                    self.replay_workers.fetch_sub(1, Ordering::AcqRel);
-                    crate::log::error(format!("Replay buffer could not start: {e}"));
-                    self.set_status(format!("Replay buffer could not start: {e}"));
-                }
+                let _worker_guard = ReplayWorkerGuard(Arc::clone(self));
+                crate::log::info(
+                    "Replay startup: handing the preflight capture backend and first frame directly to the encoded replay loop",
+                );
+                Arc::clone(self).replay_loop_encoded(
+                    buffer,
+                    audio,
+                    target,
+                    rect,
+                    fps,
+                    mode,
+                    video_enc,
+                    audio_enc,
+                    out_w,
+                    out_h,
+                    bitrate,
+                    preflight_capture,
+                    preflight_frame,
+                    audio_clock_start,
+                );
                 return;
             }
-            Ok((video_enc, _)) => {
+            Err(e) if prefer_h264 => {
                 crate::log::warn(format!(
-                    "Replay buffer: Media Foundation selected software H.264 encoder '{}'; a hardware encoder is required for the continuous replay ring, using JPEG replay buffer",
-                    video_enc.name()
+                    "Encoded H.264/AAC replay unavailable ({e:#}); falling back to slower JPEG replay and F8 re-encoding"
                 ));
+                self.set_status(
+                    "Instant replay is using slower JPEG fallback · clips take longer to save",
+                );
             }
             Err(e) => {
-                crate::log::warn(format!(
-                    "Continuous hardware H.264 encoder unavailable ({e:#}); using JPEG replay buffer"
+                crate::log::info(format!(
+                    "H.265 replay selected; using JPEG replay and slower F8 HEVC encoding ({e:#})"
                 ));
+                self.set_status(
+                    "H.265 replay uses slower JPEG fallback · clips take longer to save",
+                );
             }
         }
 
@@ -692,23 +939,25 @@ impl Engine {
         self.replay_started_ms
             .store(now_millis().max(0) as u64, Ordering::Relaxed);
         self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
-        let engine = Arc::clone(self);
         self.replay_workers.fetch_add(1, Ordering::AcqRel);
-        let guard_engine = Arc::clone(&engine);
-        let spawned = std::thread::Builder::new()
-            .name("clipvault-replay".into())
-            .stack_size(32 * 1024 * 1024)
-            .spawn(move || {
-                let _worker_guard = ReplayWorkerGuard(guard_engine);
-                engine.replay_loop(buffer, audio, target, rect, fps, mode);
-            });
-        if let Err(e) = spawned {
-            self.replay_workers.fetch_sub(1, Ordering::AcqRel);
-            crate::log::error(format!("Replay buffer could not start: {e}"));
-            self.set_status(format!("Replay buffer could not start: {e}"));
-        }
+        let _worker_guard = ReplayWorkerGuard(Arc::clone(self));
+        crate::log::info(
+            "Replay startup: handing the preflight capture backend and first frame directly to the JPEG replay loop",
+        );
+        Arc::clone(self).replay_loop(
+            buffer,
+            audio,
+            target,
+            rect,
+            fps,
+            mode,
+            preflight_capture,
+            preflight_frame,
+            audio_clock_start,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn replay_loop(
         self: Arc<Self>,
         buffer: Arc<Mutex<ReplayBuffer>>,
@@ -717,10 +966,19 @@ impl Engine {
         _rect: RECT,
         fps: crate::capture_mode::FpsSetting,
         mode: crate::capture_mode::ModeConfig,
+        mut capture: capture::ReplayCapture,
+        initial_frame: capture::Frame,
+        clock_start: std::time::Instant,
     ) {
         let s = self.active_settings();
         let mut current_target = initial_target;
-        let mut capture = Self::open_replay_capture(&current_target, &s, &mode);
+        crate::log::info(format!(
+            "Replay worker: starting target='{}' process='{}' fps={:?} resolution={:?} direct_capture={} encoder={}",
+            current_target.title, current_target.process, fps, mode, s.direct_capture, s.encoder
+        ));
+        crate::log::info(
+            "Replay worker: using preflight capture backend; no second device/pool initialisation",
+        );
         let nominal_fps = fps.nominal().unwrap_or(60).max(1);
         let chunk_frames = (crate::audio::SAMPLE_RATE / nominal_fps).max(1) as usize;
         let mut since_target_check = 0u32;
@@ -730,13 +988,15 @@ impl Engine {
         // Keep the last raw frame for static-screen repeats and error recovery; raw BGRA is only
         // retained for one frame, not the whole buffer.
         let mut last_frame: Option<capture::Frame> = None;
+        let mut pending_initial_frame = Some(initial_frame);
+        let mut first_capture = true;
         let unlimited = matches!(fps, crate::capture_mode::FpsSetting::Unlimited);
         // Temporal target checks run roughly once a second at any frame rate (Unlimited would
         // otherwise check many times per frame).
         let target_check_frames = nominal_fps.max(1);
         // Unlimited timestamps: capture-clock microseconds since the first buffered frame, and
         // audio sized to the real gap between frames so audio stays paired with the video.
-        let clock_start = std::time::Instant::now();
+
         let mut paused_at: Option<std::time::Instant> = None;
         let mut paused_total = Duration::ZERO;
         let mut last_pts_us = 0u64;
@@ -748,6 +1008,7 @@ impl Engine {
         let writer_generation = Arc::new(AtomicU64::new(0));
         let worker_generation = writer_generation.clone();
         let mut frame_generation = 0u64;
+        let mut first_loop_diagnostics = true;
         let frame_writer = std::thread::Builder::new()
             .name("clipvault-replay-jpeg".into())
             .stack_size(16 * 1024 * 1024)
@@ -765,28 +1026,63 @@ impl Engine {
             .ok();
         loop {
             // The engine owns this buffer only while this Arc is the current one.
+            if first_loop_diagnostics {
+                crate::log::info(
+                    "Replay worker [JPEG]: waiting to check replay-buffer ownership mutex",
+                );
+            }
+            let ownership_wait = std::time::Instant::now();
             let still_current = crate::sync::lock(&self.replay_buffer)
                 .as_ref()
                 .map(|b| Arc::ptr_eq(b, &buffer))
                 .unwrap_or(false);
+            if ownership_wait.elapsed() >= Duration::from_millis(100) {
+                crate::log::warn(format!(
+                    "Replay worker [JPEG]: waited {:.1} ms for replay-buffer ownership mutex",
+                    ownership_wait.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
             if !still_current {
+                crate::log::info(
+                    "Replay worker [JPEG]: buffer ownership changed; exiting frame loop",
+                );
                 break;
             }
             // Preserve the previous game buffer briefly while focus is on another app.
             // Do not append desktop frames/audio during this grace period.
-            if !self.replay_allowed_for(&crate::sync::lock(&self.target).clone()) {
+            if first_loop_diagnostics {
+                crate::log::info("Replay worker [JPEG]: waiting to check foreground-target mutex");
+            }
+            let target_wait = std::time::Instant::now();
+            let foreground_target = crate::sync::lock(&self.target).clone();
+            if target_wait.elapsed() >= Duration::from_millis(100) {
+                crate::log::warn(format!(
+                    "Replay worker [JPEG]: waited {:.1} ms for foreground-target mutex",
+                    target_wait.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            first_loop_diagnostics = false;
+            if !self.replay_allowed_for(&foreground_target) {
                 if paused_at.is_none() {
+                    crate::log::info(format!(
+                        "Replay worker [JPEG]: pausing; foreground target '{}' ({}) is not eligible",
+                        foreground_target.title, foreground_target.process
+                    ));
                     paused_at = Some(std::time::Instant::now());
                 }
                 // Discard audio captured while the user is away from the game so it cannot
                 // be appended to the game's replay when focus returns.
-                let _ =
-                    crate::sync::lock(&audio).next_chunk((crate::audio::SAMPLE_RATE / 10) as usize);
+                crate::sync::lock(&audio).discard_frames((crate::audio::SAMPLE_RATE / 10) as usize);
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
             if let Some(start) = paused_at.take() {
-                paused_total += start.elapsed();
+                let paused = start.elapsed();
+                paused_total += paused;
+                crate::log::info(format!(
+                    "Replay worker [JPEG]: foreground target eligible again after {:.1}s pause",
+                    paused.as_secs_f64()
+                ));
             }
             if crate::sync::lock(&self.recording).is_some() {
                 // Live recording owns the capture pipeline. Pause the replay media clock and
@@ -794,8 +1090,7 @@ impl Engine {
                 if paused_at.is_none() {
                     paused_at = Some(std::time::Instant::now());
                 }
-                let _ =
-                    crate::sync::lock(&audio).next_chunk((crate::audio::SAMPLE_RATE / 30) as usize);
+                crate::sync::lock(&audio).discard_frames((crate::audio::SAMPLE_RATE / 30) as usize);
                 // Invalidate queued JPEG work before clearing, so no pre-recording frame can be
                 // appended after the clear while the replay worker is paused.
                 frame_generation = frame_generation.wrapping_add(1);
@@ -826,12 +1121,16 @@ impl Engine {
                 // target. Using AND here missed transitions where only one field changed.
                 if self.replay_allowed_for(&fresh)
                     && !fresh.title.is_empty()
-                    && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
+                    && (fresh.hwnd != current_target.hwnd
+                        || !fresh.process.eq_ignore_ascii_case(&current_target.process))
                 {
                     current_target = fresh;
                     frame_generation = frame_generation.wrapping_add(1);
                     writer_generation.store(frame_generation, Ordering::Release);
                     capture = Self::open_replay_capture(&current_target, &s, &mode);
+                    // A new target starts a new capture session. Require its first frame before
+                    // encoding or accepting audio; a failed WGC session must not spin forever.
+                    first_capture = true;
                     *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
                     last_frame = None;
                     let mut b = crate::sync::lock(&buffer);
@@ -846,36 +1145,66 @@ impl Engine {
             // clock only after JPEG compression, all of that work is added on top of the requested
             // interval and a nominal 60 fps replay can run substantially slower.
             crate::sync::lock(&buffer).mark_capture_started();
+            // Timestamp after capture returns so a slow Desktop Duplication/WGC grab is included
+            // in this interval rather than shifting its audio into the following video packet.
+            let captured = match pending_initial_frame.take() {
+                Some(frame) => Ok(frame),
+                None => capture.grab(),
+            };
+            if first_capture && captured.is_err() {
+                let reason = captured
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("{e:#}"))
+                    .unwrap_or_else(|| "capture returned no frame".into());
+                crate::log::info(format!(
+                    "Replay worker [JPEG]: initial capture frame unavailable; stopping this replay session cleanly ({reason})"
+                ));
+                frame_generation = frame_generation.wrapping_add(1);
+                writer_generation.store(frame_generation, Ordering::Release);
+                crate::sync::lock(&buffer).clear();
+                self.replay_retry_after_ms.store(
+                    (now_millis().max(0) as u64).saturating_add(15_000),
+                    Ordering::Release,
+                );
+                self.stop_replay_buffer();
+                self.set_status("Replay paused because Windows did not provide a capture frame");
+                return;
+            }
+            if first_capture {
+                self.replay_retry_after_ms.store(0, Ordering::Release);
+                first_capture = false;
+            }
             let now_us = clock_start
                 .elapsed()
                 .saturating_sub(paused_total)
                 .as_micros() as u64;
             // Pair audio with the actual interval since the previous accepted frame.
             // This keeps fixed-FPS clips in real time when capture/JPEG work overruns.
-            let want_frames = if last_pts_us == 0 {
-                chunk_frames
+            // The first chunk spans the replay-clock origin; later chunks span the time since
+            // the last submitted frame. Keep audio granularity independent of video FPS and
+            // allow up to ten seconds to recover from a delayed capture tick.
+            let interval_us = if last_pts_us == 0 {
+                now_us
             } else {
-                (((now_us.saturating_sub(last_pts_us)) as usize
-                    * crate::audio::SAMPLE_RATE as usize
-                    / 1_000_000)
-                    .max(1))
-                .min(crate::audio::SAMPLE_RATE as usize)
+                now_us.saturating_sub(last_pts_us)
             };
-            pcm_f32.clear();
+            let want_frames = crate::audio::AudioPipe::frames_for_elapsed_us(interval_us);
             // A poisoned audio lock is recovered and logged instead of silently dropping the
             // audio track to silence.
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
-            pcm_f32.extend_from_slice(&a.next_chunk(want_frames));
+            a.next_chunk_into(want_frames, &mut pcm_f32);
             pcm16.clear();
             pcm16.extend(
                 pcm_f32
                     .iter()
                     .map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16),
             );
-            let captured = capture.grab();
             let frame = match captured {
                 Ok(f) => {
-                    last_frame = Some(f);
+                    if let Some(previous) = last_frame.replace(f) {
+                        capture.recycle_frame(previous);
+                    }
                     last_frame.as_ref()
                 }
                 Err(_) => last_frame.as_ref(),
@@ -905,7 +1234,7 @@ impl Engine {
                 // Keep the audio interval open across dropped queue frames: the next
                 // accepted frame receives the whole elapsed audio span in every FPS mode.
                 if queued {
-                    last_pts_us = now_us;
+                    last_pts_us = now_us.max(1);
                 }
             } else {
                 // No frame yet: keep real-time cadence while the first capture succeeds.
@@ -934,36 +1263,88 @@ impl Engine {
         out_w: u32,
         out_h: u32,
         bitrate: u32,
+        mut capture: capture::ReplayCapture,
+        initial_frame: capture::Frame,
+        clock_start: std::time::Instant,
     ) {
         let s = self.active_settings();
         let mut current_target = initial_target;
-        let mut capture = Self::open_replay_capture(&current_target, &s, &mode);
+        crate::log::info(format!(
+            "Replay worker [encoded]: entered; target='{}' process='{}' hwnd={} fps={:?} mode={:?} bitrate={} out={}x{}",
+            current_target.title, current_target.process, current_target.hwnd, fps, mode, bitrate, out_w, out_h
+        ));
+        crate::log::info(
+            "Replay worker [encoded]: using preflight capture backend; no second device/pool initialisation",
+        );
         let nominal_fps = fps.nominal().unwrap_or(60).max(1);
         let chunk_frames = (crate::audio::SAMPLE_RATE / nominal_fps).max(1) as usize;
         let mut pcm_f32: Vec<f32> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
         let mut pcm16: Vec<i16> = Vec::with_capacity(chunk_frames * crate::audio::CHANNELS);
         let mut last_frame: Option<capture::Frame> = None;
+        let mut pending_initial_frame = Some(initial_frame);
         let unlimited = matches!(fps, crate::capture_mode::FpsSetting::Unlimited);
         let target_check_frames = nominal_fps.max(1);
-        let clock_start = std::time::Instant::now();
         let mut paused_at: Option<std::time::Instant> = None;
         let mut paused_total = Duration::ZERO;
         let mut last_pts_us = 0u64;
         let mut since_target_check = 0u32;
         let _ = (out_w, out_h);
         let mut sequence_header = video_enc.sequence_header().to_vec();
+        let mut first_capture = true;
+        let mut first_audio_chunk = true;
+        let mut last_health_log = std::time::Instant::now();
+        let mut captured_frames = 0u64;
+        let mut capture_errors = 0u64;
+        let mut no_new_frame_ticks = 0u64;
+        let mut first_video_encode_logged = false;
+        let mut encoded_video_samples = 0u64;
+        let mut last_video_output = std::time::Instant::now();
+        let mut first_loop_diagnostics = true;
         loop {
+            if first_loop_diagnostics {
+                crate::log::info(
+                    "Replay worker [encoded]: waiting to check replay-buffer ownership mutex",
+                );
+            }
+            let ownership_wait = std::time::Instant::now();
             let still_current = crate::sync::lock(&self.replay_encoded_buffer)
                 .as_ref()
                 .map(|b| Arc::ptr_eq(b, &buffer))
                 .unwrap_or(false);
+            if ownership_wait.elapsed() >= Duration::from_millis(100) {
+                crate::log::warn(format!(
+                    "Replay worker [encoded]: waited {:.1} ms for replay-buffer ownership mutex",
+                    ownership_wait.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
             if !still_current {
+                crate::log::info(
+                    "Replay worker [encoded]: buffer ownership changed; exiting frame loop",
+                );
                 break;
             }
             // Keep the last game footage during a short alt-tab grace period. The
             // foreground application must not be appended to the previous game's buffer.
-            if !self.replay_allowed_for(&crate::sync::lock(&self.target).clone()) {
+            if first_loop_diagnostics {
+                crate::log::info(
+                    "Replay worker [encoded]: waiting to check foreground-target mutex",
+                );
+            }
+            let target_wait = std::time::Instant::now();
+            let foreground_target = crate::sync::lock(&self.target).clone();
+            if target_wait.elapsed() >= Duration::from_millis(100) {
+                crate::log::warn(format!(
+                    "Replay worker [encoded]: waited {:.1} ms for foreground-target mutex",
+                    target_wait.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            first_loop_diagnostics = false;
+            if !self.replay_allowed_for(&foreground_target) {
                 if paused_at.is_none() {
+                    crate::log::info(format!(
+                        "Replay worker [encoded]: pausing; foreground target '{}' ({}) is not eligible",
+                        foreground_target.title, foreground_target.process
+                    ));
                     paused_at = Some(std::time::Instant::now());
                 }
                 // Discard audio captured while the user is away from the game so it cannot
@@ -974,7 +1355,12 @@ impl Engine {
                 continue;
             }
             if let Some(start) = paused_at.take() {
-                paused_total += start.elapsed();
+                let paused = start.elapsed();
+                paused_total += paused;
+                crate::log::info(format!(
+                    "Replay worker [encoded]: resuming after {:.1}s without an eligible foreground target",
+                    paused.as_secs_f64()
+                ));
             }
             if crate::sync::lock(&self.recording).is_some() {
                 // Live recording owns the capture pipeline. Pause this timeline and discard
@@ -999,27 +1385,70 @@ impl Engine {
                 let fresh = crate::sync::lock(&self.target).clone();
                 if self.replay_allowed_for(&fresh)
                     && !fresh.title.is_empty()
-                    && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
+                    && (fresh.hwnd != current_target.hwnd
+                        || !fresh.process.eq_ignore_ascii_case(&current_target.process))
                 {
                     current_target = fresh;
-                    // Reset encoders + buffer on target/size change.
-                    let rect: RECT = if current_target.hwnd != 0 {
-                        game::target_rect(&current_target)
-                    } else {
-                        game::highlighted_rect(0)
+                    // Start the new capture session and acquire its real first frame before
+                    // enumerating/probing a replacement encoder. DWM window bounds can include
+                    // invisible borders and are not a reliable encoder size.
+                    capture = Self::open_replay_capture(&current_target, &s, &mode);
+                    let target_first_frame = match capture.grab() {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            crate::log::error(format!(
+                                "Replay target changed but its first capture frame failed: {error:#}"
+                            ));
+                            crate::sync::lock(&buffer).clear();
+                            self.stop_replay_buffer();
+                            self.set_status(
+                                "Replay stopped because the new target did not provide a capture frame",
+                            );
+                            return;
+                        }
                     };
-                    let w = (rect.right - rect.left).max(2) as u32;
-                    let h = (rect.bottom - rect.top).max(2) as u32;
-                    let (nw, nh) = crate::capture_mode::output_size(w, h, &mode);
+                    let (nw, nh) = crate::encoder::enc_size(
+                        target_first_frame.width,
+                        target_first_frame.height,
+                        0,
+                        0,
+                    );
+                    crate::log::info(format!(
+                        "Replay target changed: first real frame is {}x{}; rebuilding encoder at {}x{}",
+                        target_first_frame.width, target_first_frame.height, nw, nh
+                    ));
+                    let target_d3d_device = capture.d3d_device();
                     // A target switch is a new media timeline even when the new target has
                     // identical dimensions. Recreate BOTH encoders unconditionally so delayed
                     // samples, timestamps and codec state from the previous target cannot leak
                     // into the next clip.
                     let reset_ok = match (
-                        VideoEncoder::new(nw, nh, nominal_fps, bitrate, true),
+                        VideoEncoder::new_with_device(
+                            nw,
+                            nh,
+                            nominal_fps,
+                            bitrate,
+                            true,
+                            target_d3d_device.as_ref(),
+                        ),
                         AudioEncoder::new(24_000 * 8),
                     ) {
-                        (Ok(ve), Ok(ae)) if ve.is_hardware() => {
+                        (Ok(ve), Ok(ae)) => {
+                            if !ve.is_hardware() {
+                                crate::log::warn(format!(
+                                    "Replay target changed: hardware H.264 unavailable; continuing with software encoder '{}' (higher CPU usage)",
+                                    ve.name()
+                                ));
+                                self.set_status(
+                                    "Instant replay active · software H.264 fallback (higher CPU usage)",
+                                );
+                            } else {
+                                crate::log::info(format!(
+                                    "Replay target changed: hardware H.264 encoder '{}' active",
+                                    ve.name()
+                                ));
+                                self.set_status("Instant replay active · hardware H.264");
+                            }
                             video_enc = ve;
                             audio_enc = ae;
                             sequence_header = video_enc.sequence_header().to_vec();
@@ -1027,13 +1456,6 @@ impl Engine {
                             b.clear();
                             b.set_codec_config(video_enc.sequence_header(), &audio_enc.user_data());
                             true
-                        }
-                        (Ok(ve), Ok(_)) => {
-                            crate::log::error(format!(
-                                "Replay target changed, but replacement encoder '{}' is not hardware accelerated",
-                                ve.name()
-                            ));
-                            false
                         }
                         (Err(e), _) => {
                             crate::log::error(format!(
@@ -1056,7 +1478,11 @@ impl Engine {
                         );
                         return;
                     }
-                    capture = Self::open_replay_capture(&current_target, &s, &mode);
+                    // Reuse the frame acquired before encoder creation; do not capture a
+                    // second frame or recreate the WGC pool for the same target.
+                    pending_initial_frame = Some(target_first_frame);
+                    // A changed target gets a fresh first-frame deadline.
+                    first_capture = true;
                     *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
                     last_frame = None;
                     let mut b = crate::sync::lock(&buffer);
@@ -1067,6 +1493,71 @@ impl Engine {
                         .as_micros() as u64;
                 }
             }
+            // Capture first, then stamp the interval at the instant the frame is available.
+            // This includes time spent blocked in the capture API in the matching audio packet.
+            if first_capture {
+                crate::log::info(
+                    "Replay worker [encoded]: consuming the first frame acquired during startup preflight",
+                );
+            }
+            let capture_started = std::time::Instant::now();
+            let captured = match pending_initial_frame.take() {
+                Some(frame) => Ok(frame),
+                None => capture.grab(),
+            };
+            let capture_elapsed = capture_started.elapsed();
+            match &captured {
+                Ok(frame) => {
+                    captured_frames = captured_frames.saturating_add(1);
+                    if first_capture {
+                        crate::log::info(format!(
+                            "Replay worker [encoded]: first preflight frame accepted {}x{} stride={} bytes={}",
+                            frame.width, frame.height, frame.stride, frame.bgra.len()
+                        ));
+                    }
+                }
+                Err(error) => {
+                    let detail = format!("{error:#}");
+                    if detail.contains(
+                        "No new frame is currently available from Windows Graphics Capture",
+                    ) {
+                        // WGC is update-driven. A tick without a new compositor frame is
+                        // normal when the target presents below the requested replay rate;
+                        // the previous frame is reused to keep the output timeline constant.
+                        no_new_frame_ticks = no_new_frame_ticks.saturating_add(1);
+                    } else {
+                        capture_errors = capture_errors.saturating_add(1);
+                    }
+                    if first_capture {
+                        crate::log::info(format!(
+                            "Replay worker [encoded]: first frame was not available after {:.1} ms: {detail}",
+                            capture_elapsed.as_secs_f64() * 1000.0
+                        ));
+                    }
+                }
+            }
+            if first_capture && captured.is_err() {
+                let reason = captured
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("{e:#}"))
+                    .unwrap_or_else(|| "capture returned no frame".into());
+                crate::log::info(format!(
+                    "Replay worker [encoded]: capture did not produce an initial frame; stopping this replay session cleanly ({reason})"
+                ));
+                crate::sync::lock(&buffer).clear();
+                self.replay_retry_after_ms.store(
+                    (now_millis().max(0) as u64).saturating_add(15_000),
+                    Ordering::Release,
+                );
+                self.stop_replay_buffer();
+                self.set_status("Replay paused because Windows did not provide a capture frame");
+                return;
+            }
+            if first_capture {
+                self.replay_retry_after_ms.store(0, Ordering::Release);
+            }
+            first_capture = false;
             let now_us = clock_start
                 .elapsed()
                 .saturating_sub(paused_total)
@@ -1075,42 +1566,58 @@ impl Engine {
             // video rate. If capture/encoding overruns a frame deadline, the next audio
             // packet grows to cover that interval instead of silently shortening the clip.
             let elapsed_us = now_us.saturating_sub(last_pts_us);
-            let want_frames = if last_pts_us == 0 {
-                chunk_frames
+            let want_frames = crate::audio::AudioPipe::frames_for_elapsed_us(if last_pts_us == 0 {
+                now_us
             } else {
-                ((elapsed_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000).max(1))
-                    .min(crate::audio::SAMPLE_RATE as usize)
-            };
-            pcm_f32.clear();
+                elapsed_us
+            });
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
-            pcm_f32.extend_from_slice(&a.next_chunk(want_frames));
+            if first_audio_chunk {
+                crate::log::info(format!(
+                    "Replay worker [encoded]: first audio chunk begin (requested_frames={want_frames})"
+                ));
+            }
+            a.next_chunk_into(want_frames, &mut pcm_f32);
+            if first_audio_chunk {
+                crate::log::info(format!(
+                    "Replay worker [encoded]: first audio chunk complete (samples={})",
+                    pcm_f32.len()
+                ));
+                first_audio_chunk = false;
+            }
             pcm16.clear();
             pcm16.extend(
                 pcm_f32
                     .iter()
                     .map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16),
             );
-            let captured = capture.grab();
             let frame = match captured {
                 Ok(f) => {
-                    last_frame = Some(f);
+                    if let Some(previous) = last_frame.replace(f) {
+                        capture.recycle_frame(previous);
+                    }
                     last_frame.as_ref()
                 }
                 Err(_) => last_frame.as_ref(),
             };
             if let Some(f) = frame {
-                let pts_100ns = if unlimited {
-                    now_us as i64 * 10
-                } else {
-                    // nominal: use frame index * frame dur; approximate with now
-                    (now_us as i64 / 100) * 100
-                };
+                // Both capture modes use Media Foundation's 100 ns timebase.
+                // now_us is microseconds, so convert to 100 ns units in either mode.
+                let pts_100ns = now_us as i64 * 10;
                 // The capture can be a different size than the requested output (a window
                 // resized, DPI, or a clamped rect). Recreate the encoder on size change and
                 // clear the ring so a stream never mixes dimensions.
                 let (ew, eh) = crate::encoder::enc_size(f.width, f.height, 0, 0);
                 if ew != video_enc.width() || eh != video_enc.height() {
-                    match VideoEncoder::new(ew, eh, nominal_fps, bitrate, true) {
+                    let capture_d3d_device = capture.d3d_device();
+                    match VideoEncoder::new_with_device(
+                        ew,
+                        eh,
+                        nominal_fps,
+                        bitrate,
+                        true,
+                        capture_d3d_device.as_ref(),
+                    ) {
                         Ok(ve) if ve.is_hardware() => {
                             video_enc = ve;
                             sequence_header = video_enc.sequence_header().to_vec();
@@ -1141,7 +1648,25 @@ impl Engine {
                 }
                 // Encode video. The encoder's own timestamps are kept (they are monotonic and
                 // already account for reordering); the ring rebases them when drained.
+                let encode_started = std::time::Instant::now();
                 let encoded = video_enc.encode_at(&f.bgra, f.stride, pts_100ns);
+                if !first_video_encode_logged {
+                    first_video_encode_logged = true;
+                    match &encoded {
+                        Ok(samples) if samples.is_empty() => crate::log::info(format!(
+                            "Replay worker [encoded]: first frame accepted; hardware encoder is priming (no access unit emitted yet, elapsed_ms={:.1})",
+                            encode_started.elapsed().as_secs_f64() * 1000.0
+                        )),
+                        Ok(samples) => crate::log::info(format!(
+                            "Replay worker [encoded]: first frame encoded (output_samples={}, elapsed_ms={:.1})",
+                            samples.len(), encode_started.elapsed().as_secs_f64() * 1000.0
+                        )),
+                        Err(error) => crate::log::error(format!(
+                            "Replay worker [encoded]: first video encode failed after {:.1} ms: {error:#}",
+                            encode_started.elapsed().as_secs_f64() * 1000.0
+                        )),
+                    }
+                }
                 // Hardware encoders deliver the SPS/PPS only after the first stream-change
                 // negotiation, so keep the ring's codec config in sync with the encoder.
                 if video_enc.sequence_header() != sequence_header.as_slice() {
@@ -1151,6 +1676,11 @@ impl Engine {
                 }
                 match encoded {
                     Ok(vid_samples) => {
+                        if !vid_samples.is_empty() {
+                            encoded_video_samples =
+                                encoded_video_samples.saturating_add(vid_samples.len() as u64);
+                            last_video_output = std::time::Instant::now();
+                        }
                         let mut b = crate::sync::lock(&buffer);
                         for sample in vid_samples {
                             b.push_video(sample);
@@ -1163,12 +1693,14 @@ impl Engine {
                         // Samples from a failed MFT session may be incomplete or out of order.
                         // Drop the current GOP before attempting to resume.
                         crate::sync::lock(&buffer).clear();
-                        match VideoEncoder::new(
+                        let capture_d3d_device = capture.d3d_device();
+                        match VideoEncoder::new_with_device(
                             video_enc.width(),
                             video_enc.height(),
                             nominal_fps,
                             bitrate,
                             true,
+                            capture_d3d_device.as_ref(),
                         ) {
                             Ok(replacement) if replacement.is_hardware() => {
                                 video_enc = replacement;
@@ -1250,7 +1782,17 @@ impl Engine {
                 }
                 // Advance the audio clock only after this frame/audio interval was
                 // submitted, so a dropped capture frame is included in the next interval.
-                last_pts_us = now_us;
+                last_pts_us = now_us.max(1);
+            }
+            if last_health_log.elapsed() >= Duration::from_secs(5) {
+                let keyframes = crate::sync::lock(&buffer).keyframe_count();
+                crate::log::info(format!(
+                    "Replay worker [encoded] health: frames_acquired={} no_new_frame_ticks={} capture_errors={} video_access_units={} keyframes={} seconds_since_video_output={:.1} encoder='{}' hardware={} elapsed_s={:.1}",
+                    captured_frames, no_new_frame_ticks, capture_errors, encoded_video_samples,
+                    keyframes, last_video_output.elapsed().as_secs_f64(), video_enc.name(),
+                    video_enc.is_hardware(), clock_start.elapsed().as_secs_f64()
+                ));
+                last_health_log = std::time::Instant::now();
             }
             // Pace against the start of the capture/encode cycle. Sleeping a full frame
             // interval after the work made the real cadence slower than the configured FPS
@@ -1280,13 +1822,28 @@ impl Engine {
         } else {
             None
         };
+        let selected_gpu = capture::gpu_for_window(&s.gpu, hwnd);
+        crate::log::info(format!(
+            "Replay capture: opening target='{}' process='{}' hwnd={} rect=({},{} {}x{}) backend_preference={} gpu={} (configured={})",
+            target.title,
+            target.process,
+            target.hwnd,
+            rect.left,
+            rect.top,
+            (rect.right - rect.left).max(0),
+            (rect.bottom - rect.top).max(0),
+            if s.direct_capture { "WGC" } else { "DXGI" },
+            selected_gpu,
+            if s.gpu.trim().is_empty() { "Auto" } else { &s.gpu }
+        ));
         let mut cap = capture::ReplayCapture::new_rect(
             hwnd,
             rect,
-            &s.gpu,
+            &selected_gpu,
             s.capture_cursor,
             s.direct_capture,
         );
+        crate::log::info("Replay capture: backend construction returned");
         let (w, h) = (
             (rect.right - rect.left).max(2) as u32,
             (rect.bottom - rect.top).max(2) as u32,
@@ -1298,8 +1855,48 @@ impl Engine {
                 mode: *mode,
             }));
         }
-        let _ = cap.start();
+        if let Err(error) = cap.start() {
+            crate::log::error(format!("Replay capture: backend start failed: {error:#}"));
+        } else {
+            crate::log::info("Replay capture: backend start completed");
+        }
         cap
+    }
+
+    /// Queue all F8 work away from the window thread. Buffer locks can be held by the
+    /// capture worker while it appends frames, so even draining the ring must never block
+    /// the native message pump.
+    pub fn capture_replay_clip_async(self: &Arc<Self>) -> bool {
+        let already_saving = self.replay_save_active.swap(true, Ordering::AcqRel);
+        if !already_saving {
+            self.replay_save_progress.store(0, Ordering::Release);
+            self.set_status("Preparing replay clip…");
+        }
+        let engine = Arc::clone(self);
+        match std::thread::Builder::new()
+            .name("clipvault-replay-request".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                crate::log::info("F8: replay clip preparation started on background thread");
+                let started = engine.capture_replay_clip();
+                crate::log::info(format!(
+                    "F8: replay clip preparation finished (save_started={started})"
+                ));
+                if !started && !engine.replay_save_gate.is_held() {
+                    engine.replay_save_active.store(false, Ordering::Release);
+                }
+                engine.post_refresh();
+            }) {
+            Ok(_) => true,
+            Err(e) => {
+                crate::log::error(format!("Could not start F8 replay request thread: {e}"));
+                if !already_saving {
+                    self.replay_save_active.store(false, Ordering::Release);
+                }
+                self.set_status(format!("Could not start clip capture: {e}"));
+                false
+            }
+        }
     }
 
     /// F8 "Capture clip": encode the previous N seconds from the rolling replay buffer into an MP4.
@@ -1314,12 +1911,20 @@ impl Engine {
         }
         if crate::sync::lock(&self.replay_buffer).is_none() {
             let target = crate::sync::lock(&self.target).clone();
-            if !self.replay_allowed_for(&target) {
-                self.set_status(
-                    "No game identified - clipping is off (enable 'Clip on any target' in Settings)",
-                );
+            let settings = self.active_settings();
+            if let Some(reason) = replay_target_rejection_reason(&target, settings.clip_any_target)
+            {
+                crate::log::warn(format!(
+                    "F8 rejected: {reason} (title='{}', process='{}', is_game={}, clip_any_target={})",
+                    target.title, target.process, target.is_game, settings.clip_any_target
+                ));
+                self.set_status(reason);
                 return false;
             }
+            crate::log::warn(format!(
+                "F8 rejected: eligible target '{}' ({}) has no active replay buffer (clip_any_target={})",
+                target.title, target.process, settings.clip_any_target
+            ));
             self.set_status("Replay buffer is not ready yet - try again in a moment");
             return false;
         }
@@ -1351,6 +1956,10 @@ impl Engine {
             Ok(drain) => drain,
             Err(Some(secs)) => {
                 self.replay_save_gate.release();
+                crate::log::warn(format!(
+                    "F8 rejected: JPEG replay buffer still filling ({secs:.1}s available, {}s requested)",
+                    self.active_settings().max_clip_seconds
+                ));
                 self.set_status(format!(
                     "Replay buffer is still filling ({:.1}s of {}s) - try again",
                     secs,
@@ -1360,6 +1969,9 @@ impl Engine {
             }
             Err(None) => {
                 self.replay_save_gate.release();
+                crate::log::error(
+                    "F8 failed: JPEG replay buffer stopped before a clip could be drained",
+                );
                 self.set_status(
                     "Replay buffer stopped before the clip could be captured - try again",
                 );
@@ -1443,14 +2055,22 @@ impl Engine {
                     let has_key = buf.has_keyframe();
                     let secs = buf.current_seconds();
                     if frames < 2 || !has_key {
+                        crate::log::warn(format!(
+                            "F8 rejected: encoded replay has insufficient samples (video_samples={frames}, keyframes={}, buffered={secs:.2}s)",
+                            buf.keyframe_count()
+                        ));
                         Err(secs)
                     } else {
-                        Ok(buf.drain())
+                        let drain = buf.drain_clip();
+                        Ok(drain)
                     }
                 }
                 None => {
                     return {
                         self.replay_save_gate.release();
+                        crate::log::error(
+                            "F8 failed: encoded replay buffer disappeared before the drain lock was acquired",
+                        );
                         self.set_status(
                             "Replay buffer stopped before the clip could be captured - try again",
                         );
@@ -1460,12 +2080,25 @@ impl Engine {
             }
         };
         let drain = match drain_result {
+            Ok(drain) if drain.video.is_empty() => {
+                self.replay_save_gate.release();
+                crate::log::error(format!(
+                    "F8 failed: encoded replay drain could not reserve its copy (buffered={:.2}s); live ring retained",
+                    drain.seconds
+                ));
+                self.set_status(
+                    "Not enough replay memory to copy this clip - wait for the buffer to trim and try again",
+                );
+                return false;
+            }
             Ok(drain) => drain,
             Err(secs) => {
                 self.replay_save_gate.release();
+                crate::log::warn(format!(
+                    "F8 rejected: encoded replay buffer has insufficient footage ({secs:.1}s available)"
+                ));
                 self.set_status(format!(
-                    "Replay buffer is still filling ({secs:.1}s of {}s) - try again",
-                    self.active_settings().max_clip_seconds
+                    "Not enough replay footage yet ({secs:.1}s available) - keep playing and try again"
                 ));
                 return false;
             }
@@ -1488,29 +2121,109 @@ impl Engine {
                 let bitrate = s.mode_bitrate_bps(&s.replay_mode());
                 let fps = drain.fps.max(1);
                 let seconds = drain.seconds;
-                let result = crate::live_encode::mux_drain_to_mp4(&out_path, &drain, bitrate, fps);
-                match result {
-                    Ok(()) => match engine.finalize_clip(&out_path, &target, seconds) {
-                        Ok(item) => engine.set_status(format!(
-                            "Clip saved from previous {:.1}s - {}",
-                            item.duration_seconds, item.game
-                        )),
-                        Err(e) => {
-                            crate::log::error(format!("Could not save clip: {e:#}"));
-                            let _ = std::fs::remove_file(&out_path);
-                            engine.set_status(format!("Could not save clip: {e}"));
+                crate::log::info(format!(
+                    "F8 save: detached snapshot ready (video_samples={}, audio_samples={}, duration={:.1}s, payload_bytes={})",
+                    drain.video.len(),
+                    drain.audio.len(),
+                    seconds,
+                    drain.accounted_bytes()
+                ));
+                let save_started = std::time::Instant::now();
+                crate::log::info("F8 save: direct MP4 writer started");
+                let direct_progress_engine = engine.clone();
+                let direct_result = crate::mp4_writer::write_encoded_drain(
+                    &out_path,
+                    &drain,
+                    move |percent| {
+                        let previous = direct_progress_engine
+                            .replay_save_progress
+                            .swap(percent as u64, Ordering::Relaxed);
+                        if previous != percent as u64 {
+                            direct_progress_engine.post_refresh();
                         }
                     },
+                );
+                let result = match direct_result {
+                    Ok(()) => {
+                        crate::log::info(format!(
+                            "F8 save: direct MP4 write complete in {:.2}s",
+                            save_started.elapsed().as_secs_f64()
+                        ));
+                        Ok(())
+                    }
+                    Err(direct_error) => {
+                        crate::log::warn(format!(
+                            "F8 save: direct MP4 writer declined this stream; falling back to Media Foundation remux: {direct_error:#}"
+                        ));
+                        let _ = std::fs::remove_file(&out_path);
+                        let fallback_started = std::time::Instant::now();
+                        let fallback_progress_engine = engine.clone();
+                        let fallback = crate::live_encode::mux_drain_to_mp4_with_progress(
+                            &out_path,
+                            &drain,
+                            bitrate,
+                            fps,
+                            move |percent| {
+                                let previous = fallback_progress_engine
+                                    .replay_save_progress
+                                    .swap(percent as u64, Ordering::Relaxed);
+                                if previous != percent as u64 {
+                                    fallback_progress_engine.post_refresh();
+                                }
+                            },
+                        );
+                        if fallback.is_ok() {
+                            crate::log::info(format!(
+                                "F8 save: Media Foundation fallback remux completed in {:.2}s",
+                                fallback_started.elapsed().as_secs_f64()
+                            ));
+                        }
+                        fallback
+                    }
+                };
+                match result {
+                    Ok(()) => {
+                        engine.replay_save_progress.store(99, Ordering::Relaxed);
+                        crate::log::info(format!(
+                            "F8 save: MP4 write complete in {:.2}s; finalizing library entry",
+                            save_started.elapsed().as_secs_f64()
+                        ));
+                        let library_started = std::time::Instant::now();
+                        match engine.finalize_clip(&out_path, &target, seconds) {
+                            Ok(item) => {
+                                engine.replay_save_progress.store(100, Ordering::Release);
+                                crate::log::info(format!(
+                                    "F8 save: library entry finalized in {:.2}s (total {:.2}s)",
+                                    library_started.elapsed().as_secs_f64(),
+                                    save_started.elapsed().as_secs_f64()
+                                ));
+                                engine.set_status(format!(
+                                    "Clip saved from previous {:.1}s - {}",
+                                    item.duration_seconds, item.game
+                                ))
+                            }
+                            Err(e) => {
+                                crate::log::error(format!(
+                                    "F8 save: library finalization failed after {:.2}s: {e:#}",
+                                    library_started.elapsed().as_secs_f64()
+                                ));
+                                let _ = std::fs::remove_file(&out_path);
+                                engine.set_status(format!("Could not save clip: {e}"));
+                            }
+                        }
+                    }
                     Err(e) => {
-                        crate::log::error(format!("Replay remux failed: {e:#}"));
+                        crate::log::error(format!("F8 save: MP4 remux failed: {e:#}"));
                         let _ = std::fs::remove_file(&out_path);
                         engine.set_status(format!("Clip encoding failed: {e}"));
                     }
                 }
+                crate::log::info("F8 save: worker finished");
                 engine.post_refresh();
             });
         if let Err(e) = spawned {
             self.replay_save_gate.release();
+            self.replay_save_active.store(false, Ordering::Release);
             crate::log::error(format!("Could not start replay mux thread: {e}"));
             self.set_status(format!("Could not start replay encoder: {e}"));
             return false;
@@ -1991,11 +2704,50 @@ impl SaveGate {
     pub fn release(&self) {
         self.0.store(false, Ordering::Release);
     }
-    // Used by unit tests only.
-    #[cfg(test)]
     pub fn is_held(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
+}
+
+/// Explain why a foreground window cannot own a rolling replay buffer. Keep this
+/// separate from the boolean gate so F8 can report the actual reason instead of telling
+/// users to enable Clip on any target when the focused window is a Windows shell surface.
+fn replay_target_rejection_reason(
+    target: &CaptureTarget,
+    clip_any_target: bool,
+) -> Option<&'static str> {
+    let title = target.title.trim();
+    let process_l = target.process.trim().to_ascii_lowercase();
+    let title_l = title.to_ascii_lowercase();
+    let system_surface = title_l == "program manager"
+        || target.category.eq_ignore_ascii_case("desktop")
+        || process_l.is_empty()
+        || matches!(
+            process_l.as_str(),
+            "clipvault.exe"
+                | "applicationframehost.exe"
+                | "shellexperiencehost.exe"
+                | "startmenuexperiencehost.exe"
+                | "searchhost.exe"
+                | "lockapp.exe"
+                | "textinputhost.exe"
+                | "dwm.exe"
+        );
+
+    if title.is_empty() || target.hwnd == 0 {
+        Some("No capturable foreground window was found - focus an app window and try again")
+    } else if system_surface {
+        Some("Windows system surfaces (such as Search or the Desktop) cannot be clipped - focus an app window")
+    } else if !target.is_game && !clip_any_target {
+        Some("This window is not identified as a game - enable 'Clip on any target' in Settings")
+    } else {
+        None
+    }
+}
+
+/// Whether a foreground window is a valid rolling-replay target.
+fn replay_target_allowed(target: &CaptureTarget, clip_any_target: bool) -> bool {
+    replay_target_rejection_reason(target, clip_any_target).is_none()
 }
 
 /// Temporary MP4 name for an F8 save. Each save gets a fresh sequence number so concurrent or
@@ -2023,6 +2775,55 @@ mod tests {
             gate.try_acquire(),
             "gate must be reusable after the first save finishes"
         );
+    }
+
+    #[test]
+    fn replay_target_gate_excludes_windows_shell_and_system_hosted_surfaces() {
+        let game = CaptureTarget {
+            title: "Example Game".into(),
+            process: "game.exe".into(),
+            hwnd: 123,
+            is_game: true,
+            category: "Games".into(),
+            ..CaptureTarget::default()
+        };
+        assert!(replay_target_allowed(&game, false));
+
+        let app = CaptureTarget {
+            title: "Notepad".into(),
+            process: "notepad.exe".into(),
+            hwnd: 456,
+            ..CaptureTarget::default()
+        };
+        assert!(!replay_target_allowed(&app, false));
+        assert!(replay_target_allowed(&app, true));
+
+        let settings = CaptureTarget {
+            title: "Settings".into(),
+            process: "ApplicationFrameHost.exe".into(),
+            hwnd: 789,
+            ..CaptureTarget::default()
+        };
+        assert!(!replay_target_allowed(&settings, true));
+        assert_eq!(
+            replay_target_rejection_reason(&settings, true),
+            Some("Windows system surfaces (such as Search or the Desktop) cannot be clipped - focus an app window")
+        );
+
+        let shell = CaptureTarget {
+            title: "Program Manager".into(),
+            process: "explorer.exe".into(),
+            hwnd: 101,
+            ..CaptureTarget::default()
+        };
+        assert!(!replay_target_allowed(&shell, true));
+
+        let desktop = CaptureTarget {
+            title: "Desktop".into(),
+            category: "Desktop".into(),
+            ..CaptureTarget::default()
+        };
+        assert!(!replay_target_allowed(&desktop, true));
     }
 
     #[test]

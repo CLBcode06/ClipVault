@@ -81,6 +81,17 @@ const WM_REPAINT_LATER: u32 = WM_APP + 2;
 const WM_COPYDATA_LITE: u32 = WM_APP + 3;
 const WM_CLIPVAULT_FOLDER_PICKED: u32 = WM_APP + 4;
 const WM_CLIPVAULT_PLAYER_FRAME: u32 = WM_APP + 5;
+const WM_BACKGROUND_POLL_DONE: u32 = WM_APP + 6;
+const WM_CAPTURE_ACCESS_DONE: u32 = WM_APP + 7;
+pub const WM_SCREENSHOT_DONE: u32 = WM_APP + 8;
+const WM_ENGINE_ACTION_DONE: u32 = WM_APP + 9;
+static BACKGROUND_POLL_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static SNAPSHOT_REFRESH_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static ENGINE_ACTION_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static BACKGROUND_POLL_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const TIMER_TICK: usize = 1;
 const HOTKEY_CLIP: i32 = 1;
 const HOTKEY_RECORD: i32 = 2;
@@ -212,6 +223,15 @@ struct Field {
     buffer: String,
 }
 
+enum EngineAction {
+    SaveSettings(Box<Settings>),
+    SwitchRoot(PathBuf),
+    RemoveItem(String),
+    Favorite(String, bool),
+    MarkTargetAsGame,
+    ResetCatalog,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BtnStyle {
     Primary,
@@ -274,6 +294,12 @@ pub struct AppState {
     player: Option<(String, PlayerState)>,
     /// Muted, lightweight player used only while a clip card is hovered.
     hover_player: Option<(String, crate::player::ClipPlayer)>,
+    /// Clip currently under the pointer; opening is delayed until hover settles.
+    hover_requested: Option<String>,
+    hover_request_since: std::time::Instant,
+    /// Media Foundation open runs off the window thread; the timer adopts completed players.
+    hover_open_rx:
+        Option<std::sync::mpsc::Receiver<(String, Result<crate::player::ClipPlayer, String>)>>,
     hover_preview_last_tick: std::time::Instant,
     hit_clip: Option<i32>,
     clip_top: i32,
@@ -890,10 +916,13 @@ impl AppState {
             last_background_tick: std::time::Instant::now(),
             hotkeys: [false; 4],
             hotkey_errors: [None, None, None, None],
-            capture_access: winrt::probe_capture_access(),
+            capture_access: winrt::CaptureAccess::default(),
             exit_requested: false,
             player: None,
             hover_player: None,
+            hover_requested: None,
+            hover_request_since: std::time::Instant::now(),
+            hover_open_rx: None,
             hover_preview_last_tick: std::time::Instant::now(),
             hit_clip: None,
             clip_top: 0,
@@ -904,7 +933,8 @@ impl AppState {
         st.engine
             .ui_hwnd
             .store(hwnd.0 as usize as u64, std::sync::atomic::Ordering::Relaxed);
-        st.snapshot = st.engine.snapshot();
+        // The initial library snapshot is delivered by the startup worker after the
+        // message pump begins; do not clone the library on the window thread.
         st.sync_fields();
         st
     }
@@ -967,7 +997,48 @@ impl AppState {
         self.sync_fields();
     }
     fn refresh(&mut self) {
-        let snap = self.engine.snapshot();
+        self.invalidate();
+        if SNAPSHOT_REFRESH_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let engine = Arc::clone(&self.engine);
+        // HWND contains a raw pointer and is not Send; carry its integer value to the
+        // worker and reconstruct the handle only for the PostMessage call.
+        let hwnd = self.hwnd.0 as usize;
+        let spawned = std::thread::Builder::new()
+            .name("clipvault-ui-snapshot-refresh".into())
+            .spawn(move || {
+                struct SnapshotReset;
+                impl Drop for SnapshotReset {
+                    fn drop(&mut self) {
+                        SNAPSHOT_REFRESH_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                    }
+                }
+                let _reset = SnapshotReset;
+                let payload = Box::into_raw(Box::new(engine.snapshot()));
+                if unsafe {
+                    PostMessageW(
+                        Some(HWND(hwnd as *mut _)),
+                        WM_BACKGROUND_POLL_DONE,
+                        WPARAM(0),
+                        LPARAM(payload as isize),
+                    )
+                }
+                .is_err()
+                {
+                    unsafe {
+                        drop(Box::from_raw(payload));
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            SNAPSHOT_REFRESH_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+            crate::log::error(format!(
+                "Could not start background UI snapshot refresh: {error}"
+            ));
+        }
+    }
+    fn refresh_with_snapshot(&mut self, snap: Snapshot) {
         self.snapshot = snap;
         self.thumbs
             .retain(|id, _| self.snapshot.library.items.iter().any(|i| &i.id == id));
@@ -1028,22 +1099,22 @@ impl AppState {
         }
     }
     fn item_path(&self, item: &MediaItem) -> PathBuf {
-        let lib = self.engine.lib.lock().unwrap();
-        for base in [&lib.working_dir, &lib.root] {
-            let candidate = base.join(&item.file);
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        lib.working_dir.join(&item.file)
+        // Render and hover paths must not acquire Engine::lib: capture/save workers may
+        // hold that mutex while updating the library index. LibraryPayload.root is part
+        // of the last background-published snapshot.
+        PathBuf::from(&self.snapshot.library.root)
+            .join("CaptureLibrary")
+            .join(&item.file)
     }
     fn folder_for(&self, slug: &str, category: &str) -> PathBuf {
-        let lib = self.engine.lib.lock().unwrap();
-        let dir = lib.captures_parent().join(category).join(slug);
+        let captures = PathBuf::from(&self.snapshot.library.root)
+            .join("CaptureLibrary")
+            .join("Captures");
+        let dir = captures.join(category).join(slug);
         if dir.exists() {
             dir
         } else {
-            lib.captures_parent()
+            captures
         }
     }
     fn search(&self) -> String {
@@ -1076,6 +1147,9 @@ impl Default for Snapshot {
             recording: false,
             recording_elapsed: 0.0,
             replay: false,
+            replay_encoded: false,
+            replay_save_active: false,
+            replay_save_progress: 0,
             replay_elapsed: 0.0,
             capture_ready: false,
             capture_mode: String::new(),
@@ -1773,18 +1847,13 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                     if let Some(f) = st.fields.get_mut(&key) {
                         f.buffer = current;
                     }
-                } else if let Err(e) = st.engine.switch_root(Path::new(&target)) {
-                    st.error(format!("Could not use that library folder: {e}"));
+                } else if start_engine_action(st, EngineAction::SwitchRoot(PathBuf::from(&target)))
+                {
                     if let Some(f) = st.fields.get_mut(&key) {
-                        f.buffer = st.snapshot.root.clone();
+                        f.buffer = target;
                     }
-                } else {
-                    st.snapshot = st.engine.snapshot();
-                    if let Some(f) = st.fields.get_mut(&key) {
-                        f.buffer = st.snapshot.root.clone();
-                    }
-                    st.thumbs.clear();
-                    st.toast(format!("Library moved to {}", st.snapshot.root));
+                } else if let Some(f) = st.fields.get_mut(&key) {
+                    f.buffer = current;
                 }
             }
         }
@@ -1840,9 +1909,100 @@ fn discard_edit(st: &mut AppState) {
     }
 }
 
+fn start_engine_action(st: &mut AppState, action: EngineAction) -> bool {
+    if ENGINE_ACTION_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        st.toast("Another library operation is still running…");
+        return false;
+    }
+    let engine = Arc::clone(&st.engine);
+    let hwnd = st.hwnd.0 as usize;
+    let spawned = std::thread::Builder::new()
+        .name("clipvault-ui-engine-action".into())
+        .spawn(move || {
+            struct Reset(bool);
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    if self.0 {
+                        ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                    }
+                }
+            }
+            let mut reset = Reset(true);
+            let result: std::result::Result<String, String> = match &action {
+                EngineAction::SaveSettings(settings) => engine
+                    .save_settings((**settings).clone())
+                    .map(|_| "Settings saved".to_string())
+                    .map_err(|e| format!("Could not save settings: {e}")),
+                EngineAction::SwitchRoot(root) => engine
+                    .switch_root(root)
+                    .map(|_| format!("Library moved to {}", root.display()))
+                    .map_err(|e| format!("Could not use that library folder: {e}")),
+                EngineAction::RemoveItem(id) => {
+                    if engine.remove_item(id) {
+                        Ok("Capture deleted".into())
+                    } else {
+                        Err("Could not delete the capture".into())
+                    }
+                }
+                EngineAction::Favorite(id, fav) => {
+                    if engine.set_favorite(id, *fav) {
+                        Ok(if *fav {
+                            "Added to Favorites - automatic cleanup will skip it".into()
+                        } else {
+                            "Removed from Favorites".into()
+                        })
+                    } else {
+                        Err("Could not update the favorite".into())
+                    }
+                }
+                EngineAction::MarkTargetAsGame => engine
+                    .mark_target_as_game()
+                    .map(|name| format!("Added {name} to the game catalog"))
+                    .map_err(|e| format!("Could not add this app as a game: {e}")),
+                EngineAction::ResetCatalog => engine
+                    .reset_catalog()
+                    .map(|_| "Game catalog restored".into())
+                    .map_err(|e| format!("Could not reset catalog: {e}")),
+            };
+            let snapshot = engine.snapshot();
+            let payload = Box::into_raw(Box::new((action, snapshot, result)));
+            if unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as *mut _)),
+                    WM_ENGINE_ACTION_DONE,
+                    WPARAM(0),
+                    LPARAM(payload as isize),
+                )
+            }
+            .is_ok()
+            {
+                // Keep the single-action gate closed until the UI has adopted this result.
+                reset.0 = false;
+            } else {
+                unsafe {
+                    drop(Box::from_raw(payload));
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+        st.error(format!(
+            "Could not start background library operation: {error}"
+        ));
+        return false;
+    }
+    st.toast("Working in the background…");
+    st.invalidate();
+    true
+}
+
 fn save_settings(st: &mut AppState) {
     if st.editing_key.is_some() {
+        let editing_library_root = st.editing_key == Some(FieldKey::LibraryRoot);
         commit_field(st, false);
+        if editing_library_root {
+            return;
+        }
     }
     let dirty_before = st.settings_dirty;
     if !dirty_before {
@@ -1853,37 +2013,7 @@ fn save_settings(st: &mut AppState) {
         st.toast("No changes to save");
         return;
     };
-    match st.engine.save_settings(draft) {
-        Ok(_) => {
-            st.settings_draft = None;
-            st.settings_dirty = false;
-            // A hover player captures its worker cadence at open time. Drop it so the next
-            // hover opens with the newly saved preview_fps instead of retaining the old rate.
-            st.hover_player = None;
-            st.hover_preview_last_tick = std::time::Instant::now();
-            st.reset_editable_fields();
-            st.refresh();
-            register_hotkeys(st);
-            // Replay initialisation is scheduled by the background UI tick; never open
-            // audio devices or create Media Foundation encoders inside the Save click handler.
-            let fallback = !st.hotkeys.iter().all(|x| *x);
-            let named = hotkey_failure_summary(
-                [
-                    st.snapshot.settings.shortcut_clip.as_str(),
-                    st.snapshot.settings.shortcut_record.as_str(),
-                    st.snapshot.settings.shortcut_screenshot.as_str(),
-                    st.snapshot.settings.shortcut_show.as_str(),
-                ],
-                &st.hotkey_errors,
-            );
-            st.toast(match (fallback, named) {
-                (true, Some(s)) => format!("Settings saved - shortcut not registered: {s}"),
-                (true, None) => "Settings saved - one shortcut could not be registered".to_string(),
-                _ => "Settings saved - shortcuts registered".to_string(),
-            });
-        }
-        Err(e) => st.error(format!("Could not save settings: {e}")),
-    }
+    let _ = start_engine_action(st, EngineAction::SaveSettings(Box::new(draft)));
 }
 fn set_toggle(st: &mut AppState, key: u8, val: bool) {
     let d = st.draft_mut();
@@ -1903,7 +2033,8 @@ fn set_toggle(st: &mut AppState, key: u8, val: bool) {
 }
 
 fn create_clip(st: &mut AppState) {
-    st.engine.refresh_target();
+    // Do not refresh target discovery or acquire replay-buffer locks in the window
+    // procedure. F8 queues all preparation and saving on a dedicated worker thread.
     if st.snapshot.recording {
         st.toast("A recording is already in progress - stop it first");
         return;
@@ -1912,23 +2043,19 @@ fn create_clip(st: &mut AppState) {
         st.error("Save or discard your unsaved settings before capturing");
         return;
     }
-    // F8 "Capture clip" saves the previous N seconds from the rolling replay buffer.
-    let started = st.engine.capture_replay_clip();
-    st.refresh();
+    let started = st.engine.capture_replay_clip_async();
+    // Keep the last background-published snapshot; never acquire engine locks on F8.
     st.selected = None;
     if started {
-        st.toast(format!(
-            "Saving the previous {}s of gameplay to your library…",
-            st.snapshot.settings.max_clip_seconds
-        ));
-        st.invalidate();
+        st.toast("Preparing the replay clip in the background…");
     } else {
         st.error(st.snapshot.status.clone());
-        st.invalidate();
     }
+    st.invalidate();
 }
 fn toggle_record(st: &mut AppState) {
-    st.engine.refresh_target();
+    // Target discovery and recorder setup are performed by the engine's worker;
+    // the window procedure only consults the last posted snapshot.
     if st.snapshot.recording {
         st.engine.stop_recording();
         st.refresh();
@@ -1948,32 +2075,14 @@ fn toggle_record(st: &mut AppState) {
     st.invalidate();
 }
 fn take_screenshot(st: &mut AppState) {
-    st.engine.refresh_target();
     if st.settings_dirty {
         st.error("Save or discard your unsaved settings before capturing");
         return;
     }
-    match st.engine.take_screenshot(None) {
-        Ok(item) => {
-            let evicted = st.snapshot.status.contains("cleared");
-            st.refresh();
-            st.toast(format!(
-                "Screenshot saved - {} {}x{}{}",
-                item.game,
-                item.width,
-                item.height,
-                if evicted {
-                    " - older items cleared"
-                } else {
-                    ""
-                }
-            ));
-        }
-        Err(e) => {
-            crate::log::error(format!("Screenshot failed: {e:#}"));
-            st.refresh();
-            st.error(format!("Screenshot failed: {e}"));
-        }
+    if st.engine.take_screenshot_async() {
+        st.toast("Taking screenshot in the background…");
+    } else {
+        st.error(st.snapshot.status.clone());
     }
     st.invalidate();
 }
@@ -2038,30 +2147,16 @@ fn run_action(st: &mut AppState, action: Action) {
                         MB_YESNO | windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
                     ) == IDYES
                 };
-                if yes {
-                    let ok = st.engine.remove_item(&id);
-                    st.thumbs.remove(&id);
-                    if st.selected.as_deref() == Some(&id) {
-                        st.selected = None;
-                    }
-                    st.refresh();
-                    st.toast(if ok {
-                        "Capture deleted"
-                    } else {
-                        "Could not delete the capture"
-                    });
+                if yes
+                    && start_engine_action(st, EngineAction::RemoveItem(id.clone()))
+                    && st.selected.as_deref() == Some(&id)
+                {
+                    st.selected = None;
                 }
             }
         }
         Action::Favorite(id, fav) => {
-            if st.engine.set_favorite(&id, fav) {
-                st.refresh();
-                st.toast(if fav {
-                    "Added to Favorites - automatic cleanup will skip it"
-                } else {
-                    "Removed from Favorites"
-                });
-            }
+            let _ = start_engine_action(st, EngineAction::Favorite(id, fav));
         }
         Action::CardMenu(id) => {
             card_menu(st, &id);
@@ -2164,12 +2259,8 @@ fn run_action(st: &mut AppState, action: Action) {
             let default_root = crate::library::default_library_root();
             if st.snapshot.recording {
                 st.error("Stop the recording before changing the library folder.");
-            } else if let Err(e) = st.engine.switch_root(&default_root) {
-                st.error(format!("Could not restore the default library folder: {e}"));
             } else {
-                st.refresh();
-                st.reset_editable_fields();
-                st.toast(format!("Storage location restored to {}", st.snapshot.root));
+                let _ = start_engine_action(st, EngineAction::SwitchRoot(default_root));
             }
         }
         Action::PickRoot => {
@@ -2180,23 +2271,12 @@ fn run_action(st: &mut AppState, action: Action) {
             }
             start_folder_picker(st);
         }
-        Action::MarkTargetAsGame => match st.engine.mark_target_as_game() {
-            Ok(name) => {
-                st.refresh();
-                st.toast(format!("Added {name} to the game catalog"));
-            }
-            Err(e) => st.error(format!("Could not add this app as a game: {e}")),
-        },
-        Action::ResetGames => match st.engine.reset_catalog() {
-            Ok(()) => {
-                st.refresh();
-                st.toast(format!(
-                    "Game catalog restored ? {} titles",
-                    st.snapshot.library.games.len()
-                ));
-            }
-            Err(e) => st.error(format!("Could not reset catalog: {e}")),
-        },
+        Action::MarkTargetAsGame => {
+            let _ = start_engine_action(st, EngineAction::MarkTargetAsGame);
+        }
+        Action::ResetGames => {
+            let _ = start_engine_action(st, EngineAction::ResetCatalog);
+        }
         Action::SetEncoder(v) => {
             if st.draft().encoder != v {
                 st.draft_mut().encoder = v;
@@ -2303,7 +2383,7 @@ fn run_action(st: &mut AppState, action: Action) {
         }
         Action::ExportSettings => {
             let s = st.draft();
-            let path = st.engine.root.lock().unwrap().join("settings-export.json");
+            let path = PathBuf::from(&st.snapshot.root).join("settings-export.json");
             if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&s).unwrap_or_default())
             {
                 st.error(format!("Export failed: {e}"));
@@ -2313,7 +2393,7 @@ fn run_action(st: &mut AppState, action: Action) {
             }
         }
         Action::ImportSettings => {
-            let path = st.engine.root.lock().unwrap().join("settings-export.json");
+            let path = PathBuf::from(&st.snapshot.root).join("settings-export.json");
             match std::fs::read(&path) {
                 Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
                     Ok(imported) => {
@@ -2946,6 +3026,7 @@ fn show_main_window(st: &mut AppState, hwnd: HWND) {
 }
 
 pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
+    crate::log::info("UI startup: entering native window setup");
     unsafe {
         if SetProcessDpiAwarenessContext(
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -2972,6 +3053,7 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
             hIconSm: icon,
         };
         let _ = RegisterClassExW(&class);
+        crate::log::info("UI startup: registering window class and creating dashboard window");
         let hwnd = CreateWindowExW(
             Default::default(),
             CLASS_NAME,
@@ -3015,7 +3097,13 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
             &value as *const _ as *const _,
             4,
         );
+        crate::log::info(format!(
+            "UI startup: dashboard HWND created ({})",
+            hwnd.0 as usize
+        ));
+        crate::log::info("UI startup: constructing dashboard state and initial snapshot");
         let state = Box::new(AppState::new(engine, hwnd));
+        crate::log::info("UI startup: dashboard state ready");
         let ptr = state.as_ref() as *const AppState as isize;
         THREAD_STATE.with(|s| {
             *s.borrow_mut() = Some(state);
@@ -3028,20 +3116,83 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
         let _ = SetTimer(Some(hwnd), TIMER_TICK, 16, None);
         *TRAY_ICON.lock().unwrap() = icon.0 as isize;
         *TRAY_HWND.lock().unwrap() = hwnd.0 as usize as u64;
-        let _tray_ok = tray_add(hwnd, icon.0 as isize);
+        let tray_ok = tray_add(hwnd, icon.0 as isize);
+        crate::log::info(format!(
+            "UI startup: tray icon registration complete (success={tray_ok})"
+        ));
         with_state(|st| {
             register_hotkeys(st);
-            st.engine.set_target_now();
-            st.engine.refresh_target();
+            // Show the dashboard immediately. Target discovery and replay startup can
+            // enter Win32/COM/audio driver code, so perform them after the message loop
+            // is running and never hold up the window thread.
             st.refresh();
             st.invalidate();
-            st.engine.start_replay_buffer();
+            // WinRT capability probing can block during COM/graphics startup. Run it away
+            // from the window thread and deliver the result as a posted message.
+            let probe_hwnd = st.hwnd.0 as usize;
+            let probe = std::thread::Builder::new()
+                .name("clipvault-capture-access-probe".into())
+                .spawn(move || {
+                    let access = winrt::probe_capture_access();
+                    let payload = Box::into_raw(Box::new(access));
+                    let posted = PostMessageW(
+                        Some(HWND(probe_hwnd as *mut _)),
+                        WM_CAPTURE_ACCESS_DONE,
+                        WPARAM(0),
+                        LPARAM(payload as isize),
+                    );
+                    if posted.is_err() {
+                        drop(Box::from_raw(payload));
+                    }
+                });
+            if let Err(e) = probe {
+                crate::log::warn(format!("Could not start capture-access probe: {e}"));
+            }
+            if !BACKGROUND_POLL_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let engine = Arc::clone(&st.engine);
+                let hwnd = st.hwnd.0 as usize;
+                let spawned = std::thread::Builder::new()
+                    .name("clipvault-startup".into())
+                    .spawn(move || {
+                        struct StartupReset;
+                        impl Drop for StartupReset {
+                            fn drop(&mut self) {
+                                BACKGROUND_POLL_RUNNING
+                                    .store(false, std::sync::atomic::Ordering::Release);
+                            }
+                        }
+                        let _reset = StartupReset;
+                        engine.set_target_now();
+                        engine.refresh_target();
+                        // Route startup through the same five-second stable-foreground
+                        // debounce used by the periodic target poll.
+                        engine.sync_replay_buffer_with_target();
+                        let payload = Box::into_raw(Box::new(engine.snapshot()));
+                        let posted = PostMessageW(
+                            Some(HWND(hwnd as *mut _)),
+                            WM_BACKGROUND_POLL_DONE,
+                            WPARAM(1),
+                            LPARAM(payload as isize),
+                        );
+                        if posted.is_err() {
+                            drop(Box::from_raw(payload));
+                        }
+                    });
+                if let Err(e) = spawned {
+                    BACKGROUND_POLL_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                    crate::log::error(format!(
+                        "Could not start background startup initialisation: {e}"
+                    ));
+                }
+            }
         });
+        crate::log::info("UI startup: message pump running");
         let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        crate::log::info("UI shutdown: message pump exited; releasing window resources");
         let _ = KillTimer(Some(hwnd), TIMER_TICK);
         tray_remove(hwnd, icon.0 as isize);
         *TRAY_ICON.lock().unwrap() = 0;
@@ -3102,6 +3253,9 @@ unsafe extern "system" fn wnd_proc(
         WM_CLIPVAULT_PLAYER_FRAME => {
             with_state(|st| {
                 if let Some((_, ps)) = st.player.as_mut() {
+                    // Release the coalescing gate before reading the snapshot so a frame
+                    // published during this handler can schedule one subsequent update.
+                    ps.player.acknowledge_frame_notification();
                     ps.player.tick();
                 }
                 present_player_frame(st, hwnd);
@@ -3111,36 +3265,91 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER if wparam.0 == TIMER_TICK => {
             let refresh_needed = with_state(|st| {
                 let mut changed = drain_thumbs(st);
-                // Keep slower capture/library polling off the video presentation cadence.
+                // Capture-target discovery and replay-buffer synchronisation can enter
+                // Win32, audio and Media Foundation code. Never run them on the window
+                // thread: a slow driver/COM call must not stop the message pump.
                 if st.last_background_tick.elapsed() >= std::time::Duration::from_millis(250) {
                     st.last_background_tick = std::time::Instant::now();
-                    st.engine.tick();
-                    let before = st.snapshot.clone();
-                    st.engine.refresh_target();
-                    st.engine.sync_replay_buffer_with_target();
-                    if st.shot_mode_none() {
-                        let snap = st.engine.snapshot();
-                        let cols = (
-                            snap.target.title.clone(),
-                            snap.target.process.clone(),
-                            snap.target.category.clone(),
-                            snap.library.items.len(),
-                            snap.recording,
-                            snap.hotkeys_ok,
-                            snap.status.clone(),
-                        );
-                        let old_cols = (
-                            before.target.title.clone(),
-                            before.target.process.clone(),
-                            before.target.category.clone(),
-                            before.library.items.len(),
-                            before.recording,
-                            before.hotkeys_ok,
-                            before.status.clone(),
-                        );
-                        if cols != old_cols {
-                            st.refresh();
-                            changed = true;
+                    if !BACKGROUND_POLL_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        let engine = Arc::clone(&st.engine);
+                        let hwnd = st.hwnd.0 as usize;
+                        let poll_number = BACKGROUND_POLL_COUNT.fetch_add(
+                            1,
+                            std::sync::atomic::Ordering::Relaxed,
+                        ) + 1;
+                        let trace_poll = poll_number == 1 || poll_number.is_multiple_of(40);
+                        let spawned = std::thread::Builder::new()
+                            .name("clipvault-ui-background-poll".into())
+                            .spawn(move || {
+                                struct PollReset;
+                                impl Drop for PollReset {
+                                    fn drop(&mut self) {
+                                        BACKGROUND_POLL_RUNNING
+                                            .store(false, std::sync::atomic::Ordering::Release);
+                                    }
+                                }
+                                let _reset = PollReset;
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: begin"
+                                    ));
+                                }
+                                let phase = std::time::Instant::now();
+                                engine.tick();
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: engine tick complete ({:.1} ms)",
+                                        phase.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                let phase = std::time::Instant::now();
+                                engine.refresh_target();
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: target discovery complete ({:.1} ms)",
+                                        phase.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                let phase = std::time::Instant::now();
+                                engine.sync_replay_buffer_with_target();
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: replay sync dispatched ({:.1} ms)",
+                                        phase.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                let phase = std::time::Instant::now();
+                                let snap = engine.snapshot();
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: snapshot complete ({:.1} ms); target='{}' game={} replay={} recording={}",
+                                        phase.elapsed().as_secs_f64() * 1000.0,
+                                        snap.target.title,
+                                        snap.target.is_game,
+                                        snap.replay,
+                                        snap.recording
+                                    ));
+                                }
+                                // Snapshots are already produced on this worker. Always post
+                                // the latest one so UI actions that change library metadata (not
+                                // just item counts/status) are reflected without a window-thread clone.
+                                let payload = Box::into_raw(Box::new(snap));
+                                let posted = unsafe {
+                                    PostMessageW(
+                                        Some(HWND(hwnd as *mut _)),
+                                        WM_BACKGROUND_POLL_DONE,
+                                        WPARAM(1),
+                                        LPARAM(payload as isize),
+                                    )
+                                };
+                                if posted.is_err() {
+                                    unsafe { drop(Box::from_raw(payload)); }
+                                }
+                            });
+                        if let Err(e) = spawned {
+                            BACKGROUND_POLL_RUNNING
+                                .store(false, std::sync::atomic::Ordering::Release);
+                            crate::log::error(format!("Could not start background UI poll: {e}"));
                         }
                     }
                 }
@@ -3167,18 +3376,13 @@ unsafe extern "system" fn wnd_proc(
                 if pending > 0 && st.tab != Tab::Settings && st.selected.is_none() {
                     spawn_thumbs(st);
                 }
-                let preview_interval = std::time::Duration::from_secs_f64(
-                    1.0 / st.snapshot.settings.preview_fps.clamp(10, 30) as f64,
-                );
-                if st.hover_player.is_some()
-                    && st.hover_preview_last_tick.elapsed() >= preview_interval
-                {
-                    if let Some((_, preview)) = st.hover_player.as_mut() {
-                        preview.tick();
-                    }
-                    st.hover_preview_last_tick = std::time::Instant::now();
-                    changed = true;
-                }
+                // Automatic hover decoding is disabled in this build. It created a
+                // second Media Foundation reader during dashboard/replay startup and is
+                // being removed from the timer path until the Windows freeze is resolved.
+                // Explicitly opened clips continue to use the normal player below.
+                st.hover_requested = None;
+                st.hover_player = None;
+                st.hover_open_rx = None;
                 if let Some((_, ps)) = st.player.as_mut() {
                     ps.player.tick();
                     // Playback controls and timestamps need only a modest refresh cadence.
@@ -3225,14 +3429,10 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_CLIPVAULT_REFRESH | WM_REPAINT_LATER => {
-            with_state(|st| {
-                if msg == WM_CLIPVAULT_REFRESH {
-                    st.refresh();
-                    st.invalidate();
-                } else if st.engine.snapshot().recording {
-                    st.invalidate();
-                }
-            });
+            // Engine notifications can arrive while capture or Media Foundation is starting.
+            // Do not acquire engine locks or clone the library on the window thread.
+            // The background poll obtains and delivers the next snapshot.
+            with_state(|st| st.invalidate());
             LRESULT(0)
         }
         WM_COPYDATA_LITE => {
@@ -3241,6 +3441,110 @@ unsafe extern "system" fn wnd_proc(
                     st.invalidate();
                 }
             });
+            LRESULT(0)
+        }
+        WM_BACKGROUND_POLL_DONE => {
+            let payload = lparam.0 as *mut Snapshot;
+            if !payload.is_null() {
+                let snapshot = unsafe { *Box::from_raw(payload) };
+                with_state(|st| {
+                    st.refresh_with_snapshot(snapshot);
+                    st.invalidate();
+                });
+            } else if wparam.0 != 0 {
+                with_state(|st| st.invalidate());
+            }
+            LRESULT(0)
+        }
+        WM_ENGINE_ACTION_DONE => {
+            let payload =
+                lparam.0 as *mut (EngineAction, Snapshot, std::result::Result<String, String>);
+            if !payload.is_null() {
+                let (action, snapshot, result) = unsafe { *Box::from_raw(payload) };
+                ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                with_state(|st| {
+                    st.refresh_with_snapshot(snapshot);
+                    match (action, result) {
+                        (EngineAction::SaveSettings(_), Ok(message)) => {
+                            st.settings_draft = None;
+                            st.settings_dirty = false;
+                            st.hover_player = None;
+                            st.hover_preview_last_tick = std::time::Instant::now();
+                            st.reset_editable_fields();
+                            register_hotkeys(st);
+                            st.refresh();
+                            st.toast(message);
+                        }
+                        (EngineAction::SaveSettings(_), Err(error)) => {
+                            st.error(error);
+                        }
+                        (EngineAction::SwitchRoot(root), Ok(message)) => {
+                            if let Some(field) = st.fields.get_mut(&FieldKey::LibraryRoot) {
+                                field.buffer = root.to_string_lossy().to_string();
+                            }
+                            st.thumbs.clear();
+                            st.toast(message);
+                        }
+                        (EngineAction::SwitchRoot(_), Err(error)) => {
+                            if let Some(field) = st.fields.get_mut(&FieldKey::LibraryRoot) {
+                                field.buffer = st.snapshot.root.clone();
+                            }
+                            st.error(error);
+                        }
+                        (EngineAction::RemoveItem(id), Ok(message)) => {
+                            st.thumbs.remove(&id);
+                            st.toast(message);
+                        }
+                        (EngineAction::RemoveItem(_), Err(error)) => st.error(error),
+                        (EngineAction::Favorite(_, _), Ok(message))
+                        | (EngineAction::MarkTargetAsGame, Ok(message))
+                        | (EngineAction::ResetCatalog, Ok(message)) => st.toast(message),
+                        (EngineAction::Favorite(_, _), Err(error))
+                        | (EngineAction::MarkTargetAsGame, Err(error))
+                        | (EngineAction::ResetCatalog, Err(error)) => st.error(error),
+                    }
+                    st.invalidate();
+                });
+            }
+            LRESULT(0)
+        }
+        WM_SCREENSHOT_DONE => {
+            let payload = lparam.0 as *mut (Snapshot, Result<MediaItem, String>);
+            if !payload.is_null() {
+                let (snapshot, result) = unsafe { *Box::from_raw(payload) };
+                with_state(|st| {
+                    st.refresh_with_snapshot(snapshot);
+                    match result {
+                        Ok(item) => {
+                            let evicted = st.snapshot.status.contains("cleared");
+                            st.toast(format!(
+                                "Screenshot saved - {} {}x{}{}",
+                                item.game,
+                                item.width,
+                                item.height,
+                                if evicted {
+                                    " - older items cleared"
+                                } else {
+                                    ""
+                                }
+                            ));
+                        }
+                        Err(error) => st.error(format!("Screenshot failed: {error}")),
+                    }
+                    st.invalidate();
+                });
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURE_ACCESS_DONE => {
+            let payload = lparam.0 as *mut winrt::CaptureAccess;
+            if !payload.is_null() {
+                let access = unsafe { *Box::from_raw(payload) };
+                with_state(|st| {
+                    st.capture_access = access;
+                    st.invalidate();
+                });
+            }
             LRESULT(0)
         }
         WM_CLIPVAULT_FOLDER_PICKED => {
@@ -3323,35 +3627,16 @@ unsafe extern "system" fn wnd_proc(
                         Action::HoverPreview(id) => Some(id.clone()),
                         _ => None,
                     });
-                let current = st.hover_player.as_ref().map(|(id, _)| id.clone());
-                if wanted != current {
+                // Do not open Media Foundation readers in WM_MOUSEMOVE. Record the desired
+                // card only; the background UI timer debounces and opens it on a worker.
+                if wanted != st.hover_requested {
+                    st.hover_requested = wanted;
                     st.hover_player = None;
-                    if let Some(id) = wanted {
-                        if let Some(item) = st
-                            .snapshot
-                            .library
-                            .items
-                            .iter()
-                            .find(|i| i.id == id && i.kind == "clip" && i.exists)
-                        {
-                            let path = st.item_path(item);
-                            if let Ok(mut preview) = crate::player::ClipPlayer::open_silent(
-                                &path,
-                                st.snapshot.settings.preview_fps,
-                            ) {
-                                crate::log::info(format!(
-                                    "Hover preview opened at {} FPS for {}",
-                                    st.snapshot.settings.preview_fps, id
-                                ));
-                                preview.set_playing(true);
-                                st.hover_preview_last_tick = std::time::Instant::now();
-                                st.hover_player = Some((id, preview));
-                            }
-                        }
-                    }
+                    st.hover_open_rx = None;
+                    st.hover_request_since = std::time::Instant::now();
                 }
                 if prev != st.hover {
-                    if st.engine.snapshot().recording {
+                    if st.snapshot.recording {
                         schedule_repaint(hwnd);
                     } else {
                         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -3364,6 +3649,9 @@ unsafe extern "system" fn wnd_proc(
             with_state(|st| {
                 st.hover = None;
                 st.hover_player = None;
+                st.hover_requested = None;
+                st.hover_open_rx = None;
+                st.hover_request_since = std::time::Instant::now();
                 st.hover_preview_last_tick = std::time::Instant::now();
                 st.invalidate();
             });
@@ -3488,9 +3776,8 @@ unsafe extern "system" fn wnd_proc(
                     // has been finalized.
                     let wait = std::time::Instant::now();
                     while wait.elapsed() < std::time::Duration::from_secs(30) {
-                        let finished =
-                            with_state(|st| st.engine.snapshot().status != "Finishing clip…")
-                                .unwrap_or(true);
+                        let finished = with_state(|st| st.snapshot.status != "Finishing clip…")
+                            .unwrap_or(true);
                         if finished {
                             break;
                         }
@@ -3611,11 +3898,6 @@ fn hit_test_resize(hwnd: HWND, sx: i32, sy: i32) -> u32 {
         }
     }
     HTCLIENT
-}
-impl AppState {
-    fn shot_mode_none(&self) -> bool {
-        true
-    }
 }
 fn find_hit(st: &AppState, x: i32, y: i32) -> Option<Action> {
     st.hits
@@ -3895,10 +4177,6 @@ fn render_all(st: &mut AppState, hdc: HDC, w: i32, h: i32, scale: f32, fonts: &F
     d.fill(0, 0, w, h, BG);
     let sidebar_w = d.sc(SIDEBAR_W);
     let top_h = d.sc(TOPBAR_H);
-    // Initial status: check the capture subsystem once and reflect it in the Settings panel.
-    if !st.capture_access.checked {
-        st.capture_access = winrt::probe_capture_access();
-    }
     draw_topbar(st, &d, w, top_h);
     draw_sidebar(st, &d, sidebar_w, top_h, h);
     let content_x = sidebar_w + d.sc(26);
@@ -4814,6 +5092,19 @@ fn draw_home(
         st.hit(r, action);
     }
     cy += qh + d.sc(22);
+    if st.snapshot.replay_save_active {
+        let progress = st.snapshot.replay_save_progress.min(100) as i32;
+        let label = format!("Saving clip… {progress}%");
+        d.text(&label, x, cy, w, d.sc(18), &d.fonts.small_bold, TEXT);
+        let bar_y = cy + d.sc(22);
+        let bar_h = d.sc(7);
+        d.round(x, bar_y, w, bar_h, CARD_2, 4);
+        let fill_w = (w * progress / 100).clamp(0, w);
+        if fill_w > 0 {
+            d.round(x, bar_y, fill_w, bar_h, ACCENT, 4);
+        }
+        cy += d.sc(42);
+    }
     let _ = recent_count;
 
     // Recent captures
@@ -5777,9 +6068,8 @@ fn draw_games(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32, _hdc
             d.fill(cx + d.sc(12), gy + d.sc(62), cw - d.sc(24), 1, 0x252b37);
             let folder = st.folder_for(slug, cat2);
             let rel = {
-                let lib = st.engine.lib.lock().unwrap();
                 folder
-                    .strip_prefix(&lib.root)
+                    .strip_prefix(Path::new(&st.snapshot.library.root))
                     .unwrap_or(&folder)
                     .to_string_lossy()
                     .replace('\\', "/")
@@ -5901,7 +6191,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
     let control_w = cw - label_w;
 
     // --- Capture ---
-    let sec1_h = d.sc(capture_section_height(&draft, &st.snapshot));
+    let sec1_h = d.sc(capture_section_height(&draft, &st.snapshot, &st.engine));
     if y + sec1_h > body_top && y < body_top + body_h {
         d.card(x, y, w, sec1_h, PANEL, BORDER, 13);
         let mut sy = y + d.sc(16);
@@ -6203,11 +6493,17 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         let target = &st.snapshot.target;
         let src = (target.width.max(2) as u32, target.height.max(2) as u32);
         let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
-        if let Some(wmsg) = crate::capture_mode::replay_budget_warning(
+        let encoded_bitrate = if st.snapshot.replay_encoded {
+            Some(draft.mode_bitrate_bps(&rep))
+        } else {
+            None
+        };
+        if let Some(wmsg) = crate::capture_mode::replay_budget_warning_for_path(
             draft.max_clip_seconds as f64,
             &rep,
             src,
             st.engine.replay_memory.budget(),
+            encoded_bitrate,
         ) {
             d.text(
                 &wmsg,
@@ -7028,7 +7324,11 @@ fn res_mode_row(
 
 /// Layout height (in 96-dpi units) of the Capture card in Settings, mirroring the increments
 /// used by `draw_settings` so the card always fits its rows, warnings included.
-fn capture_section_height(draft: &Settings, snap: &Snapshot) -> i32 {
+fn capture_section_height(
+    draft: &Settings,
+    snap: &Snapshot,
+    engine: &crate::engine::Engine,
+) -> i32 {
     use crate::capture_mode::{parse_bitrate_mode, BitrateMode};
     let rec = draft.record_mode();
     let rep = draft.replay_mode();
@@ -7068,11 +7368,17 @@ fn capture_section_height(draft: &Settings, snap: &Snapshot) -> i32 {
         snap.target.height.max(2) as u32,
     );
     let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
-    if crate::capture_mode::replay_budget_warning(
+    let encoded_bitrate = if snap.replay_encoded {
+        Some(draft.mode_bitrate_bps(&rep))
+    } else {
+        None
+    };
+    if crate::capture_mode::replay_budget_warning_for_path(
         draft.max_clip_seconds as f64,
         &rep,
         src,
-        crate::replay::DEFAULT_MEMORY_BUDGET_BYTES,
+        engine.replay_memory.budget(),
+        encoded_bitrate,
     )
     .is_some()
     {

@@ -3,7 +3,7 @@
 ## Supported versions
 
 ClipVault is a local Windows application. Security and release-integrity fixes are made on the
-current release line; **0.5.1** is the current release.
+current release line; **0.6.0** is the current release.
 
 ## Reporting a vulnerability
 
@@ -24,9 +24,11 @@ private channel without including vulnerability details.
 - Published releases include SHA-256 sidecar files for both the portable ZIP and the installer:
   `ClipVault-<version>-win64.zip.sha256` and `ClipVault-<version>-Setup-x64.exe.sha256`.
   The portable ZIP also contains `SHA256SUMS.txt` for `ClipVault.exe`.
-- Authenticode signing is optional and only applied when publisher signing secrets are configured.
-  The Inno Setup installer `.exe` itself is not signed by the current release workflow. Check
-  `Get-AuthenticodeSignature` and verify checksums before running a download.
+- Authenticode signing is optional and only applied when both `WINDOWS_CERTIFICATE_BASE64` and
+  `WINDOWS_CERTIFICATE_PASSWORD` are configured. No signing secrets are configured by default, so
+  the v0.6.0 release artifacts are expected to be unsigned; the Inno Setup installer `.exe` itself
+  is not signed by the current release workflow even when the embedded executable is signed.
+  Check `Get-AuthenticodeSignature` and verify checksums before running a download.
 - Never disable Microsoft Defender or add broad exclusions as a workaround for a warning. See
   [docs/WINDOWS_RELEASE_TRUST.md](docs/WINDOWS_RELEASE_TRUST.md) for verification and false-positive
   reporting guidance.
@@ -36,4 +38,5 @@ private channel without including vulnerability details.
 Release preparation includes `cargo audit` against the RustSec advisory database and review of
 unsafe/FFI and release-workflow changes. A clean audit result is a point-in-time check, not a
 guarantee that the software is vulnerability-free. See the release notes and CHANGELOG for the
-0.5.1 validation summary and known limitations.
+0.6.0 validation summary and known limitations, including that real-world gameplay and A/V
+synchronization validation remain separate from automated CI checks.

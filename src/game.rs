@@ -8,7 +8,8 @@ use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::MonitorFromWindow;
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
@@ -365,20 +366,33 @@ fn foreground_valid() -> Option<HWND> {
 
 /// True when the current foreground window belongs to ClipVault itself (dashboard or tray).
 pub fn foreground_is_self() -> bool {
-    let Some(hwnd) = foreground_valid() else {
+    // Do not use foreground_valid() here: it intentionally rejects invisible or unusually
+    // small windows. During startup that can misclassify ClipVault's own dashboard as "no
+    // foreground window", causing current_target() to manufacture a Desktop target and start
+    // full-screen DXGI replay capture while the user is still on the dashboard.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
         return false;
-    };
-    let (_, exe, _) = window_process(hwnd);
-    exe.eq_ignore_ascii_case("clipvault.exe")
+    }
+    let mut foreground_pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut foreground_pid));
+    }
+    foreground_pid != 0 && foreground_pid == unsafe { GetCurrentProcessId() }
 }
 
 pub fn current_target() -> CaptureTarget {
+    // Treat ClipVault itself as "no capture target", never as the whole desktop. This is a
+    // second guard for callers that use current_target() directly instead of refresh_target().
+    if foreground_is_self() {
+        return CaptureTarget::default();
+    }
     let Some(hwnd) = foreground_valid() else {
         return desktop_target();
     };
     let (_, exe, path) = window_process(hwnd);
     if exe.eq_ignore_ascii_case("clipvault.exe") {
-        return desktop_target();
+        return CaptureTarget::default();
     }
     let title = window_title(hwnd);
     let class = read_class(hwnd);

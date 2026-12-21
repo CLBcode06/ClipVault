@@ -14,10 +14,10 @@
 //!   (releasing those bytes) and drops the new frame if it still does not fit. Replay fps,
 //!   JPEG quality and the configured replay duration are unchanged; only the oldest pairs are
 //!   evicted early when the budget is reached.
-//! - NOT counted: container/vector spare capacity, the JPEG encoder's temporary RGB buffer,
-//!   one decoded BGRA frame and other Media Foundation encoder buffers while a clip is saved,
-//!   capture-side CPU/GPU buffers, and the rest of the process. The budget is a replay payload
-//!   budget, not a process RAM cap.
+//! - NOT counted: container/vector spare capacity, the replay buffer's reusable JPEG RGB
+//!   conversion scratch and one recycled JPEG output vector capacity, one decoded BGRA frame and other Media Foundation encoder
+//!   buffers while a clip is saved, capture-side CPU/GPU buffers, and the rest of the process.
+//!   The budget is a replay payload budget, not a process RAM cap.
 //! - The accounting is lock-free (atomics) so the capture worker and the save thread never block
 //!   each other on accounting.
 use std::collections::VecDeque;
@@ -169,14 +169,18 @@ impl ReplayMemory {
         }
     }
 
-    /// Return `bytes` to the shared budget (saturating at zero so a double release can never
-    /// underflow the counter).
+    /// Return `bytes` to the shared budget. Debug builds assert on over-release; release builds
+    /// saturate at zero so an accounting bug cannot underflow the counter.
     pub fn release(&self, bytes: usize) {
         if bytes == 0 {
             return;
         }
         let mut cur = self.accounted.load(Ordering::Acquire);
         loop {
+            debug_assert!(
+                cur >= bytes,
+                "ReplayMemory release exceeds reserved bytes: releasing {bytes} from {cur}"
+            );
             let next = cur.saturating_sub(bytes);
             match self.accounted.compare_exchange_weak(
                 cur,
@@ -202,6 +206,15 @@ impl ReplayMemory {
 mod tests {
     use super::{audio_bytes, frame_bytes, reuse_audio_chunk, take_replay_queues, ReplayMemory};
     use std::collections::VecDeque;
+
+    #[test]
+    #[should_panic(expected = "ReplayMemory release exceeds reserved bytes")]
+    fn release_detects_double_release_in_debug_builds() {
+        let memory = ReplayMemory::new(1024);
+        assert!(memory.try_reserve(16));
+        memory.release(16);
+        memory.release(16);
+    }
 
     #[test]
     fn queue_transfer_moves_capacity_and_values() {
@@ -248,8 +261,8 @@ mod tests {
         mem.release(700);
         assert_eq!(mem.accounted(), 800);
         assert_eq!(mem.peak(), 1500);
-        // Releasing more than is accounted clamps at zero.
-        mem.release(5000);
+        // Release the remaining reservation exactly; over-release is covered by the panic test.
+        mem.release(800);
         assert_eq!(mem.accounted(), 0);
         assert!(!mem.over_budget());
     }

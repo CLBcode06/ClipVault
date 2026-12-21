@@ -4,8 +4,8 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Settings schema version. Version 4 adds configurable close-to-tray and exit confirmation.
-    /// Older settings files are migrated by `sanitized()` and retain their existing options.
+    /// Settings schema version. Version 7 disables non-game F8 clipping on upgrade.
+    /// Older settings files are migrated by `sanitized()`.
     #[serde(default)]
     pub schema_version: u32,
     pub storage_limit_gb: u64,
@@ -61,7 +61,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            schema_version: 4,
+            schema_version: 7,
             storage_limit_gb: 40,
             max_clip_seconds: 30,
             preview_fps: 15,
@@ -155,7 +155,19 @@ impl Settings {
             self.close_to_tray = true;
             self.confirm_exit_while_recording = true;
         }
-        self.schema_version = 4;
+        // Schema v6 switches legacy installs to the recommended Windows Graphics Capture
+        // path. DXGI Desktop Duplication has caused driver-level startup stalls on some
+        // hybrid-GPU systems. Users can still explicitly turn this off in Settings.
+        if self.schema_version < 6 {
+            self.direct_capture = true;
+        }
+        // Schema v7 makes game-only F8 clipping the upgrade default. This deliberately
+        // clears a previously enabled "Clip on any target" preference once; users can
+        // opt back in explicitly from Settings after upgrading.
+        if self.schema_version < 7 {
+            self.clip_any_target = false;
+        }
+        self.schema_version = 7;
         if !matches!(self.quality.as_str(), "Low" | "Medium" | "High" | "Ultra") {
             self.quality = "High".into();
         }
@@ -206,13 +218,6 @@ impl Settings {
             || self.microphone_device != other.microphone_device
             || self.system_audio != other.system_audio
             || self.clip_any_target != other.clip_any_target
-    }
-
-    /// Whether F8 replay clipping is allowed for a foreground target: always for a game,
-    /// otherwise only when the user enabled `clip_any_target`. Live recording (F9) is never
-    /// gated by this.
-    pub fn replay_allowed(&self, is_game: bool) -> bool {
-        is_game || self.clip_any_target
     }
 
     /// Quality-preset factor applied to a bitrate: Low 0.5x, Medium 0.75x, High 1x, Ultra 1.5x.
@@ -283,16 +288,8 @@ mod tests {
     }
 
     #[test]
-    fn clipping_is_gated_to_games_unless_the_setting_allows_any_target() {
-        // Default: off. A game target may clip; desktop/apps/browsers may not.
-        let s = Settings::default();
-        assert!(!s.clip_any_target);
-        assert!(s.replay_allowed(true));
-        assert!(!s.replay_allowed(false));
-        // Opt-in setting: clipping is then allowed anywhere on screen.
-        let mut s = s;
-        s.clip_any_target = true;
-        assert!(s.replay_allowed(false));
+    fn clip_any_target_is_off_by_default_and_for_legacy_settings() {
+        assert!(!Settings::default().clip_any_target);
         // An old settings.json without the key loads it as false (serde default).
         let old: Settings =
             serde_json::from_str(r#"{"storage_limit_gb":40,"max_clip_seconds":30,"fps":60}"#)
@@ -328,7 +325,7 @@ mod tests {
             serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#)
                 .unwrap();
         let migrated = old.sanitized();
-        assert_eq!(migrated.schema_version, 4);
+        assert_eq!(migrated.schema_version, 7);
         // v0.4.x always hid the window in the tray when its close button was pressed.
         assert!(migrated.close_to_tray);
         assert!(migrated.confirm_exit_while_recording);
@@ -342,6 +339,37 @@ mod tests {
         let configured = configured.sanitized();
         assert!(!configured.close_to_tray);
         assert!(!configured.confirm_exit_while_recording);
+    }
+
+    #[test]
+    fn schema_five_migrates_to_windows_graphics_capture() {
+        let old: Settings =
+            serde_json::from_str(r#"{ "schema_version": 5, "direct_capture": false }"#).unwrap();
+        let migrated = old.sanitized();
+        assert_eq!(migrated.schema_version, 7);
+        assert!(migrated.direct_capture);
+    }
+
+    #[test]
+    fn schema_six_preserves_explicit_capture_choice() {
+        let configured: Settings =
+            serde_json::from_str(r#"{ "schema_version": 6, "direct_capture": false }"#).unwrap();
+        let configured = configured.sanitized();
+        assert!(!configured.direct_capture);
+    }
+
+    #[test]
+    fn schema_seven_migrates_any_target_clipping_to_game_only() {
+        let old: Settings =
+            serde_json::from_str(r#"{ "schema_version": 6, "clip_any_target": true }"#).unwrap();
+        let migrated = old.sanitized();
+        assert_eq!(migrated.schema_version, 7);
+        assert!(!migrated.clip_any_target);
+
+        // Once on schema 7, an explicit user choice is preserved on subsequent loads.
+        let configured: Settings =
+            serde_json::from_str(r#"{ "schema_version": 7, "clip_any_target": true }"#).unwrap();
+        assert!(configured.sanitized().clip_any_target);
     }
 
     #[test]
@@ -463,6 +491,9 @@ pub struct Snapshot {
     pub recording: bool,
     pub recording_elapsed: f64,
     pub replay: bool,
+    pub replay_encoded: bool,
+    pub replay_save_active: bool,
+    pub replay_save_progress: u8,
     pub replay_elapsed: f64,
     pub capture_ready: bool,
     pub capture_mode: String,

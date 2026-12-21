@@ -8,11 +8,12 @@
 //!
 //! The log is best effort: if the file cannot be opened, logging is silently skipped (a log
 //! failure must never break capture or UI code). `init` is safe to call more than once.
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Mutex, OnceLock};
 
 /// Rotate the log once it reaches this size (~1 MiB, about 10k lines).
 pub const MAX_LOG_BYTES: u64 = 1_000_000;
@@ -20,6 +21,7 @@ pub const MAX_LOG_BYTES: u64 = 1_000_000;
 pub const MAX_MESSAGE_CHARS: usize = 2_000;
 
 static LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+static LOG_SENDER: OnceLock<Mutex<Option<SyncSender<String>>>> = OnceLock::new();
 /// Address of the last mutex reported as poisoned; avoids logging the same poison on every
 /// lock call (the replay loop and encoder lock the audio state many times per second).
 static LAST_POISON_REPORTED: AtomicU64 = AtomicU64::new(0);
@@ -31,6 +33,20 @@ pub fn init(dir: &Path) -> Option<PathBuf> {
     let path = log_dir.join("clipvault.log");
     if let Ok(mut slot) = LOG_PATH.lock() {
         *slot = Some(path.clone());
+    }
+    // File I/O, rotation and metadata checks must never run on the UI/capture caller.
+    // A bounded queue keeps logging from becoming an unbounded memory sink if the disk stalls.
+    let (sender, receiver) = sync_channel(4096);
+    let writer_path = path.clone();
+    if std::thread::Builder::new()
+        .name("clipvault-log-writer".into())
+        .spawn(move || writer_loop(writer_path, receiver))
+        .is_ok()
+    {
+        let slot = LOG_SENDER.get_or_init(|| Mutex::new(None));
+        if let Ok(mut current) = slot.lock() {
+            *current = Some(sender);
+        }
     }
     Some(path)
 }
@@ -85,29 +101,73 @@ pub fn rotate_if_needed(path: &Path, max_bytes: u64) -> bool {
     fs::rename(path, &backup).is_ok()
 }
 
-fn append_line(path: &Path, line: &str) {
-    let _ = rotate_if_needed(path, MAX_LOG_BYTES);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = f.write_all(line.as_bytes());
+fn writer_loop(path: PathBuf, receiver: Receiver<String>) {
+    let mut file: Option<File> = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok();
+    let mut bytes = fs::metadata(&path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    while let Ok(line) = receiver.recv() {
+        if bytes.saturating_add(line.len() as u64) >= MAX_LOG_BYTES {
+            if let Some(mut current) = file.take() {
+                let _ = current.flush();
+            }
+            let _ = rotate_if_needed(&path, MAX_LOG_BYTES);
+            file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .ok();
+            bytes = fs::metadata(&path)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+        }
+        if file.is_none() {
+            file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .ok();
+        }
+        let wrote = file
+            .as_mut()
+            .map(|current| current.write_all(line.as_bytes()).is_ok())
+            .unwrap_or(false);
+        if wrote {
+            bytes = bytes.saturating_add(line.len() as u64);
+        } else {
+            file = None;
+        }
+    }
+    if let Some(mut current) = file {
+        let _ = current.flush();
     }
 }
 
 fn write(level: &str, message: &str) {
-    // Serialise writes through the same mutex that holds the log path.
-    let guard = match LOG_PATH.lock() {
-        Ok(g) => g,
-        Err(e) => e.into_inner(),
-    };
-    let Some(path) = guard.as_ref() else {
-        return;
-    };
     let line = format!(
         "[{}] [{}] {}\r\n",
         now_stamp(),
         level,
         sanitize_message(message)
     );
-    append_line(path, &line);
+    let Some(slot) = LOG_SENDER.get() else {
+        return;
+    };
+    let sender = match slot.lock() {
+        Ok(guard) => guard.clone(),
+        Err(error) => error.into_inner().clone(),
+    };
+    let Some(sender) = sender else {
+        return;
+    };
+    // Never wait for the disk or the writer queue on the calling thread.
+    match sender.try_send(line) {
+        Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
+    }
 }
 
 /// Append an informational line.
@@ -255,7 +315,16 @@ mod tests {
         info("hello world");
         warn("careful\nnow");
         error("boom");
-        let text = fs::read_to_string(&path).unwrap();
+        // Logging is intentionally asynchronous so callers never wait for disk I/O.
+        // Wait for the writer thread instead of racing it with the assertions.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let text = loop {
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            if text.contains("[ERROR] boom") || std::time::Instant::now() >= deadline {
+                break text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         assert!(text.contains("[INFO] hello world"), "log: {text}");
         assert!(text.contains("[WARN] careful now"), "log: {text}"); // newline collapsed to a space
         assert!(text.contains("[ERROR] boom"), "log: {text}");

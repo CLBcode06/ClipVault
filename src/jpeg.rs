@@ -25,12 +25,44 @@ fn factory() -> Result<IWICImagingFactory> {
 }
 
 /// Encode a BGRA frame into JPEG bytes using WIC.
+#[allow(dead_code)] // Compatibility wrapper for tests and external module callers.
 pub fn encode_jpeg(width: u32, height: u32, bgra: &[u8], stride: usize) -> Result<Vec<u8>> {
-    if width == 0
-        || height == 0
-        || stride < width as usize * 4
-        || bgra.len() < stride * height as usize
-    {
+    let mut scratch = Vec::new();
+    encode_jpeg_with_scratch(width, height, bgra, stride, &mut scratch)
+}
+
+/// Encode using caller-owned BGRA-to-BGR scratch storage. The scratch allocation is retained
+/// between frames, avoiding a full-frame RGB allocation on every replay-buffer push.
+#[allow(dead_code)] // Compatibility wrapper; the replay hot path uses the reusable-output variant.
+pub fn encode_jpeg_with_scratch(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    stride: usize,
+    rgb: &mut Vec<u8>,
+) -> Result<Vec<u8>> {
+    let mut output = Vec::new();
+    encode_jpeg_with_scratch_into(width, height, bgra, stride, rgb, &mut output)?;
+    Ok(output)
+}
+
+/// Encode into caller-owned RGB and JPEG buffers. ReplayBuffer recycles the compressed output
+/// vector after evicting old frames, avoiding a fresh compressed-frame allocation every tick.
+pub fn encode_jpeg_with_scratch_into(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    stride: usize,
+    rgb: &mut Vec<u8>,
+    bytes: &mut Vec<u8>,
+) -> Result<()> {
+    let min_stride = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| anyhow!("JPEG frame dimensions overflow"))?;
+    let required = stride
+        .checked_mul(height as usize)
+        .ok_or_else(|| anyhow!("JPEG frame dimensions overflow"))?;
+    if width == 0 || height == 0 || stride < min_stride || bgra.len() < required {
         return Err(anyhow!("Invalid frame for JPEG"));
     }
     unsafe {
@@ -48,8 +80,14 @@ pub fn encode_jpeg(width: u32, height: u32, bgra: &[u8], stride: usize) -> Resul
         let mut fmt = GUID_WICPixelFormat24bppBGR;
         frame.SetPixelFormat(&mut fmt)?;
         // WIC JPEG wants tightly packed 24bpp BGR rows.
-        let row_rgb = width as usize * 3;
-        let mut rgb = vec![0u8; row_rgb * height as usize];
+        let row_rgb = (width as usize)
+            .checked_mul(3)
+            .ok_or_else(|| anyhow!("JPEG frame dimensions overflow"))?;
+        let rgb_len = row_rgb
+            .checked_mul(height as usize)
+            .ok_or_else(|| anyhow!("JPEG frame dimensions overflow"))?;
+        rgb.clear();
+        rgb.resize(rgb_len, 0);
         for y in 0..height as usize {
             let src = y * stride;
             let dst = y * row_rgb;
@@ -60,12 +98,16 @@ pub fn encode_jpeg(width: u32, height: u32, bgra: &[u8], stride: usize) -> Resul
                 rgb[dst + x * 3 + 2] = bgra[p + 2];
             }
         }
-        frame.WritePixels(height, width * 3, &rgb)?;
+        frame.WritePixels(height, width * 3, rgb.as_slice())?;
         frame.Commit()?;
         encoder.Commit()?;
         // Read the in-memory JPEG stream back out from position 0.
         let _ = stream.Seek(0, STREAM_SEEK_SET, None);
-        let mut bytes = Vec::with_capacity(width as usize * height as usize / 8 + 1024);
+        bytes.clear();
+        let estimate = width as usize * height as usize / 8 + 1024;
+        if bytes.capacity() < estimate {
+            bytes.reserve(estimate);
+        }
         let mut buf = [0u8; 64 * 1024];
         loop {
             let mut read = 0u32;
@@ -88,7 +130,7 @@ pub fn encode_jpeg(width: u32, height: u32, bgra: &[u8], stride: usize) -> Resul
         if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
             return Err(anyhow!("WIC JPEG data has no SOI marker"));
         }
-        Ok(bytes)
+        Ok(())
     }
 }
 
@@ -141,8 +183,15 @@ mod tests {
             }
         }
         let t0 = std::time::Instant::now();
-        let jpeg = super::encode_jpeg(w, h, &bgra, (w * 4) as usize).expect("encode");
+        let mut rgb_scratch = Vec::new();
+        let jpeg = super::encode_jpeg_with_scratch(w, h, &bgra, (w * 4) as usize, &mut rgb_scratch)
+            .expect("encode");
         let enc_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let scratch_capacity = rgb_scratch.capacity();
+        let _second =
+            super::encode_jpeg_with_scratch(w, h, &bgra, (w * 4) as usize, &mut rgb_scratch)
+                .expect("encode with reused scratch");
+        assert_eq!(rgb_scratch.capacity(), scratch_capacity);
         assert!(jpeg.len() > 100);
         assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
         let t1 = std::time::Instant::now();

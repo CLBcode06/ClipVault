@@ -11,6 +11,8 @@ mod game;
 mod jpeg;
 mod library;
 mod live_encode;
+#[rustfmt::skip]
+mod mp4_writer;
 mod log;
 mod models;
 mod player;
@@ -133,7 +135,12 @@ fn run(root_arg: Option<String>) -> Result<()> {
             let root = root_arg.map(PathBuf::from).unwrap_or_else(resolve_root);
             std::fs::create_dir_all(&root)?;
             log::init(&root);
+            log::info(format!(
+                "Startup: library directory ready at {}",
+                root.display()
+            ));
             let _ = save_root_pointer(&root);
+            log::info("Startup: constructing engine state");
             let engine = match Engine::new(root.clone()) {
                 Ok(engine) => engine,
                 Err(e) => {
@@ -146,7 +153,13 @@ fn run(root_arg: Option<String>) -> Result<()> {
                 env!("CARGO_PKG_VERSION"),
                 root.display()
             ));
-            ui::run(engine, root)
+            log::info("Startup: entering native UI initialisation");
+            let ui_result = ui::run(engine, root);
+            log::info(format!(
+                "Startup: native UI loop exited (success={})",
+                ui_result.is_ok()
+            ));
+            ui_result
         })
         .map_err(|e| anyhow::anyhow!("could not start UI thread: {e}"))?;
     handle
@@ -197,16 +210,79 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     settings.replay_resolution = "native".into();
     settings.resolution_scaling = "native".into();
     engine.save_settings(settings)?;
+    // Report the actual Media Foundation H.264 transform selected on this machine. The
+    // encoder constructor probes hardware first and may fall back to software.
+    let target = engine.snapshot().target;
+    let (probe_w, probe_h) = encoder::enc_size(
+        target.width.max(2) as u32,
+        target.height.max(2) as u32,
+        0,
+        0,
+    );
+    match live_encode::VideoEncoder::new(probe_w, probe_h, 30, 4_000_000, true) {
+        Ok(probe) => lines.push(format!(
+            "video_encoder={} acceleration={}",
+            probe.name(),
+            if probe.is_hardware() {
+                "hardware"
+            } else {
+                "software"
+            }
+        )),
+        Err(e) => {
+            lines.push(format!("video_encoder=FAILED {e:#}"));
+            failures.push(format!("video encoder probe failed: {e:#}"));
+        }
+    }
+    let before_live_count = engine
+        .snapshot()
+        .library
+        .items
+        .iter()
+        .filter(|i| i.kind == "clip")
+        .count();
+    // F9 is a toggle: explicitly wait for startup, record for two seconds, then
+    // send the second F9 press to stop and finalize the test recording.
     engine.start_or_stop_recording(None);
-    let start = std::time::Instant::now();
-    // Wait for the background finalizer started by stop_recording to persist the clip.
-    while start.elapsed() < std::time::Duration::from_secs(25) {
+    let start_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut live_started = false;
+    while std::time::Instant::now() < start_deadline {
         engine.tick();
-        let snap = engine.snapshot();
-        if !snap.recording && snap.library.items.iter().any(|i| i.kind == "clip") {
+        if engine.snapshot().recording {
+            live_started = true;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if live_started {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        engine.start_or_stop_recording(None);
+    } else {
+        lines.push("live_recording_start=FAILED timeout".into());
+        failures.push("live recording did not start within 10 seconds".into());
+    }
+    // Wait for the stop/finalizer to persist a new clip, not merely any older clip.
+    let save_deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    let mut live_saved = false;
+    while live_started && std::time::Instant::now() < save_deadline {
+        engine.tick();
+        let snap = engine.snapshot();
+        // Count only clips created after this self-test started its F9 recording.
+        let clip_count = snap
+            .library
+            .items
+            .iter()
+            .filter(|i| i.kind == "clip")
+            .count();
+        if !snap.recording && clip_count > before_live_count {
+            live_saved = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if live_started && !live_saved {
+        lines.push("live_recording_stop_save=FAILED timeout".into());
+        failures.push("live recording did not stop and save within 25 seconds".into());
     }
     // Allow the finalizer a moment to update the status message and index.
     std::thread::sleep(std::time::Duration::from_millis(300));

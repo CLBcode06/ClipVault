@@ -264,6 +264,8 @@ struct Stream {
     format: *mut WAVEFORMATEX,
     layout: SampleLayout,
     sample_rate: u32,
+    /// Reused endpoint-packet conversion storage; avoids allocating one Vec per WASAPI packet.
+    scratch: Vec<(f32, f32)>,
     started: bool,
 }
 
@@ -369,6 +371,7 @@ fn open_stream(loopback: bool, mic_name: &str) -> Result<Stream> {
             format,
             layout,
             sample_rate,
+            scratch: Vec::with_capacity(4096),
             started: true,
         })
     }
@@ -410,11 +413,12 @@ impl Stream {
                     let bytes = unsafe {
                         std::slice::from_raw_parts(data, n as usize * self.layout.block_align)
                     };
-                    let mut mono: Vec<(f32, f32)> = Vec::with_capacity(n as usize);
+                    self.scratch.clear();
+                    self.scratch.reserve(n as usize);
                     for fi in 0..n as usize {
-                        mono.push(decode_frame(&self.layout, bytes, fi));
+                        self.scratch.push(decode_frame(&self.layout, bytes, fi));
                     }
-                    resampler.push_stereo(&mono, self.sample_rate, self.layout.channels);
+                    resampler.push_stereo(&self.scratch, self.sample_rate, self.layout.channels);
                 }
             }
             unsafe {
@@ -443,8 +447,8 @@ struct Resampler {
 impl Resampler {
     fn new() -> Self {
         Self {
-            fifo: std::collections::VecDeque::new(),
-            src: std::collections::VecDeque::new(),
+            fifo: std::collections::VecDeque::with_capacity(SAMPLE_RATE as usize * 2 * CHANNELS),
+            src: std::collections::VecDeque::with_capacity(SAMPLE_RATE as usize * 4 * CHANNELS),
             src_rate: SAMPLE_RATE,
             phase: 0.0,
             max_src_frames: SAMPLE_RATE as usize * 4,
@@ -460,18 +464,9 @@ impl Resampler {
     /// Push endpoint-native stereo frames; canonicalize immediately if the endpoint runs at 48 kHz.
     fn push_stereo(&mut self, frames: &[(f32, f32)], rate: u32, _channels: usize) {
         self.src_rate = rate;
-        if rate == SAMPLE_RATE {
-            for (l, r) in frames {
-                self.src.push_back(*l);
-                self.src.push_back(*r);
-            }
-        } else {
-            for (_, _) in frames { /* source frames are already stereo, so they go to src for phase stepping */
-            }
-            for (l, r) in frames {
-                self.src.push_back(*l);
-                self.src.push_back(*r);
-            }
+        for (l, r) in frames {
+            self.src.push_back(*l);
+            self.src.push_back(*r);
         }
         self.bound();
     }
@@ -480,7 +475,9 @@ impl Resampler {
         let max = self.max_src_frames * CHANNELS;
         if self.src.len() > max {
             let drop = self.src.len() - max;
-            self.src.drain(..drop);
+            for _ in 0..drop {
+                let _ = self.src.pop_front();
+            }
             self.phase = self.phase.min(1.0);
         }
     }
@@ -516,12 +513,31 @@ impl Resampler {
             let consume = self.phase.floor() as usize;
             if consume > 0 {
                 let n = (consume * CHANNELS).min(self.src.len());
-                self.src.drain(..n);
+                for _ in 0..n {
+                    let _ = self.src.pop_front();
+                }
                 self.phase -= (n / CHANNELS) as f64;
             }
             if self.phase > 4096.0 {
                 self.phase = 0.0;
             }
+        }
+    }
+}
+
+/// Bound a canonical interleaved-stereo FIFO, dropping the oldest complete frames.
+fn bound_stereo_fifo(fifo: &mut std::collections::VecDeque<f32>, max_samples: usize) {
+    let max_samples = max_samples - (max_samples % CHANNELS);
+
+    // A malformed/partial capture can leave one unmatched channel sample. Discard
+    // that tail first so trimming from the front always removes complete stereo frames.
+    if !fifo.len().is_multiple_of(CHANNELS) {
+        let _ = fifo.pop_back();
+    }
+
+    while fifo.len() > max_samples {
+        for _ in 0..CHANNELS {
+            let _ = fifo.pop_front();
         }
     }
 }
@@ -561,7 +577,9 @@ impl AudioPipe {
             mic_wanted,
             system_wanted,
             queue: std::sync::Arc::new(std::sync::Mutex::new(AudioQueue {
-                samples: std::collections::VecDeque::new(),
+                samples: std::collections::VecDeque::with_capacity(
+                    SAMPLE_RATE as usize * AUDIO_QUEUE_SECONDS * CHANNELS,
+                ),
             })),
             stop: std::sync::Arc::new(AtomicBool::new(false)),
             worker: None,
@@ -636,6 +654,7 @@ impl AudioPipe {
                 let mut mic_rs = Resampler::new();
                 let mut sys_rs = Resampler::new();
                 let max_samples = SAMPLE_RATE as usize * AUDIO_QUEUE_SECONDS * CHANNELS;
+                let mut mixed = Vec::with_capacity(max_samples);
                 while !stop.load(Ordering::Acquire) {
                     if let Some(stream) = mic.as_mut() {
                         stream.pump(&mut mic_rs, None);
@@ -649,12 +668,7 @@ impl AudioPipe {
                     // grow without bound while waiting for a matching timestamp range.
                     let max_resampler_samples = SAMPLE_RATE as usize * 2 * CHANNELS;
                     for rs in [&mut mic_rs, &mut sys_rs] {
-                        if rs.fifo.len() > max_resampler_samples {
-                            let excess = rs.fifo.len() - max_resampler_samples;
-                            let drop = excess + (excess % CHANNELS);
-                            let len = rs.fifo.len();
-                            rs.fifo.drain(..drop.min(len));
-                        }
+                        bound_stereo_fifo(&mut rs.fifo, max_resampler_samples);
                     }
 
                     // Only mix samples for which every enabled endpoint has data. This
@@ -667,7 +681,7 @@ impl AudioPipe {
                         (false, false) => 0,
                     };
                     if ready_frames > 0 {
-                        let mut mixed = Vec::with_capacity(ready_frames * CHANNELS);
+                        mixed.clear();
                         for _ in 0..ready_frames {
                             let (ml, mr) = if mic.is_some() {
                                 (
@@ -689,13 +703,15 @@ impl AudioPipe {
                             mixed.push((mr + sr).clamp(-1.0, 1.0));
                         }
                         if let Ok(mut q) = queue.lock() {
-                            q.samples.extend(mixed);
+                            q.samples.extend(mixed.drain(..));
                             if q.samples.len() > max_samples {
                                 let excess = q.samples.len() - max_samples;
                                 // Keep stereo frame alignment when trimming old backlog.
                                 let drop = excess + (excess % CHANNELS);
                                 let drain_count = drop.min(q.samples.len());
-                                q.samples.drain(..drain_count);
+                                for _ in 0..drain_count {
+                                    let _ = q.samples.pop_front();
+                                }
                             }
                         }
                     } else {
@@ -758,8 +774,29 @@ impl AudioPipe {
     }
 
     pub fn next_chunk_now(&mut self, frames: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(frames.saturating_mul(CHANNELS));
+        self.next_chunk_into(frames, &mut out);
+        out
+    }
+
+    /// Discard queued samples without allocating an output vector (used while replay is paused).
+    pub fn discard_frames(&mut self, frames: usize) {
         let want = frames.saturating_mul(CHANNELS);
-        let mut out = Vec::with_capacity(want);
+        if let Ok(mut q) = self.queue.lock() {
+            let take = want.min(q.samples.len());
+            for _ in 0..take {
+                let _ = q.samples.pop_front();
+            }
+        }
+    }
+
+    /// Fill caller-owned interleaved stereo storage, reusing its allocation across video ticks.
+    pub fn next_chunk_into(&mut self, frames: usize, out: &mut Vec<f32>) {
+        let want = frames.saturating_mul(CHANNELS);
+        out.clear();
+        if out.capacity() < want {
+            out.reserve(want);
+        }
         if let Ok(mut q) = self.queue.lock() {
             let take = want.min(q.samples.len());
             out.extend(q.samples.drain(..take));
@@ -767,7 +804,14 @@ impl AudioPipe {
         // Keep the encoder clock moving if the OS/device genuinely under-runs. Crucially,
         // this padding is local to the consumer and never blocks video or capture.
         out.resize(want, 0.0);
-        out
+    }
+
+    /// Convert an elapsed capture-clock interval into canonical stereo frames. A ten-second
+    /// ceiling bounds a single recovery chunk after a long capture stall without tying audio
+    /// granularity to the configured video FPS.
+    pub fn frames_for_elapsed_us(elapsed_us: u64) -> usize {
+        (elapsed_us.saturating_mul(SAMPLE_RATE as u64) / 1_000_000)
+            .clamp(1, SAMPLE_RATE as u64 * 10) as usize
     }
 
     pub fn available(&self) -> bool {
@@ -801,6 +845,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn next_chunk_into_reuses_storage_and_zero_pads_underflow() {
+        let mut pipe = AudioPipe::new(false, "Default", false);
+        pipe.queue
+            .lock()
+            .unwrap()
+            .samples
+            .extend([1.0, 2.0, 3.0, 4.0]);
+        let mut scratch = Vec::with_capacity(16);
+        let capacity = scratch.capacity();
+        pipe.next_chunk_into(2, &mut scratch);
+        assert_eq!(scratch, vec![1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(scratch.capacity(), capacity);
+        pipe.next_chunk_into(2, &mut scratch);
+        assert_eq!(scratch, vec![0.0; 4]);
+        assert_eq!(scratch.capacity(), capacity);
+    }
+
+    #[test]
+    fn elapsed_audio_chunks_are_independent_of_video_fps_and_bounded() {
+        assert_eq!(AudioPipe::frames_for_elapsed_us(1_000_000), 48_000);
+        assert_eq!(AudioPipe::frames_for_elapsed_us(2_500_000), 120_000);
+        assert_eq!(AudioPipe::frames_for_elapsed_us(0), 1);
+        assert_eq!(AudioPipe::frames_for_elapsed_us(30_000_000), 480_000);
+    }
+
+    #[test]
     fn audio_sources_are_checked_independently_for_chunk_underruns() {
         // Two half-full sources must each be topped up; their combined length is not enough.
         assert!(source_needs_pump(true, 400, 800));
@@ -808,6 +878,21 @@ mod tests {
         // An inactive source must not trigger polling, and a complete source needs no poll.
         assert!(!source_needs_pump(false, 0, 800));
         assert!(!source_needs_pump(true, 800, 800));
+    }
+
+    #[test]
+    fn resampler_fifo_bound_drops_oldest_complete_stereo_frames() {
+        let mut fifo = std::collections::VecDeque::from(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        bound_stereo_fifo(&mut fifo, 4);
+        assert_eq!(
+            fifo.into_iter().collect::<Vec<_>>(),
+            vec![3.0, 4.0, 5.0, 6.0]
+        );
+
+        let mut odd = std::collections::VecDeque::from(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
+        bound_stereo_fifo(&mut odd, 4);
+        assert_eq!(odd.len() % CHANNELS, 0);
+        assert!(odd.len() <= 4);
     }
 
     #[test]

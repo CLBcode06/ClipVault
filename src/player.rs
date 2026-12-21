@@ -4,19 +4,20 @@
 use anyhow::{anyhow, Context, Result};
 use std::path::Path;
 use std::time::Instant;
-use windows::core::{GUID, PCWSTR};
+use windows::core::{Interface, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Media::Audio::{
     waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutWrite, HWAVEOUT,
     MIDI_WAVE_OPEN_TYPE, WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MFAudioFormat_PCM,
-    MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio,
-    MFMediaType_Video, MFStartup, MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE,
-    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_VERSION,
+    IMF2DBuffer, IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader,
+    MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
+    MFMediaType_Audio, MFMediaType_Video, MFStartup, MFVideoFormat_RGB32,
+    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    MF_VERSION,
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -1133,6 +1134,8 @@ pub struct ClipPlayer {
     pub audio_error: Option<String>,
     pub last_error: Option<String>,
     snapshot: std::sync::Arc<std::sync::Mutex<PlayerSnapshot>>,
+    /// At most one frame-ready message may be queued for the UI at a time.
+    frame_notify_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     tx: std::sync::mpsc::Sender<PlayerCommand>,
 }
 
@@ -1181,6 +1184,8 @@ impl ClipPlayer {
             last_error: None,
         }));
         let worker_snapshot = snapshot.clone();
+        let frame_notify_pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_frame_notify_pending = frame_notify_pending.clone();
         std::thread::Builder::new()
             .name("clipvault-player-decode".into())
             .stack_size(8 * 1024 * 1024)
@@ -1261,16 +1266,24 @@ impl ClipPlayer {
                         *current = state;
                     }
                     if published_ptr != previous_frame_generation && notify_hwnd != 0 {
-                        // Wake the UI for each newly decoded frame instead of waiting for its
-                        // coalesced WM_TIMER. The UI reads the newest snapshot, so stale frames
-                        // are naturally skipped if it is briefly busy.
-                        unsafe {
-                            let _ = PostMessageW(
-                                Some(HWND(notify_hwnd as _)),
-                                0x8000 + 5,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
+                        // Coalesce frame notifications: if the UI is busy presenting a frame,
+                        // keep only one queued message and let it read the newest snapshot.
+                        use std::sync::atomic::Ordering;
+                        if worker_frame_notify_pending
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                        {
+                            let posted = unsafe {
+                                PostMessageW(
+                                    Some(HWND(notify_hwnd as _)),
+                                    0x8000 + 5,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                )
+                            };
+                            if posted.is_err() {
+                                worker_frame_notify_pending.store(false, Ordering::Release);
+                            }
                         }
                     }
                 }
@@ -1297,8 +1310,16 @@ impl ClipPlayer {
             audio_error: initial.audio_error,
             last_error: initial.last_error,
             snapshot,
+            frame_notify_pending,
             tx,
         })
+    }
+
+    /// Acknowledge a queued frame notification before reading the latest worker snapshot.
+    /// Clearing first allows a concurrent frame publish to enqueue one follow-up notification.
+    pub fn acknowledge_frame_notification(&self) {
+        self.frame_notify_pending
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     /// Refresh UI-visible state without performing any decoding or waiting on Media Foundation.
@@ -1357,83 +1378,123 @@ fn decode_frame(
             .ok()
             .map(|t| t as f64 / 10_000_000.0)
             .unwrap_or(0.0);
-        let buffer: IMFMediaBuffer = sample.ConvertToContiguousBuffer().ok()?;
-        let mut ptr: *mut u8 = std::ptr::null_mut();
-        let mut max_len = 0u32;
-        let mut cur_len = 0u32;
-        buffer
-            .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
-            .ok()?;
-        let mt: std::result::Result<IMFMediaType, _> = source.GetCurrentMediaType(stream);
-        let mut width = 0u32;
-        let mut height = 0u32;
-        let mut stride: i32 = 0;
-        let mut is_nv12 = false;
-        if let Ok(mt) = &mt {
-            if let Ok(fs) = mt.GetUINT64(&MF_MT_FRAME_SIZE) {
-                width = (fs >> 32) as u32;
-                height = (fs & 0xFFFF_FFFF) as u32;
-            }
-            if let Ok(sub) = mt.GetGUID(&MF_MT_SUBTYPE) {
-                is_nv12 = sub == windows::Win32::Media::MediaFoundation::MFVideoFormat_NV12;
-            }
-            if let Ok(s) = mt.GetUINT32(&MF_MT_DEFAULT_STRIDE) {
-                stride = s as i32;
-            }
-            if stride == 0 {
-                stride = if is_nv12 {
-                    width as i32
-                } else {
-                    (width * 4) as i32
-                };
-            }
-        }
-        if width == 0 || height == 0 || ptr.is_null() {
-            let _ = buffer.Unlock();
+        let mt: IMFMediaType = source.GetCurrentMediaType(stream).ok()?;
+        let fs = mt.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+        let width = (fs >> 32) as u32;
+        let height = (fs & 0xFFFF_FFFF) as u32;
+        if width == 0 || height == 0 {
             return None;
         }
-        let src = if cur_len == 0 {
-            &[][..]
-        } else {
-            std::slice::from_raw_parts(ptr, cur_len as usize)
-        };
-        let frame = if is_nv12 {
-            nv12_to_bgra(src, width, height, stride.max(0) as usize)
-        } else {
-            bgra_from_rgb32(src, width, height, stride)
-        };
-        let _ = buffer.Unlock();
-        let (mut vw, mut vh) = (width, height);
-        if let Some(mut f) = frame {
-            // Crop away decoder padding (NV12 heights are multiples of 16) to the real video size.
-            if display.0 >= 2
-                && display.1 >= 2
-                && display.0 <= width
-                && display.1 <= height
-                && (display.0 != width || display.1 != height)
-            {
-                let mut cropped = vec![0u8; display.0 as usize * display.1 as usize * 4];
-                let row = display.0 as usize * 4;
-                for y in 0..display.1 as usize {
-                    let s = y * row;
-                    let d = y * row;
-                    cropped[d..d + row].copy_from_slice(&f[s..s + row]);
-                }
-                vw = display.0;
-                vh = display.1;
-                f = cropped;
-            }
-            return Some((
-                VideoFrame {
-                    width: vw,
-                    height: vh,
-                    bgra: f,
-                },
-                ts,
-            ));
+        let is_nv12 = mt
+            .GetGUID(&MF_MT_SUBTYPE)
+            .is_ok_and(|sub| sub == windows::Win32::Media::MediaFoundation::MFVideoFormat_NV12);
+        let mut stride = mt
+            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+            .map(|s| s as i32)
+            .unwrap_or(0);
+        if stride == 0 {
+            stride = if is_nv12 {
+                width as i32
+            } else {
+                (width * 4) as i32
+            };
         }
-        None
+
+        // Lock the decoder's native 2-D surface when available. Lock2D supplies the
+        // actual scanline-zero pointer and signed pitch; relying only on DEFAULT_STRIDE
+        // after flattening a surface can misinterpret row layout and create diagonal tearing.
+        let mut frame = None;
+        if !is_nv12 {
+            if let Ok(buffer) = sample.GetBufferByIndex(0) {
+                if let Ok(buffer_2d) = buffer.cast::<IMF2DBuffer>() {
+                    let mut scanline0: *mut u8 = std::ptr::null_mut();
+                    let mut pitch = 0i32;
+                    if buffer_2d.Lock2D(&mut scanline0, &mut pitch).is_ok() {
+                        if !scanline0.is_null() {
+                            frame = bgra_from_rgb32_2d(scanline0, width, height, pitch);
+                        }
+                        let _ = buffer_2d.Unlock2D();
+                    }
+                }
+            }
+        }
+        if frame.is_none() {
+            let buffer: IMFMediaBuffer = sample.ConvertToContiguousBuffer().ok()?;
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            let mut max_len = 0u32;
+            let mut cur_len = 0u32;
+            buffer
+                .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
+                .ok()?;
+            let converted = if ptr.is_null() || cur_len == 0 {
+                None
+            } else {
+                let src = std::slice::from_raw_parts(ptr, cur_len as usize);
+                if is_nv12 {
+                    nv12_to_bgra(src, width, height, stride.unsigned_abs() as usize)
+                } else {
+                    bgra_from_rgb32(src, width, height, stride)
+                }
+            };
+            let _ = buffer.Unlock();
+            frame = converted;
+        }
+        let mut frame = frame?;
+        let (mut vw, mut vh) = (width, height);
+        if display.0 >= 2
+            && display.1 >= 2
+            && display.0 <= width
+            && display.1 <= height
+            && (display.0 != width || display.1 != height)
+        {
+            let row = display.0 as usize * 4;
+            let mut cropped = vec![0u8; row * display.1 as usize];
+            for y in 0..display.1 as usize {
+                let src = y * width as usize * 4;
+                let dst = y * row;
+                cropped[dst..dst + row].copy_from_slice(&frame[src..src + row]);
+            }
+            vw = display.0;
+            vh = display.1;
+            frame = cropped;
+        }
+        Some((
+            VideoFrame {
+                width: vw,
+                height: vh,
+                bgra: frame,
+            },
+            ts,
+        ))
     }
+}
+
+/// Copy RGB32 rows from an IMF2DBuffer scanline-zero pointer using its signed pitch.
+fn bgra_from_rgb32_2d(
+    scanline0: *const u8,
+    width: u32,
+    height: u32,
+    pitch: i32,
+) -> Option<Vec<u8>> {
+    if scanline0.is_null() || pitch == 0 {
+        return None;
+    }
+    let row_bytes = (width as usize).checked_mul(4)?;
+    if (pitch.unsigned_abs() as usize) < row_bytes {
+        return None;
+    }
+    let mut out = vec![0u8; row_bytes.checked_mul(height as usize)?];
+    for y in 0..height as usize {
+        let row_offset = (y as isize).checked_mul(pitch as isize)?;
+        // SAFETY: The caller passes the scanline-zero pointer from a locked IMF2DBuffer;
+        // pitch is the decoder-provided distance between rows, and the output allocation
+        // is sized to hold every tightly packed row.
+        unsafe {
+            let row = scanline0.offset(row_offset);
+            std::ptr::copy_nonoverlapping(row, out.as_mut_ptr().add(y * row_bytes), row_bytes);
+        }
+    }
+    Some(out)
 }
 
 /// Copy RGB32/BGRX into a tightly packed top-down buffer for GDI presentation.

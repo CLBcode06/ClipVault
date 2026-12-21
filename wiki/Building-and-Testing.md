@@ -10,6 +10,8 @@
   - `anyhow`, `serde`, `serde_json`
   - `miniz_oxide` (pure-Rust deflate for lossless PNG)
 
+No new crate dependencies were added for 0.6.0; `Cargo.lock` changed only for the package version.
+
 ## Build
 
 ```powershell
@@ -26,30 +28,31 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
 cargo build --locked --all-targets
+cargo bench --locked --bench scaler
+cargo audit
+cargo build --release --locked
+target\release\clipvault.exe --version
 ```
 
-For v0.5.1 the unit suite has **102 tests** covering lib/MP4 parsing, replay memory/pairing and
-adaptive budget logic, encoded ring draining/timestamps, exact 1920x1080 Media Foundation replay
-encode dimensions, odd-native frame padding, audio conversion/bounds, capture crop/error/pool
-handling, capture mode/fps/bitrate/settings migration (including schema v4), storage roots,
-logging, locking, hotkeys, PNG/JPEG, and live encode/MF mux checks available on the machine. The
-GitHub Actions `rust-tests` workflow runs the formatting check (`cargo fmt --all -- --check`),
-Clippy with warnings denied, `cargo test --locked`, all-targets build, `cargo audit`, and
-advisory coverage on Windows.
+For **v0.6.0** the Windows CI `rust-tests` workflow runs:
 
-Automated validation for v0.5.1 is recorded in the release report and release page, with Windows
-CI runs available from the repository Actions page for the release branch and tag. The checks
-cover 102 unit tests, formatting, Clippy, all-targets build, `cargo audit`, the release
-executable build, Inno Setup installer compilation, and the `--version` smoke test. CI does not
-establish that every GPU, driver, gameplay, fullscreen, anti-cheat, resolution or extended-session
-scenario has been tested; manual installer installation and real gameplay validation should also
-be checked for the current release where applicable.
+- formatting check (`cargo fmt --all -- --check`, check-only, not rewriting source),
+- Clippy with warnings denied on all targets/features,
+- `cargo test --locked`,
+- `cargo build --locked --all-targets`,
+- the CPU scaler benchmark (`cargo bench --locked --bench scaler`) at 1080p, 1440p and 4K,
+- `cargo audit` against the RustSec advisory database,
+- an optimized release build,
+- portable ZIP/checksum packaging and separate Inno Setup installer/checksum packaging,
+- `--version` smoke test.
 
-The Rust tests workflow uses `cargo fmt --all -- --check` (a real formatting check) followed by
-Clippy, tests, build and `cargo audit`.
+The workflow runs on `push`, `pull_request` and manual `workflow_dispatch`, and uploads the portable ZIP + checksum and installer EXE + checksum as separate workflow artifacts with 14-day retention. The advisory coverage job remains optional.
 
-See `docs/OVERHAUL_TEST_PLAN.md` for the manual Windows capture matrix; some real
-capture/player coverage depends on available audio devices and a desktop session.
+The expanded unit suite covers native MP4 writing and library MP4 parsing, MP4 box/sample tables, AVCC and AAC configuration, edit lists/timestamps/offsets, replay memory/pairing and adaptive budget logic, bounded encoded replay snapshots/keyframe/audio-leading-packet/low-memory drains, encoded ring timestamps and H.264 SPS/PPS recovery, exact 1920x1080 encode dimensions and odd-native padding, audio conversion/bounds/elapsed-time chunking/storage reuse/FIFO bounds, replay target gating (games/browsers/system surfaces/ClipVault self), settings migrations to schema v7, storage roots, capture crop/error/pool/readback handling, JPEG scratch/recycling, logging (including async writer), locking, hotkeys, PNG/JPEG, and live encode/MF mux checks available on the machine.
+
+Automated validation for the current release is recorded in the GitHub Actions run for the release commit/tag and in the release page. CI does not establish that every GPU, driver, gameplay, fullscreen, anti-cheat, resolution, audio-device or extended-session scenario has been tested; manual installer installation, real gameplay validation and A/V synchronization across different hardware and 60/144 FPS workloads remain separate validation requirements.
+
+See `docs/OVERHAUL_TEST_PLAN.md` for the manual Windows capture matrix; some real capture/player coverage depends on available audio devices and a desktop session.
 
 ## Self-test (end-to-end, needs a desktop session and audio devices)
 
@@ -57,34 +60,40 @@ capture/player coverage depends on available audio devices and a desktop session
 target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 ```
 
-The self-test is intended to do real work and print diagnostics:
+The self-test performs real work and prints diagnostics:
 
-- screenshot capture (PNG size and dimensions)
-- a short live MP4 recording (H.264 + AAC), then probes it with the in-app player
-  (`live_clip_player=duration=… audio_track=true`)
-- audio endpoint probes (`audio_capture=mic:… system_loopback:…`) and an `AudioPipe` mix test
-- replay buffer fill, then an F8-equivalent replay clip save and player playback/seek check
-  (`in_app_player=opened duration=… played_to=… seek_mid=… seek_back=…`)
-- `shared_accounted`, adaptive `budget`, and `replay_memory_after_save(accounted,peak,budget,evicted)` lines
+- screenshot capture (PNG size and dimensions),
+- video encoder probe reporting the selected H.264 encoder name and `acceleration=hardware|software`,
+- a short live F9 MP4 recording (H.264 + AAC): the test records the baseline clip count, starts F9,
+  waits up to 10 seconds for recording to start, records for two seconds, sends the second F9
+  toggle to stop, and waits up to 25 seconds for recording to stop and a **newly saved** clip count
+  to increase; it then probes that clip with the in-app player
+  (`live_clip_player=duration=… audio_track=true`),
+- audio endpoint probes (`audio_capture=mic:… system_loopback:…`) and an `AudioPipe` mix test,
+- replay buffer fill, then an F8-equivalent replay clip save: it waits for the test fill threshold,
+  compares the saved replay duration with the elapsed wall-clock fill interval (tolerance 1s),
+  prints encoded/JPEG buffer state and shared memory accounting, and checks playback/seek in the
+  in-app player (`in_app_player=opened duration=… played_to=… seek_mid=… seek_back=…`),
+- `shared_accounted`, adaptive `budget`, and `replay_memory_after_save(accounted,peak,budget,evicted)` lines.
 
-**Known 0.5.1 self-test limitation:** the live-recording check starts F9 via
-`start_or_stop_recording(None)` once and then waits up to 25 seconds for a clip to be finalized,
-but does not issue the second F9 press that stops the unlimited-duration recording. It can
-therefore report `live_clip=FAILED no clip was saved within 25 seconds`, leave a partial
-recording in `Temp`, and skip or fail later replay checks. This is a known self-test script
-limitation in 0.5.1, not evidence that manual F9 recording is broken or that the build is fully
-validated. Do not describe the self-test as passing unless it actually exits 0 in your
-environment.
+The F9 sequence was corrected in 0.6.0 so the self-test no longer accepts an older clip as proof
+of a new recording. It still depends on a real Windows desktop session, capture hardware and audio
+endpoints, probes H.264 only (not H.265/HEVC), and exits non-zero with a failure summary if a
+check fails. Do not describe the self-test as passing unless it actually exits 0 in your
+environment, and do not treat a passing unit-test suite as full gameplay validation.
 
 ## Capture reliability notes
 
 - Desktop Duplication crops are relative to the selected DXGI output's actual desktop origin; this supports monitors placed left of or above the primary display.
 - The GDI fallback keeps negative desktop coordinates rather than clamping them to zero.
-- The replay buffer resets when the target changes; generation checks invalidate queued JPEG frames when the target changes or recording pauses. In 0.5.0 and 0.5.1 encoded-replay encoders are recreated on target switches even when dimensions match, and both JPEG/encoded F8 saves hold the buffer lock through readiness and drain.
+- Windows Graphics Capture is preferred; DXGI Desktop Duplication is only created when WGC is not active. WGC initializes COM MTA on the replay worker, sizes its pool from the actual capture item content size, bounds first-frame wait to 2 seconds, and reuses readback/frame buffers. D3D11 staging readback uses non-blocking maps with a 500 ms retry cap.
+- Replay startup requires a stable target/size for 5 seconds, preflights capture and the first frame before audio/encoders, and backs off after capture failures. Replay stops if the target window is destroyed or no first frame arrives.
+- The replay buffer resets when the target changes; generation checks invalidate queued JPEG frames when the target changes or recording pauses. Encoded-replay video and audio encoders are recreated on target switches even when dimensions match, and both JPEG/encoded F8 saves hold the buffer lock through readiness and drain.
+- Encoded F8 clips use the native non-fragmented MP4 writer first (`src/mp4_writer.rs`, temporary `.mp4-writing` file and atomic rename) and fall back to the Media Foundation mux path if direct writing declines the stream. The JPEG + PCM path remains for H.265 or when continuous encoded replay is unavailable.
 - Settings/library JSON writes use unique temp files and back up the previous file before replacing it, restoring it if the install fails.
-- Replay encoder errors are logged; failed video GOPs are cleared and hardware video/audio encoders attempt recovery. The ring is cleared when continuity cannot be guaranteed.
+- Replay encoder errors are logged; failed video GOPs are cleared and hardware video/audio encoders attempt recovery. The ring is cleared when continuity cannot be guaranteed. The continuous ring prefers hardware H.264 and accepts a software H.264 fallback at startup/target changes with a higher-CPU warning; resize/recovery replacements require hardware and stop replay otherwise.
 - Storage writes go to separate `CaptureLibrary\Videos` and `CaptureLibrary\Screenshots` trees; the library still scans legacy `Captures\` and older direct-under-`CaptureLibrary` files.
-- Settings files migrate to schema v4; old settings without `close_to_tray` get close-to-tray enabled to preserve old behaviour.
+- Settings files migrate to schema v7: schema v7 clears **Clip on any target** once on upgrade; schema v6 enables WGC direct capture; schema < 4 enables close-to-tray to preserve old behaviour.
 
 ## Probing a clip
 
@@ -97,33 +106,40 @@ decoder as the in-app player.
 
 ## Packaging a release
 
-The repository's **Release build (tag)** workflow is the official path. It builds on
-`windows-latest` from the tagged commit, validates the tag against `Cargo.toml`, optionally signs
-the executable when legitimate publisher secrets are configured, packages `ClipVault.exe` with
-`README.md`, `CHANGELOG.md`, `LICENSE`, and `SHA256SUMS.txt`, and uploads the portable ZIP plus
-`ClipVault-<version>-win64.zip.sha256` as a workflow artifact. It then installs Inno Setup 6,
-compiles `setup/ClipVault.iss` into `ClipVault-<version>-Setup-x64.exe`, uploads the installer EXE
-plus `ClipVault-<version>-Setup-x64.exe.sha256` as a separate workflow artifact, and runs
-`target/release/clipvault.exe --version` as a smoke test.
+The repository's **Release build (tag)** workflow is the official path. It triggers on pull
+requests, pushes to `release/**`, and version tags `v*`. On a tag it validates that the tag name
+equals `v<Cargo.toml version>`, builds on `windows-latest` from the tagged commit, optionally signs
+the application executable only when legitimate publisher secrets (`WINDOWS_CERTIFICATE_BASE64` and
+`WINDOWS_CERTIFICATE_PASSWORD`) are configured, packages `ClipVault.exe` with `README.md`,
+`CHANGELOG.md`, `LICENSE`, and `SHA256SUMS.txt` into `ClipVault-<version>-win64.zip` plus
+`ClipVault-<version>-win64.zip.sha256`, and uploads those as a portable workflow artifact. It then
+installs Inno Setup 6, compiles `setup/ClipVault.iss` into `ClipVault-<version>-Setup-x64.exe`,
+writes its `.exe.sha256` sidecar, uploads the installer EXE + checksum as a separate workflow
+artifact, and runs `target/release/clipvault.exe --version` as a smoke test.
 
-The workflow does **not** publish a GitHub Release automatically; release publication is a
-separate verified step after inspecting the downloaded artifact and checksums. Tag validation
-fails if the tag name does not equal `v<Cargo.toml version>`.
+On `v*` tag builds the workflow has `contents: write` and publishes the GitHub Release assets
+(ZIP, ZIP SHA-256, Setup EXE and Setup SHA-256) with generated release notes; the release is
+created/updated from the validated tag build. It does not bundle the installer inside the portable
+ZIP. No signing secrets are configured by default (and none are configured for v0.6.0), so builds
+are unsigned unless secrets are supplied; the Setup `.exe` itself is not Authenticode-signed by the
+workflow even when the embedded executable is signed. Unsigned builds can trigger SmartScreen or
+Defender warnings.
 
 To reproduce locally:
 
 1. `cargo build --release --locked`
-2. Stage `target\release\clipvault.exe` as `ClipVault-0.5.1-win64\ClipVault.exe` (release zips use
+2. Stage `target\release\clipvault.exe` as `ClipVault-0.6.0-win64\ClipVault.exe` (release zips use
    `ClipVault.exe`; the local Cargo binary is `clipvault.exe`).
 3. Copy `README.md`, `CHANGELOG.md`, `LICENSE`, and write/verify `SHA256SUMS.txt` and the ZIP
    `.sha256` file.
-4. Zip the folder as `ClipVault-0.5.1-win64.zip`, verify the extracted executable's `--version`
-   and Authenticode state, and publish the ZIP plus its checksum.
-5. With Inno Setup installed, run `iscc "/DAppVersion=0.5.1" setup\ClipVault.iss`; the installer
-   is written to `dist\ClipVault-0.5.1-Setup-x64.exe`. Write/verify
-   `ClipVault-0.5.1-Setup-x64.exe.sha256`, verify it starts and installs per-user without
-   elevation, and publish the installer plus its checksum. The Setup executable itself is not
-   Authenticode-signed by the current workflow even when the embedded `ClipVault.exe` is signed.
+4. Zip the folder as `ClipVault-0.6.0-win64.zip`, verify the extracted executable's `--version`
+   and Authenticode state, and keep the ZIP and its checksum as the portable download.
+5. With Inno Setup installed, run `iscc "/DAppVersion=0.6.0" setup\ClipVault.iss`; the installer
+   is written to `dist\ClipVault-0.6.0-Setup-x64.exe`. Write/verify
+   `ClipVault-0.6.0-Setup-x64.exe.sha256`, verify it starts and installs per-user without
+   elevation, and keep the installer and its checksum as the separate installer download. The
+   Setup executable itself is not Authenticode-signed by the current workflow even when the
+   embedded `ClipVault.exe` is signed.
 
 ## Project hygiene notes
 
@@ -133,7 +149,7 @@ To reproduce locally:
 
 ## Replay memory efficiency tests
 
-The replay memory-efficiency branch adds unit tests in `src/replay.rs`:
+The replay memory-efficiency work adds unit tests in `src/replay.rs`:
 
 - `drain_moves_queue_allocations_out_of_live_buffer` verifies draining transfers the queue allocations and preserves the buffered JPEG/audio payloads and byte count.
 - `drain_preserves_frame_audio_pairing_and_timing` verifies chronological pairing and the reported duration/FPS survive draining.
@@ -145,19 +161,30 @@ Run the full suite on Windows with `cargo test --locked`; the `rust-tests` GitHu
 The comprehensive memory optimisation adds accounting and ownership tests:
 
 - `src/replay_memory.rs`: `memory_accounting_tracks_charge_release_and_peak`,
-  `memory_budget_floor_and_audio_byte_count`, and `adaptive_budget_scales_with_ram_and_available_memory`
-  — shared budget charge/release/peak, the audio byte rule (`samples * 2`), and adaptive
-  one-eighth/physical/half-available clamping.
-- `src/models.rs`: `schema_three_migrates_close_to_tray_and_exit_confirmation`,
-  `schema_four_preserves_explicit_close_behaviour` — schema v4 migration defaults and preservation.
+  `memory_budget_floor_and_audio_byte_count`, `adaptive_budget_scales_with_ram_and_available_memory`,
+  and `release_detects_double_release_in_debug_builds` — shared budget charge/release/peak, the
+  audio byte rule (`samples * 2`), adaptive one-eighth/physical/half-available clamping, and debug
+  over-release detection.
+- `src/models.rs`: schema migration tests including schema v5/6/7 behavior, `direct_capture`
+  migration, game-only `clip_any_target` reset/preservation and replay pipeline change detection.
 - `src/library.rs`: `new_media_roots_are_separate_and_keep_legacy_captures_path` — separate
   Videos/Screenshots roots and legacy Captures path.
 - `src/replay.rs`: `push_counts_frames_and_audio_and_releases_on_clear`,
   `budget_evicts_oldest_pairs_and_never_drops_below_two_frames`,
   `shared_budget_counts_drained_data_until_save_job_drops_it`,
-  `new_buffer_uses_default_replay_memory_budget`.
-- `src/capture.rs`: `crop_bounds_rounds_to_even_and_clamps` — crop clamping/even rounding used by
-  the direct-from-staging crop (`DuplicationCapture::grab_cropped`).
+  `new_buffer_uses_default_replay_memory_budget`, and JPEG output-capacity recycling.
+- `src/capture.rs`: `crop_bounds_rounds_to_even_and_clamps` and odd-native dimension padding —
+  crop clamping/even rounding used by the direct-from-staging crop and `FrameOutput::apply`.
+
+0.6.0 also adds tests in `src/mp4_writer.rs` (11 tests covering atom sizes, Annex-B to AVCC,
+AVCC preservation, `stts` coalescing, one-based `stss`, AAC configuration, reordered PTS
+rejection, metadata-parser validation, second audio track layout, interleaved sample offsets and
+retained durations), `src/replay_encoded.rs` (bounded clip drain keyframe/window/audio-leading
+packet and low-memory drain keeps live ring), `src/audio.rs` (reusable chunk storage/zero-pad,
+elapsed chunk sizing independent of video FPS and bounds, FIFO trimming), `src/encoder.rs`
+(even padding/no-16-crop and 1080p exact dimensions), `src/live_encode.rs` (SPS/PPS recovery from
+Annex-B and AVCC IDR samples), `src/replay.rs` (recycled JPEG capacity), `src/capture_mode.rs`
+(encoded replay warning uses encoded bitrate) and replay target-gate/browser/system-surface tests.
 
 The `--self-test` output includes `shared_accounted`, `budget` and
 `replay_memory_after_save(accounted,peak,budget,evicted)` lines when it reaches those checks, and
@@ -180,3 +207,19 @@ cargo bench --bench replay_memory -- 300 3200 6400
 ```
 
 The benchmark prints allocation/reallocation call counts, requested allocation bytes, elapsed microseconds/nanoseconds, and retained live-queue capacity. Results are machine- and allocator-dependent; it measures isolated allocation churn, not process RSS or total end-to-end RAM, and is run manually or on a schedule rather than every push.
+
+## Reproducible CPU scaler benchmark
+
+`benches/scaler.rs` (registered as a harness-free bench in `Cargo.toml`) measures CPU
+`capture_mode::render_frame` only: a synthetic 1920×1080 BGRA source is scaled in fit mode to
+1080p, 1440p and 4K for 8 iterations, printing per-frame milliseconds and output
+megapixels/second.
+
+```powershell
+cargo bench --locked --bench scaler
+```
+
+The scaler uses f32 bilinear interpolation and precomputed horizontal/vertical coordinate maps.
+Windows CI runs this benchmark after the unit tests; it has no pass/fail threshold and does not
+measure capture, encoding, GPU transfer, process memory or end-to-end gameplay. GPU scaling is not
+implemented.

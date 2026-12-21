@@ -19,8 +19,8 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT,
+    D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
@@ -30,8 +30,10 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+    MonitorFromWindow, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
@@ -70,6 +72,39 @@ pub struct GraphicsDevice {
     pub winrt: IDirect3DDevice,
 }
 
+/// Read back a staging texture without allowing D3D11 Map to wait indefinitely on a busy or
+/// stalled graphics driver. DO_NOT_WAIT returns DXGI_ERROR_WAS_STILL_DRAWING while the GPU copy
+/// is pending; retry briefly, then let the capture worker fail cleanly.
+unsafe fn map_staging_read(
+    context: &ID3D11DeviceContext,
+    texture: &ID3D11Texture2D,
+) -> Result<D3D11_MAPPED_SUBRESOURCE> {
+    const DXGI_ERROR_WAS_STILL_DRAWING: u32 = 0x887A000A;
+    let started = std::time::Instant::now();
+    loop {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        match context.Map(
+            texture,
+            0,
+            D3D11_MAP_READ,
+            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+            Some(&mut mapped),
+        ) {
+            Ok(()) => return Ok(mapped),
+            Err(error)
+                if error.code().0 as u32 == DXGI_ERROR_WAS_STILL_DRAWING
+                    && started.elapsed() < Duration::from_millis(500) =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) if error.code().0 as u32 == DXGI_ERROR_WAS_STILL_DRAWING => {
+                return Err(anyhow!("GPU frame readback did not complete within 500 ms"));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 /// Lightweight adapter listing (no device is created).
 pub fn list_adapters() -> Vec<(String, String, u64, bool)> {
     let mut out = Vec::new();
@@ -101,6 +136,72 @@ pub fn list_adapters() -> Vec<(String, String, u64, bool)> {
         }
     }
     out
+}
+
+/// Resolve Auto to the DXGI adapter driving the target window's monitor. This keeps
+/// WGC readback on the game's display adapter on hybrid-GPU laptops instead of allowing
+/// DXGI's default adapter choice to select an unrelated integrated GPU.
+pub fn gpu_for_window(gpu: &str, hwnd: Option<HWND>) -> String {
+    if !gpu.trim().is_empty() && !gpu.eq_ignore_ascii_case("auto") {
+        return gpu.to_string();
+    }
+    let Some(hwnd) = hwnd else {
+        return "Auto".into();
+    };
+
+    // In hybrid-GPU systems the monitor may be physically wired to the integrated GPU even
+    // while a game renders on the discrete adapter. For automatic game capture, prefer the
+    // adapter with substantial dedicated VRAM; an explicit Settings choice still overrides
+    // this. Fall back to the monitor-driving adapter on integrated-only systems.
+    if let Some((id, name, vram_mb, _)) = list_adapters()
+        .into_iter()
+        .filter(|(_, _, vram_mb, software)| !software && *vram_mb >= 1024)
+        .max_by_key(|(_, _, vram_mb, _)| *vram_mb)
+    {
+        crate::log::info(format!(
+            "Auto GPU selection: preferring high-performance adapter '{name}' ({vram_mb} MiB dedicated VRAM) for replay capture target hwnd={:#x}",
+            hwnd.0 as isize
+        ));
+        return id;
+    }
+
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor.0.is_null() {
+            return "Auto".into();
+        }
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return "Auto".into();
+        };
+        let mut index = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(index) {
+            let mut output_index = 0u32;
+            while let Ok(output) = adapter.EnumOutputs(output_index) {
+                if output
+                    .GetDesc()
+                    .map(|desc| desc.Monitor == monitor)
+                    .unwrap_or(false)
+                {
+                    if let Ok(desc) = adapter.GetDesc1() {
+                        return format!(
+                            "{}:{}",
+                            desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart
+                        );
+                    }
+                }
+                output_index += 1;
+                if output_index > 32 {
+                    break;
+                }
+            }
+            index += 1;
+            if index > 32 {
+                break;
+            }
+        }
+    }
+    crate::log::warn("Could not map the target window's monitor to a DXGI adapter; falling back to Auto GPU selection");
+    "Auto".into()
 }
 
 pub fn find_adapter(gpu: &str) -> Option<IDXGIAdapter1> {
@@ -273,11 +374,35 @@ fn wgc_frame_matches_pool(
     pool_size == desired && frame_w == desired.0 && frame_h == desired.1
 }
 
+/// Keeps the replay worker's COM MTA alive for the lifetime of its WinRT capture objects.
+struct WgcComApartment;
+
+impl WgcComApartment {
+    fn initialize() -> Result<Self> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_err() {
+            return Err(anyhow!(
+                "Could not initialise the replay worker's COM MTA for Windows Graphics Capture: {hr:?}"
+            ));
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for WgcComApartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
 pub struct WgcCapture {
     pub device: GraphicsDevice,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     staging: Option<(u32, u32, ID3D11Texture2D)>,
+    /// Recycled CPU readback storage. Keeping the previous frame's allocation avoids
+    /// allocating several megabytes on every capture tick at high resolutions.
+    readback_buffer: Vec<u8>,
     /// Size the current frame pool was created with.
     pool_size: (u32, u32),
     pub width: u32,
@@ -287,23 +412,44 @@ pub struct WgcCapture {
     has_captured_frame: bool,
     /// Optional output size/scaling applied to every grabbed frame.
     pub output: Option<FrameOutput>,
+    /// Must be dropped after the WinRT capture objects above it.
+    _com_apartment: WgcComApartment,
 }
 
 impl WgcCapture {
     pub fn new(hwnd: isize, width: u32, height: u32, gpu: &str, cursor: bool) -> Result<Self> {
+        // This constructor runs on the replay worker, not the UI thread. WinRT interop still
+        // requires COM initialisation on that worker; keep the MTA alive until the capture
+        // session, frame pool and device have all been released.
+        let com_apartment = WgcComApartment::initialize()?;
+        crate::log::info("WGC init: replay worker COM MTA ready");
         let device = create_graphics_device(gpu)?;
+        crate::log::info("WGC init: D3D11/WinRT device ready");
         unsafe {
+            crate::log::info("WGC init: creating GraphicsCaptureItem interop factory");
             let factory: IGraphicsCaptureItemInterop =
                 windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
                     .context("WGC interop factory")?;
+            crate::log::info("WGC init: interop factory ready; creating capture item");
             let item: GraphicsCaptureItem = factory.CreateForWindow(HWND(hwnd as *mut _))?;
+            crate::log::info("WGC init: capture item ready; creating frame pool");
             let raw = item.Size()?;
             let size = SizeInt32 {
                 Width: raw.Width,
                 Height: raw.Height,
             };
-            let w = size.Width.max(width as i32).max(2) as u32;
-            let h = size.Height.max(height as i32).max(2) as u32;
+            // GraphicsCaptureItem.Size is the actual client content size. Do not
+            // enlarge the WGC pool to the outer DWM window rect: that creates a padded
+            // first surface and forces an avoidable pool recreation on the first frame.
+            let (w, h) = if size.Width > 0 && size.Height > 0 {
+                pool_size_for(size.Width as u32, size.Height as u32)
+            } else {
+                pool_size_for(width, height)
+            };
+            crate::log::info(format!(
+                "WGC init: item content={}x{}, requested rect={}x{}, initial frame pool={}x{}",
+                size.Width, size.Height, width, height, w, h
+            ));
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &device.winrt,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -313,20 +459,25 @@ impl WgcCapture {
                     Height: h as i32,
                 },
             )?;
+            crate::log::info("WGC init: frame pool ready; creating capture session");
             let session = pool.CreateCaptureSession(&item)?;
+            crate::log::info("WGC init: capture session ready; starting capture");
             let _ = session.SetIsCursorCaptureEnabled(cursor);
             let _ = session.SetIsBorderRequired(false);
             session.StartCapture()?;
+            crate::log::info("WGC init: capture started successfully");
             Ok(Self {
                 device,
                 pool,
                 session,
                 staging: None,
+                readback_buffer: Vec::new(),
                 pool_size: (w, h),
                 width: w,
                 height: h,
                 has_captured_frame: false,
                 output: None,
+                _com_apartment: com_apartment,
             })
         }
     }
@@ -369,13 +520,16 @@ impl WgcCapture {
                 } else {
                     // Give capture startup a bounded opportunity to deliver its first surface.
                     let mut first = None;
-                    for attempt in 0..30 {
+                    // Some DWM/WGC targets do not publish their first surface immediately.
+                    // Wait up to two seconds, but keep the wait bounded so a broken target
+                    // cannot pin the replay worker or make shutdown wait indefinitely.
+                    for attempt in 0..200 {
                         if let Ok(frame) = self.pool.TryGetNextFrame() {
                             first = Some(frame);
                             break;
                         }
-                        if attempt < 29 {
-                            std::thread::sleep(Duration::from_millis(4));
+                        if attempt < 199 {
+                            std::thread::sleep(Duration::from_millis(10));
                         }
                     }
                     first.ok_or_else(|| {
@@ -463,13 +617,14 @@ impl WgcCapture {
         // The WGC frame texture is already a BGRA texture on the same device, so copy it
         // straight into the staging texture (no intermediate DEFAULT-usage copy texture).
         self.device.context.CopyResource(staging, tex);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        self.device
-            .context
-            .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let mapped = map_staging_read(&self.device.context, staging)?;
         let stride = mapped.RowPitch as usize;
-        let mut data = vec![0u8; stride * height as usize];
-        std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), data.len());
+        let byte_len = stride
+            .checked_mul(height as usize)
+            .ok_or_else(|| anyhow!("WGC readback buffer size overflow"))?;
+        let mut data = std::mem::take(&mut self.readback_buffer);
+        data.resize(byte_len, 0);
+        std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), byte_len);
         self.device.context.Unmap(staging, 0);
         Ok(Frame {
             width,
@@ -477,6 +632,14 @@ impl WgcCapture {
             bgra: data,
             stride,
         })
+    }
+
+    /// Return a previously consumed frame allocation to the capture worker for reuse.
+    /// The frame is no longer referenced by the encoder when this is called.
+    pub fn recycle_frame(&mut self, frame: Frame) {
+        if frame.bgra.capacity() >= self.readback_buffer.capacity() {
+            self.readback_buffer = frame.bgra;
+        }
     }
 
     pub fn capture_png(&mut self, path: &Path) -> Result<(u32, u32)> {
@@ -707,10 +870,7 @@ impl DuplicationCapture {
         }
         let (_, _, st) = staging.as_ref().unwrap();
         device.context.CopyResource(st, &tex);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        device
-            .context
-            .Map(st, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let mapped = map_staging_read(&device.context, st)?;
         let pitch = mapped.RowPitch as usize;
         let result = if let Some((cx, cy, cw, ch)) = crop {
             match crop_bounds(width, height, cx, cy, cw, ch) {
@@ -892,7 +1052,56 @@ impl ReplayCapture {
     ) -> Self {
         let w = (rect.right - rect.left).max(2) as u32;
         let h = (rect.bottom - rect.top).max(2) as u32;
-        let dup = DuplicationCapture::new(rect.left, rect.top, gpu).ok();
+        // Prefer WGC when requested and avoid creating a Desktop Duplication device
+        // alongside it. Initialising both paths needlessly exercises two DXGI capture
+        // stacks and can trigger driver stalls on hybrid-GPU systems.
+        crate::log::info(format!(
+            "Capture init: backend preference={}, target={w}x{h}, hwnd_present={}, gpu={}",
+            if prefer_wgc { "WGC" } else { "DXGI" },
+            hwnd.is_some(),
+            if gpu.trim().is_empty() { "Auto" } else { gpu }
+        ));
+        let wgc = if prefer_wgc {
+            match hwnd {
+                Some(hw) => match WgcCapture::new(hw.0 as isize, w, h, gpu, cursor) {
+                    Ok(capture) => {
+                        crate::log::info("Capture init: WGC backend ready");
+                        Some(capture)
+                    }
+                    Err(error) => {
+                        crate::log::info(format!(
+                            "Capture init: WGC backend unavailable; trying fallback: {error:#}"
+                        ));
+                        None
+                    }
+                },
+                None => {
+                    crate::log::info(
+                        "Capture init: WGC skipped because the target has no window handle",
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let dup = if wgc.is_none() {
+            crate::log::info("Capture init: attempting DXGI Desktop Duplication fallback");
+            match DuplicationCapture::new(rect.left, rect.top, gpu) {
+                Ok(capture) => {
+                    crate::log::info("Capture init: DXGI Desktop Duplication ready");
+                    Some(capture)
+                }
+                Err(error) => {
+                    crate::log::info(format!(
+                        "Capture init: DXGI Desktop Duplication unavailable: {error:#}"
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let dup_origin = dup
             .as_ref()
             .map(|d| d.desktop_origin)
@@ -901,11 +1110,7 @@ impl ReplayCapture {
             rect,
             w,
             h,
-            wgc: if prefer_wgc {
-                hwnd.and_then(|hw| WgcCapture::new(hw.0 as isize, w, h, gpu, cursor).ok())
-            } else {
-                None
-            },
+            wgc,
             dup,
             dup_origin,
             use_gdi: false,
@@ -914,8 +1119,19 @@ impl ReplayCapture {
     }
     pub fn start(&mut self) -> Result<()> {
         if self.wgc.is_some() || self.dup.is_some() {
+            crate::log::info(format!(
+                "Capture init: selected backend={}",
+                if self.wgc.is_some() {
+                    "WGC"
+                } else {
+                    "DXGI Desktop Duplication"
+                }
+            ));
             return Ok(());
         }
+        crate::log::info(
+            "Capture init: hardware capture backends unavailable; selecting GDI fallback",
+        );
         self.use_gdi = true;
         Ok(())
     }
@@ -932,6 +1148,27 @@ impl ReplayCapture {
             None => frame,
         }
     }
+    /// Recycle a consumed WGC frame so the next readback can reuse its BGRA allocation.
+    pub fn recycle_frame(&mut self, frame: Frame) {
+        if let Some(wgc) = self.wgc.as_mut() {
+            wgc.recycle_frame(frame);
+        }
+    }
+
+    /// Return the D3D11 device used by the active capture backend. Replay's hardware encoder
+    /// uses this exact device through MF's DXGI device manager to keep capture and encode on
+    /// the same adapter on hybrid-GPU systems.
+    pub fn d3d_device(&self) -> Option<ID3D11Device> {
+        self.wgc
+            .as_ref()
+            .map(|capture| capture.device.device.clone())
+            .or_else(|| {
+                self.dup
+                    .as_ref()
+                    .map(|capture| capture.device.device.clone())
+            })
+    }
+
     pub fn grab(&mut self) -> Result<Frame> {
         // WGC applies the output scaling itself (set_output was forwarded above).
         if let Some(c) = self.wgc.as_mut() {
@@ -1066,8 +1303,8 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
                 }) {
                     Ok(()) => return Ok(()),
                     Err(e) => {
-                        crate::log::warn(format!(
-                            "WGC capture/encode failed, trying fallbacks: {e}"
+                        crate::log::info(format!(
+                            "WGC capture/encode unavailable; trying fallbacks: {e}"
                         ));
                         last_error = Some(format!("WGC encode failed: {e}"));
                     }
@@ -1105,8 +1342,8 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
             }) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
-                    crate::log::warn(format!(
-                        "Desktop Duplication capture/encode failed, trying GDI: {e}"
+                    crate::log::info(format!(
+                        "Desktop Duplication capture/encode unavailable; trying GDI: {e}"
                     ));
                     last_error = Some(format!("Desktop Duplication failed: {e}"));
                 }
@@ -1190,7 +1427,7 @@ pub fn write_screenshot(
                         "Screenshot: Windows Graphics Capture failed, trying next engine: {e:#}"
                     )),
                 },
-                Err(e) => crate::log::warn(format!(
+                Err(e) => crate::log::info(format!(
                     "Screenshot: Windows Graphics Capture unavailable: {e:#}"
                 )),
             }
@@ -1206,13 +1443,13 @@ pub fn write_screenshot(
             );
             match dup.capture_png_cropped(out_path, crop) {
                 Ok((a, b)) => return Ok((a, b, "DXGI Desktop Duplication")),
-                Err(e) => crate::log::warn(format!(
-                    "Screenshot: Desktop Duplication failed, falling back to GDI: {e:#}"
+                Err(e) => crate::log::info(format!(
+                    "Screenshot: Desktop Duplication unavailable; falling back to GDI: {e:#}"
                 )),
             }
         }
-        Err(e) => crate::log::warn(format!(
-            "Screenshot: Desktop Duplication unavailable, falling back to GDI: {e:#}"
+        Err(e) => crate::log::info(format!(
+            "Screenshot: Desktop Duplication unavailable; falling back to GDI: {e:#}"
         )),
     }
     let frame = gdi_capture(w as i32, h as i32, rect.left, rect.top)?;

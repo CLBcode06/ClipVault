@@ -7,14 +7,10 @@
 pub struct CaptureAccess {
     pub available: bool,
     pub status: String,
-    pub checked: bool,
 }
 
 pub fn probe_capture_access() -> CaptureAccess {
-    let mut out = CaptureAccess {
-        checked: true,
-        ..CaptureAccess::default()
-    };
+    let mut out = CaptureAccess::default();
     // GraphicsCaptureSession::IsSupported() is the portable capability query on Windows 10 2004+.
     match windows::Graphics::Capture::GraphicsCaptureSession::IsSupported() {
         Ok(true) => {

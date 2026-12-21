@@ -364,28 +364,47 @@ pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> 
             out[y * ow as usize * 4..y * ow as usize * 4 + dw as usize * 4].copy_from_slice(src);
         }
     } else {
-        let sw = frame.width.max(1) as f64;
-        let sh = frame.height.max(1) as f64;
-        let sx = sw / dw.max(1) as f64;
-        let sy = sh / dh.max(1) as f64;
-        for oy in 0..dh {
-            let fy =
-                ((oy as f64 + 0.5) * sy - 0.5).clamp(0.0, (frame.height.saturating_sub(1)) as f64);
-            let y0 = fy.floor() as usize;
-            let y1 = (y0 + 1).min(frame.height.saturating_sub(1) as usize);
-            let ty = fy - y0 as f64;
-            for ox in 0..dw {
-                let fx = ((ox as f64 + 0.5) * sx - 0.5)
-                    .clamp(0.0, (frame.width.saturating_sub(1)) as f64);
+        // Pixel interpolation does not need f64 precision. f32 arithmetic avoids the
+        // substantially more expensive per-channel f64 operations in this full-frame loop.
+        let sw = frame.width.max(1) as f32;
+        let sh = frame.height.max(1) as f32;
+        let sx = sw / dw.max(1) as f32;
+        let sy = sh / dh.max(1) as f32;
+        // Precompute source coordinates once per output row/column rather than doing
+        // floor/clamp/coordinate arithmetic for every output pixel. The maps are tiny compared
+        // with the frame buffer and particularly reduce CPU work at 1440p/4K.
+        let x_map: Vec<(usize, usize, f32)> = (0..dw)
+            .map(|ox| {
+                let fx =
+                    ((ox as f32 + 0.5) * sx - 0.5).clamp(0.0, frame.width.saturating_sub(1) as f32);
                 let x0 = fx.floor() as usize;
-                let x1 = (x0 + 1).min(frame.width.saturating_sub(1) as usize);
-                let tx = fx - x0 as f64;
-                let dst = ((dy + oy) as usize * ow as usize + (dx + ox) as usize) * 4;
+                (
+                    x0,
+                    (x0 + 1).min(frame.width.saturating_sub(1) as usize),
+                    fx - x0 as f32,
+                )
+            })
+            .collect();
+        let y_map: Vec<(usize, usize, f32)> = (0..dh)
+            .map(|oy| {
+                let fy = ((oy as f32 + 0.5) * sy - 0.5)
+                    .clamp(0.0, frame.height.saturating_sub(1) as f32);
+                let y0 = fy.floor() as usize;
+                (
+                    y0,
+                    (y0 + 1).min(frame.height.saturating_sub(1) as usize),
+                    fy - y0 as f32,
+                )
+            })
+            .collect();
+        for (oy, &(y0, y1, ty)) in y_map.iter().enumerate() {
+            for (ox, &(x0, x1, tx)) in x_map.iter().enumerate() {
+                let dst = ((dy as usize + oy) * ow as usize + (dx as usize + ox)) * 4;
                 for c in 0..4 {
-                    let p00 = frame.bgra[y0 * frame.stride + x0 * 4 + c] as f64;
-                    let p10 = frame.bgra[y0 * frame.stride + x1 * 4 + c] as f64;
-                    let p01 = frame.bgra[y1 * frame.stride + x0 * 4 + c] as f64;
-                    let p11 = frame.bgra[y1 * frame.stride + x1 * 4 + c] as f64;
+                    let p00 = frame.bgra[y0 * frame.stride + x0 * 4 + c] as f32;
+                    let p10 = frame.bgra[y0 * frame.stride + x1 * 4 + c] as f32;
+                    let p01 = frame.bgra[y1 * frame.stride + x0 * 4 + c] as f32;
+                    let p11 = frame.bgra[y1 * frame.stride + x1 * 4 + c] as f32;
                     let top = p00 + (p10 - p00) * tx;
                     let bot = p01 + (p11 - p01) * tx;
                     out[dst + c] = (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u8;
@@ -422,17 +441,33 @@ pub fn expected_replay_seconds(
 
 /// Amber warning text for the replay (F8) mode when the configured clip length cannot fit the
 /// payload budget at the chosen resolution/frame rate. `None` when the full length fits.
+#[allow(dead_code)] // Compatibility wrapper retained for existing tests/callers.
 pub fn replay_budget_warning(
     configured_seconds: f64,
     mode: &ModeConfig,
     source: (u32, u32),
     budget_bytes: usize,
 ) -> Option<String> {
-    // Conservative high-entropy estimate: ~0.18 bytes per pixel per frame at the JPEG quality
-    // used by the replay buffer (measured: 1080p noisy frames ≈ 25 KB; typical gameplay is
-    // several times smaller). Only a warning - the buffer always honors the clip length by
-    // evicting the oldest frames when the budget is reached.
-    let est = expected_replay_seconds(configured_seconds, mode, source, budget_bytes, 373_000);
+    replay_budget_warning_for_path(configured_seconds, mode, source, budget_bytes, None)
+}
+
+/// Replay-window warning using the active ring's storage model. Some(bps) means the
+/// continuous encoded H.264 ring is active; None uses the JPEG + PCM estimate.
+pub fn replay_budget_warning_for_path(
+    configured_seconds: f64,
+    mode: &ModeConfig,
+    source: (u32, u32),
+    budget_bytes: usize,
+    encoded_bitrate_bps: Option<u32>,
+) -> Option<String> {
+    let est = if let Some(bps) = encoded_bitrate_bps {
+        // Encoded video plus the 192 kbps AAC track; budget is payload bytes, not process RAM.
+        let bytes_per_second = (bps as f64 + 192_000.0) / 8.0;
+        (budget_bytes as f64 / bytes_per_second).min(configured_seconds)
+    } else {
+        // Conservative high-entropy JPEG estimate. This is only for the JPEG + PCM path.
+        expected_replay_seconds(configured_seconds, mode, source, budget_bytes, 373_000)
+    };
     if est + 0.5 >= configured_seconds {
         return None;
     }
@@ -452,8 +487,11 @@ pub fn replay_budget_warning(
     } else {
         format!("{} MiB", (budget_bytes / (1024 * 1024)).max(1))
     };
+    let path_label = encoded_bitrate_bps
+        .map(|bps| format!("encoded H.264 at {:.1} Mbps", bps as f64 / 1_000_000.0))
+        .unwrap_or_else(|| "high-detail JPEG + PCM".to_string());
     Some(format!(
-        "At {res} and {what}, the {budget_label} replay buffer budget holds roughly {:.0}s of high-detail footage, shorter than the {}s clip length - the oldest footage is dropped first, so F8 may save less than {}s. Lower the resolution or frame rate for F8 to keep the full length.",
+        "At {res} and {what}, the {budget_label} replay payload budget holds roughly {:.0}s of {path_label}, shorter than the {}s clip length - the oldest footage is dropped first, so F8 may save less than {}s. Lower the resolution or frame rate for F8 to keep the full length.",
         est, configured_seconds as u32, configured_seconds as u32
     ))
 }
@@ -757,6 +795,20 @@ mod tests {
     }
 
     #[test]
+    fn encoded_replay_warning_uses_encoded_bitrate_instead_of_jpeg_estimate() {
+        let budget = 96 * 1024 * 1024;
+        let low = mode("15", "native", "native");
+        assert!(
+            replay_budget_warning_for_path(30.0, &low, (1920, 1080), budget, Some(12_000_000),)
+                .is_none()
+        );
+        let warning =
+            replay_budget_warning_for_path(30.0, &low, (1920, 1080), budget, Some(40_000_000))
+                .unwrap();
+        assert!(warning.contains("encoded H.264"));
+    }
+
+    #[test]
     fn replay_budget_warning_only_when_window_is_shorter() {
         let budget = 96 * 1024 * 1024;
         // High-detail estimate ~373 KB/frame at 1080p: 15 fps for 30 s (450 frames) needs
@@ -787,7 +839,7 @@ mod tests {
             ..Settings::default()
         };
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("\"schema_version\":4"));
+        assert!(json.contains("\"schema_version\":7"));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.replay_fps, "120");
         assert_eq!(back.record_fps, "60");
@@ -795,7 +847,7 @@ mod tests {
         assert_eq!(back.record_resolution, "1440p");
         assert_eq!(back.resolution_scaling, "fit");
         assert_eq!(back.bitrate_mode, "custom");
-        assert_eq!(back.schema_version, 4);
+        assert_eq!(back.schema_version, 7);
         // Independence: changing F8 does not change F9 and vice versa.
         let mut only_f8 = back.clone();
         only_f8.replay_fps = "30".into();
@@ -814,7 +866,7 @@ mod tests {
         let old = r#"{"fps":120,"bitrate_mbps":12,"max_clip_seconds":30}"#;
         let parsed: Settings = serde_json::from_str(old).unwrap();
         let parsed = parsed.sanitized();
-        assert_eq!(parsed.schema_version, 4);
+        assert_eq!(parsed.schema_version, 7);
         assert_eq!(
             parsed.record_mode().fps,
             FpsSetting::Fixed(120),
