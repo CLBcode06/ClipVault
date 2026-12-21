@@ -417,10 +417,16 @@ unsafe fn build_video_encoder(
     } else {
         None
     };
-    let encoder_device = alternate_device
-        .as_ref()
-        .map(|graphics| &graphics.device)
-        .or(d3d_device);
+    let capture_matches_encoder = encoder_vendor.is_none_or(|vendor| {
+        capture_adapter_name
+            .as_deref()
+            .is_some_and(|name| name.to_ascii_lowercase().contains(vendor))
+    });
+    let encoder_device = if capture_matches_encoder {
+        d3d_device
+    } else {
+        alternate_device.as_ref().map(|graphics| &graphics.device)
+    };
     let d3d_manager = if hardware {
         if let Some(device) = encoder_device {
             let mut reset_token = 0u32;
