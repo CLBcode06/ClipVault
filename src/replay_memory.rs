@@ -261,8 +261,8 @@ mod tests {
         mem.release(700);
         assert_eq!(mem.accounted(), 800);
         assert_eq!(mem.peak(), 1500);
-        // Releasing more than is accounted clamps at zero.
-        mem.release(5000);
+        // Release the remaining reservation exactly; over-release is covered by the panic test.
+        mem.release(800);
         assert_eq!(mem.accounted(), 0);
         assert!(!mem.over_budget());
     }
