@@ -441,6 +441,7 @@ pub fn expected_replay_seconds(
 
 /// Amber warning text for the replay (F8) mode when the configured clip length cannot fit the
 /// payload budget at the chosen resolution/frame rate. `None` when the full length fits.
+#[allow(dead_code)] // Compatibility wrapper retained for existing tests/callers.
 pub fn replay_budget_warning(
     configured_seconds: f64,
     mode: &ModeConfig,
