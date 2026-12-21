@@ -26,9 +26,8 @@ pub struct Settings {
     pub record_resolution: String,
     /// F8 replay-clip output resolution, same format as `record_resolution`.
     pub replay_resolution: String,
-    /// "native" (default): a resolution preset never changes the captured size - the native
-    /// size is kept. "fit": scale the frame into the chosen resolution with black bars,
-    /// preserving the aspect ratio.
+    /// Legacy v0.2-v0.5 scaling preference retained for settings-file compatibility.
+    /// Resolution presets now always fit/letterbox; Native preserves the source dimensions.
     pub resolution_scaling: String,
     /// "recommended" (default) or "custom" (use `bitrate_mbps` for both modes).
     pub bitrate_mode: String,
