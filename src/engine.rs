@@ -2124,11 +2124,14 @@ impl Engine {
                 let fps = drain.fps.max(1);
                 let seconds = drain.seconds;
                 crate::log::info(format!(
-                    "F8 save: remux started (video_samples={}, audio_samples={}, duration={:.1}s)",
+                    "F8 save: detached snapshot ready (video_samples={}, audio_samples={}, duration={:.1}s, payload_bytes={})",
                     drain.video.len(),
                     drain.audio.len(),
-                    seconds
+                    seconds,
+                    drain.accounted_bytes()
                 ));
+                let save_started = std::time::Instant::now();
+                crate::log::info("F8 save: MP4 remux started");
                 let progress_engine = engine.clone();
                 let result = crate::live_encode::mux_drain_to_mp4_with_progress(
                     &out_path,
@@ -2147,17 +2150,29 @@ impl Engine {
                 match result {
                     Ok(()) => {
                         engine.replay_save_progress.store(99, Ordering::Relaxed);
-                        crate::log::info("F8 save: MP4 remux complete; finalizing library entry");
+                        crate::log::info(format!(
+                            "F8 save: MP4 remux complete in {:.2}s; finalizing library entry",
+                            save_started.elapsed().as_secs_f64()
+                        ));
+                        let library_started = std::time::Instant::now();
                         match engine.finalize_clip(&out_path, &target, seconds) {
                             Ok(item) => {
                                 engine.replay_save_progress.store(100, Ordering::Release);
+                                crate::log::info(format!(
+                                    "F8 save: library entry finalized in {:.2}s (total {:.2}s)",
+                                    library_started.elapsed().as_secs_f64(),
+                                    save_started.elapsed().as_secs_f64()
+                                ));
                                 engine.set_status(format!(
                                     "Clip saved from previous {:.1}s - {}",
                                     item.duration_seconds, item.game
                                 ))
                             }
                             Err(e) => {
-                                crate::log::error(format!("Could not save clip: {e:#}"));
+                                crate::log::error(format!(
+                                    "F8 save: library finalization failed after {:.2}s: {e:#}",
+                                    library_started.elapsed().as_secs_f64()
+                                ));
                                 let _ = std::fs::remove_file(&out_path);
                                 engine.set_status(format!("Could not save clip: {e}"));
                             }
