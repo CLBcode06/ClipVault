@@ -601,6 +601,8 @@ impl Engine {
         // Unlimited timestamps: capture-clock microseconds since the first buffered frame, and
         // audio sized to the real gap between frames so audio stays paired with the video.
         let clock_start = std::time::Instant::now();
+        let mut paused_at: Option<std::time::Instant> = None;
+        let mut paused_total = Duration::ZERO;
         let mut last_pts_us = 0u64;
         // JPEG compression is CPU-heavy at high resolutions. Keep it off the capture/audio
         // worker and bound the hand-off to a few frames so RAM cannot grow during a save stall.
@@ -637,8 +639,19 @@ impl Engine {
             // Preserve the previous game buffer briefly while focus is on another app.
             // Do not append desktop frames/audio during this grace period.
             if !self.replay_allowed_for(&crate::sync::lock(&self.target).clone()) {
+                if paused_at.is_none() {
+                    paused_at = Some(std::time::Instant::now());
+                }
+                // Discard audio captured while the user is away from the game so it cannot
+                // be appended to the game's replay when focus returns.
+                let _ = crate::sync::lock(&audio).next_chunk(
+                    (crate::audio::SAMPLE_RATE / 10) as usize,
+                );
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
+            }
+            if let Some(start) = paused_at.take() {
+                paused_total += start.elapsed();
             }
             if crate::sync::lock(&self.recording).is_some() {
                 // Live recording uses its own capture worker; pause buffering to avoid two captures.
@@ -688,7 +701,10 @@ impl Engine {
             // clock only after JPEG compression, all of that work is added on top of the requested
             // interval and a nominal 60 fps replay can run substantially slower.
             crate::sync::lock(&buffer).mark_capture_started();
-            let now_us = clock_start.elapsed().as_micros() as u64;
+            let now_us = clock_start
+                .elapsed()
+                .saturating_sub(paused_total)
+                .as_micros() as u64;
             // Pair audio with the actual interval since the previous accepted frame.
             // This keeps fixed-FPS clips in real time when capture/JPEG work overruns.
             let want_frames = if last_pts_us == 0 {
@@ -800,8 +816,19 @@ impl Engine {
             // Keep the last game footage during a short alt-tab grace period. The
             // foreground application must not be appended to the previous game's buffer.
             if !self.replay_allowed_for(&crate::sync::lock(&self.target).clone()) {
+                if paused_at.is_none() {
+                    paused_at = Some(std::time::Instant::now());
+                }
+                // Discard audio captured while the user is away from the game so it cannot
+                // be appended to the game's replay when focus returns.
+                let _ = crate::sync::lock(&audio).next_chunk(
+                    (crate::audio::SAMPLE_RATE / 10) as usize,
+                );
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
+            }
+            if let Some(start) = paused_at.take() {
+                paused_total += start.elapsed();
             }
             if crate::sync::lock(&self.recording).is_some() {
                 {
@@ -886,7 +913,10 @@ impl Engine {
                     b.clear();
                 }
             }
-            let now_us = clock_start.elapsed().as_micros() as u64;
+            let now_us = clock_start
+                .elapsed()
+                .saturating_sub(paused_total)
+                .as_micros() as u64;
             // Keep audio consumption tied to elapsed capture time, not the requested
             // video rate. If capture/encoding overruns a frame deadline, the next audio
             // packet grows to cover that interval instead of silently shortening the clip.
