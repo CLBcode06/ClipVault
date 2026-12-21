@@ -64,7 +64,7 @@ pub struct Engine {
     /// Start time of the short grace window after focus leaves an eligible game.
     pub replay_disallowed_since_ms: AtomicU64,
     /// Foreground target identity and first-seen time used to debounce launch/focus churn.
-    pub replay_candidate: Mutex<Option<(isize, String, u64)>>,
+    pub replay_candidate: Mutex<Option<(isize, String, u32, u32, u64)>>,
     /// Backoff after a capture backend fails to deliver its initial frame; prevents an
     /// automatic encoder/capture restart loop on a broken target or driver.
     pub replay_retry_after_ms: AtomicU64,
@@ -266,20 +266,40 @@ impl Engine {
                 if now < retry_after {
                     return;
                 }
-                let identity = (target.hwnd, target.process.to_ascii_lowercase());
+                let rect = if target.hwnd != 0 {
+                    game::target_rect(&target)
+                } else {
+                    game::highlighted_rect(0)
+                };
+                let identity = (
+                    target.hwnd,
+                    target.process.to_ascii_lowercase(),
+                    (rect.right - rect.left).max(2) as u32,
+                    (rect.bottom - rect.top).max(2) as u32,
+                );
                 let stable_since = {
                     let mut candidate = crate::sync::lock(&self.replay_candidate);
                     match candidate.as_ref() {
-                        Some((hwnd, process, since))
-                            if *hwnd == identity.0 && *process == identity.1 =>
+                        Some((hwnd, process, width, height, since))
+                            if *hwnd == identity.0
+                                && *process == identity.1
+                                && *width == identity.2
+                                && *height == identity.3 =>
                         {
                             *since
                         }
                         _ => {
-                            *candidate = Some((identity.0, identity.1.clone(), now));
+                            *candidate = Some((
+                                identity.0,
+                                identity.1.clone(),
+                                identity.2,
+                                identity.3,
+                                now,
+                            ));
                             crate::log::info(format!(
-                                "Replay startup debounce: target '{}' ({}) became eligible; waiting {}s of stable foreground",
-                                target.title, target.process, STABLE_FOREGROUND_MS / 1000
+                                "Replay startup debounce: target '{}' ({}) at {}x{} became eligible; waiting {}s of stable foreground and size",
+                                target.title, target.process, identity.2, identity.3,
+                                STABLE_FOREGROUND_MS / 1000
                             ));
                             return;
                         }
@@ -289,8 +309,8 @@ impl Engine {
                     return;
                 }
                 crate::log::info(format!(
-                    "Replay startup debounce: target '{}' ({}) remained stable; starting capture",
-                    target.title, target.process
+                    "Replay startup debounce: target '{}' ({}) remained stable at {}x{}; starting capture",
+                    target.title, target.process, identity.2, identity.3
                 ));
                 self.start_replay_buffer();
             }
