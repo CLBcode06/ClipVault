@@ -290,26 +290,41 @@ impl EncodedReplayBuffer {
             }
         }
         // If the window has not filled yet, start at the oldest retained IDR.
-        if !self.video.iter().take(start + 1).any(|sample| sample.keyframe) {
-            start = self.video.iter().position(|sample| sample.keyframe).unwrap_or(0);
+        if !self
+            .video
+            .iter()
+            .take(start + 1)
+            .any(|sample| sample.keyframe)
+        {
+            start = self
+                .video
+                .iter()
+                .position(|sample| sample.keyframe)
+                .unwrap_or(0);
         }
         self.drain_from(start)
     }
 
     fn drain_from(&mut self, video_start: usize) -> EncodedDrain {
-        let first_video_pts = self.video.get(video_start).map(|s| s.pts_100ns).unwrap_or(0);
+        let first_video_pts = self
+            .video
+            .get(video_start)
+            .map(|sample| sample.pts_100ns)
+            .unwrap_or(0);
         // Keep one AAC packet before the first video frame to avoid cutting the audio
         // decoder's leading overlap; discard audio belonging to older replay footage.
-        let audio_start = self.audio.iter()
+        let audio_start = self
+            .audio
+            .iter()
             .position(|sample| sample.pts_100ns >= first_video_pts)
-            .map(|i| i.saturating_sub(1))
+            .map(|index| index.saturating_sub(1))
             .unwrap_or_else(|| self.audio.len().saturating_sub(1));
         let video_slice = self.video.iter().skip(video_start);
         let audio_slice = self.audio.iter().skip(audio_start);
         let base = match (self.video.get(video_start), self.audio.get(audio_start)) {
-            (Some(v), Some(a)) => v.pts_100ns.min(a.pts_100ns),
-            (Some(v), None) => v.pts_100ns,
-            (None, Some(a)) => a.pts_100ns,
+            (Some(video), Some(audio)) => video.pts_100ns.min(audio.pts_100ns),
+            (Some(video), None) => video.pts_100ns,
+            (None, Some(audio)) => audio.pts_100ns,
             (None, None) => 0,
         };
         let video_count = self.video.len().saturating_sub(video_start);
@@ -317,12 +332,17 @@ impl EncodedReplayBuffer {
         let charged = video_slice.clone().map(EncodedSample::bytes).sum::<usize>()
             + audio_slice.clone().map(EncodedAudio::bytes).sum::<usize>();
         let empty_drain = || EncodedDrain {
-            video: Vec::new(), audio: Vec::new(), seconds: 0.0,
-            fps: self.fps, width: self.width, height: self.height,
+            video: Vec::new(),
+            audio: Vec::new(),
+            seconds: 0.0,
+            fps: self.fps,
+            width: self.width,
+            height: self.height,
             video_codec: self.video_codec.clone(),
             sequence_header: self.sequence_header.clone(),
             audio_user_data: self.audio_user_data.clone(),
-            memory: Some(self.memory.clone()), charged: 0,
+            memory: Some(self.memory.clone()),
+            charged: 0,
         };
         if !self.memory.try_reserve(charged) {
             return empty_drain();
@@ -340,7 +360,8 @@ impl EncodedReplayBuffer {
             }
             data.extend_from_slice(&sample.data);
             video.push(EncodedSample {
-                data, pts_100ns: sample.pts_100ns.saturating_sub(base),
+                data,
+                pts_100ns: sample.pts_100ns.saturating_sub(base),
                 keyframe: sample.keyframe,
             });
         }
@@ -357,18 +378,26 @@ impl EncodedReplayBuffer {
             }
             data.extend_from_slice(&sample.data);
             audio.push(EncodedAudio {
-                data, pts_100ns: sample.pts_100ns.saturating_sub(base),
+                data,
+                pts_100ns: sample.pts_100ns.saturating_sub(base),
             });
         }
-        let seconds = video.last()
+        let seconds = video
+            .last()
             .map(|sample| sample.pts_100ns as f64 / 10_000_000.0)
             .unwrap_or(0.0);
         EncodedDrain {
-            video, audio, seconds, fps: self.fps, width: self.width, height: self.height,
+            video,
+            audio,
+            seconds,
+            fps: self.fps,
+            width: self.width,
+            height: self.height,
             video_codec: self.video_codec.clone(),
             sequence_header: self.sequence_header.clone(),
             audio_user_data: self.audio_user_data.clone(),
-            memory: Some(self.memory.clone()), charged,
+            memory: Some(self.memory.clone()),
+            charged,
         }
     }
 
