@@ -25,6 +25,7 @@ fn factory() -> Result<IWICImagingFactory> {
 }
 
 /// Encode a BGRA frame into JPEG bytes using WIC.
+#[allow(dead_code)] // Compatibility wrapper for tests and external module callers.
 pub fn encode_jpeg(width: u32, height: u32, bgra: &[u8], stride: usize) -> Result<Vec<u8>> {
     let mut scratch = Vec::new();
     encode_jpeg_with_scratch(width, height, bgra, stride, &mut scratch)
@@ -32,6 +33,7 @@ pub fn encode_jpeg(width: u32, height: u32, bgra: &[u8], stride: usize) -> Resul
 
 /// Encode using caller-owned BGRA-to-BGR scratch storage. The scratch allocation is retained
 /// between frames, avoiding a full-frame RGB allocation on every replay-buffer push.
+#[allow(dead_code)] // Compatibility wrapper; the replay hot path uses the reusable-output variant.
 pub fn encode_jpeg_with_scratch(
     width: u32,
     height: u32,
