@@ -1079,7 +1079,7 @@ impl Engine {
             // video rate. If capture/encoding overruns a frame deadline, the next audio
             // packet grows to cover that interval instead of silently shortening the clip.
             let elapsed_us = now_us.saturating_sub(last_pts_us);
-            let want_frames = crate::audio::frames_for_elapsed_us(if last_pts_us == 0 {
+            let want_frames = crate::audio::AudioPipe::frames_for_elapsed_us(if last_pts_us == 0 {
                 now_us
             } else {
                 elapsed_us
