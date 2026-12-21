@@ -4940,7 +4940,7 @@ fn draw_hero(
     );
     // Allow users to mark an uncatalogued executable as a game without editing files.
     if !target.is_game && !target.process.is_empty() {
-        let mark = rect(x + w - d.sc(138), y + d.sc(42), d.sc(124), d.sc(24));
+        let mark = rect(tx, y + d.sc(82), d.sc(124), d.sc(18));
         let hov = st.hovered(&mark);
         d.text_center(
             "Mark as game",
