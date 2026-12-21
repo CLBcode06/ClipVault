@@ -169,8 +169,8 @@ impl ReplayMemory {
         }
     }
 
-    /// Return `bytes` to the shared budget (saturating at zero so a double release can never
-    /// underflow the counter).
+    /// Return `bytes` to the shared budget. Debug builds assert on over-release; release builds
+    /// saturate at zero so an accounting bug cannot underflow the counter.
     pub fn release(&self, bytes: usize) {
         if bytes == 0 {
             return;
