@@ -162,8 +162,26 @@ mod tests {
             }
         }
         let t0 = std::time::Instant::now();
-        let jpeg = super::encode_jpeg(w, h, &bgra, (w * 4) as usize).expect("encode");
+        let mut rgb_scratch = Vec::new();
+        let jpeg = super::encode_jpeg_with_scratch(
+            w,
+            h,
+            &bgra,
+            (w * 4) as usize,
+            &mut rgb_scratch,
+        )
+        .expect("encode");
         let enc_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let scratch_capacity = rgb_scratch.capacity();
+        let _second = super::encode_jpeg_with_scratch(
+            w,
+            h,
+            &bgra,
+            (w * 4) as usize,
+            &mut rgb_scratch,
+        )
+        .expect("encode with reused scratch");
+        assert_eq!(rgb_scratch.capacity(), scratch_capacity);
         assert!(jpeg.len() > 100);
         assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
         let t1 = std::time::Instant::now();
