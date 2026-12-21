@@ -476,9 +476,12 @@ mod tests {
     #[test]
     fn drain_budget_failure_keeps_live_ring_and_does_not_allocate_copy() {
         let memory = ReplayMemory::new(150);
+        let budget = memory.budget();
         let mut buffer = EncodedReplayBuffer::new(5.0, 30, 640, 480, "H.264", memory.clone());
-        assert!(buffer.push_video(sample(0, true, 100)));
-        assert_eq!(memory.accounted(), 100);
+        // ReplayMemory enforces a 4 MiB minimum budget; leave only 50 bytes free
+        // so reserving the save-job copy must fail without mutating the live ring.
+        assert!(buffer.push_video(sample(0, true, budget - 50)));
+        assert_eq!(memory.accounted(), budget - 50);
 
         let drain = buffer.drain();
         assert!(drain.video.is_empty());
@@ -489,7 +492,7 @@ mod tests {
         );
         assert_eq!(
             memory.accounted(),
-            100,
+            budget - 50,
             "failed drain must release its reservation"
         );
     }
