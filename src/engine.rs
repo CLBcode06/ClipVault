@@ -852,24 +852,19 @@ impl Engine {
                 .as_micros() as u64;
             // Pair audio with the actual interval since the previous accepted frame.
             // This keeps fixed-FPS clips in real time when capture/JPEG work overruns.
-            let want_frames = if last_pts_us == 0 {
-                // The first PCM packet covers only the elapsed interval from the replay
-                // clock origin to this first captured frame; consuming a full nominal
-                // frame here overlaps the next packet when the first frame arrives early.
-                ((now_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000).max(1))
-                    .min(crate::audio::SAMPLE_RATE as usize)
+            // The first chunk spans the replay-clock origin; later chunks span the time since
+            // the last submitted frame. Keep audio granularity independent of video FPS and
+            // allow up to ten seconds to recover from a delayed capture tick.
+            let interval_us = if last_pts_us == 0 {
+                now_us
             } else {
-                (((now_us.saturating_sub(last_pts_us)) as usize
-                    * crate::audio::SAMPLE_RATE as usize
-                    / 1_000_000)
-                    .max(1))
-                .min(crate::audio::SAMPLE_RATE as usize)
+                now_us.saturating_sub(last_pts_us)
             };
-            pcm_f32.clear();
+            let want_frames = crate::audio::frames_for_elapsed_us(interval_us);
             // A poisoned audio lock is recovered and logged instead of silently dropping the
             // audio track to silence.
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
-            pcm_f32.extend_from_slice(&a.next_chunk(want_frames));
+            a.next_chunk_into(want_frames, &mut pcm_f32);
             pcm16.clear();
             pcm16.extend(
                 pcm_f32
@@ -1079,19 +1074,13 @@ impl Engine {
             // video rate. If capture/encoding overruns a frame deadline, the next audio
             // packet grows to cover that interval instead of silently shortening the clip.
             let elapsed_us = now_us.saturating_sub(last_pts_us);
-            let want_frames = if last_pts_us == 0 {
-                // The first PCM packet covers only the elapsed interval from the replay
-                // clock origin to this first captured frame; consuming a full nominal
-                // frame here overlaps the next packet when the first frame arrives early.
-                ((now_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000).max(1))
-                    .min(crate::audio::SAMPLE_RATE as usize)
+            let want_frames = crate::audio::frames_for_elapsed_us(if last_pts_us == 0 {
+                now_us
             } else {
-                ((elapsed_us as usize * crate::audio::SAMPLE_RATE as usize / 1_000_000).max(1))
-                    .min(crate::audio::SAMPLE_RATE as usize)
-            };
-            pcm_f32.clear();
+                elapsed_us
+            });
             let mut a = crate::sync::lock_named(&audio, "replay audio capture state");
-            pcm_f32.extend_from_slice(&a.next_chunk(want_frames));
+            a.next_chunk_into(want_frames, &mut pcm_f32);
             pcm16.clear();
             pcm16.extend(
                 pcm_f32
