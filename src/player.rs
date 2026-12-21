@@ -231,6 +231,7 @@ impl AudioThread {
                             if bytes.is_empty() {
                                 continue;
                             }
+                            let byte_count = bytes.len();
                             if wo.is_none() {
                                 wo = WaveOut::open(rate, channels).ok();
                             }
@@ -239,9 +240,11 @@ impl AudioThread {
                                     queued.push_back(buffer);
                                 } else {
                                     worker_outstanding.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                                    worker_bytes.fetch_sub(byte_count, std::sync::atomic::Ordering::AcqRel);
                                 }
                             } else {
                                 worker_outstanding.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                                worker_bytes.fetch_sub(byte_count, std::sync::atomic::Ordering::AcqRel);
                             }
                         }
                         Ok(AudioCmd::Stop) => {
