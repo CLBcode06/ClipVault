@@ -10,13 +10,13 @@ mod capture {
     }
 }
 
-#[path = "../src/models.rs"]
-mod models;
 #[path = "../src/capture_mode.rs"]
 mod capture_mode;
+#[path = "../src/models.rs"]
+mod models;
 
 use capture::Frame;
-use capture_mode::{parse_fps, parse_resolution, parse_scaling, ModeConfig, BitrateMode, Resolution};
+use capture_mode::{parse_fps, parse_resolution, parse_scaling, BitrateMode, ModeConfig, Resolution};
 use std::hint::black_box;
 use std::time::Instant;
 
