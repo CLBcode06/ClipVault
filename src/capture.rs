@@ -19,7 +19,8 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_MAP_READ,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
@@ -78,7 +79,6 @@ unsafe fn map_staging_read(
     context: &ID3D11DeviceContext,
     texture: &ID3D11Texture2D,
 ) -> Result<D3D11_MAPPED_SUBRESOURCE> {
-    const D3D11_MAP_FLAG_DO_NOT_WAIT: u32 = 0x100000;
     const DXGI_ERROR_WAS_STILL_DRAWING: u32 = 0x887A000A;
     let started = std::time::Instant::now();
     loop {
