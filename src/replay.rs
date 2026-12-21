@@ -104,6 +104,8 @@ pub struct ReplayBuffer {
     memory: Arc<ReplayMemory>,
     /// Reused full-frame BGRA-to-BGR conversion storage for JPEG encoding.
     rgb_scratch: Vec<u8>,
+    /// One recycled compressed-frame allocation reused after the oldest frame is evicted.
+    jpeg_pool: Vec<Vec<u8>>,
     /// Count of frames dropped due to the memory budget (diagnostics).
     pub dropped_for_budget: u64,
 }
@@ -144,6 +146,7 @@ impl ReplayBuffer {
             audio_bytes: 0,
             memory,
             rgb_scratch: Vec::new(),
+            jpeg_pool: Vec::with_capacity(1),
             dropped_for_budget: 0,
         }
     }
@@ -170,9 +173,19 @@ impl ReplayBuffer {
         self.last_push = Some(Instant::now());
     }
 
+    fn recycle_jpeg(&mut self, mut jpeg: Vec<u8>) {
+        jpeg.clear();
+        // Retain only one buffer: this captures the common one-frame eviction cadence without
+        // accumulating spare high-resolution allocations outside the payload budget.
+        if self.jpeg_pool.is_empty() {
+            self.jpeg_pool.push(jpeg);
+        }
+    }
+
     fn pop_front(&mut self) -> bool {
         if let Some(f) = self.frames.pop_front() {
             let fb = frame_bytes(&f.jpeg);
+            self.recycle_jpeg(f.jpeg);
             self.frame_bytes = self.frame_bytes.saturating_sub(fb);
             self.buffered_bytes = self.buffered_bytes.saturating_sub(fb);
             self.memory.release(fb);
@@ -207,16 +220,20 @@ impl ReplayBuffer {
     pub fn push_with_timing(&mut self, frame: &Frame, audio_chunk: Vec<i16>, pts_us: Option<u64>) {
         let w = frame.width & !1;
         let h = frame.height & !1;
-        let jpeg = match crate::jpeg::encode_jpeg_with_scratch(
+        let mut jpeg = self.jpeg_pool.pop().unwrap_or_default();
+        if crate::jpeg::encode_jpeg_with_scratch_into(
             w,
             h,
             &frame.bgra,
             frame.stride,
             &mut self.rgb_scratch,
-        ) {
-            Ok(j) => j,
-            Err(_) => return,
-        };
+            &mut jpeg,
+        )
+        .is_err()
+        {
+            self.recycle_jpeg(jpeg);
+            return;
+        }
         let fb = frame_bytes(&jpeg);
         let ab = audio_bytes(&audio_chunk);
         while !self.memory.try_reserve(fb + ab) {
@@ -224,6 +241,7 @@ impl ReplayBuffer {
             // pair still does not fit (e.g. a save job holds most of the budget), drop the new
             // pair: the account never exceeds the budget and the next frame is tried again.
             if self.frames.is_empty() {
+                self.recycle_jpeg(jpeg);
                 return;
             }
             let before = self.buffered_bytes;
@@ -350,7 +368,9 @@ impl ReplayBuffer {
 
     /// Drop all buffered data and return its bytes to the shared budget.
     pub fn clear(&mut self) {
-        self.frames.clear();
+        while let Some(frame) = self.frames.pop_front() {
+            self.recycle_jpeg(frame.jpeg);
+        }
         self.audio.clear();
         if self.buffered_bytes > 0 {
             self.memory.release(self.buffered_bytes);
