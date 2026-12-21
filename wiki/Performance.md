@@ -24,12 +24,24 @@ fallback = 256 MiB if GlobalMemoryStatusEx fails
   fallback path, plus drained data held by an in-flight save until it is dropped.
 - The budget is chosen at startup from currently available memory; it does not resize during the
   session.
-- Other memory (capture buffers, temporary JPEG/encoder buffers, decoded frames, Media Foundation
-  encoder buffers, GPU resources and the dashboard) sits outside the account.
+- Other memory (capture buffers, temporary JPEG/encoder buffers, reusable RGB scratch and the
+  recycled JPEG vector's spare capacity, decoded frames, Media Foundation encoder buffers, GPU
+  resources and the dashboard) sits outside the account.
 
-No end-to-end 0.5.1 process memory benchmark is claimed here. The 0.4.x benchmark figures below
+No end-to-end 0.5.1 or 0.5.2 process memory benchmark is claimed here. The 0.4.x benchmark figures below
 were measured with the old fixed payload budget and should not be read as measurements of the
 adaptive-budget build.
+
+## CPU scaler microbenchmark (0.5.2 development)
+
+Run `cargo bench --bench scaler` on Windows to measure the CPU bilinear scaler using a synthetic
+1920×1080 BGRA source rendered to 1080p, 1440p and 4K. The benchmark reports median-independent
+per-run milliseconds per frame and output megapixels per second; Windows CI runs it after the
+unit tests and prints the measurements in the workflow log. It measures only the scaler function,
+not capture, encoding, GPU transfer, full-process memory or end-to-end gameplay. The current
+implementation uses f32 interpolation and precomputed horizontal/vertical coordinate maps.
+GPU scaling remains unimplemented and requires a separate Direct3D video-processor/shader
+investigation and image-quality validation before it can be considered.
 
 ## 0.4.0-beta.1 measured benchmark (historical baseline)
 
