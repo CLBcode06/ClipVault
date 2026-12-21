@@ -1233,7 +1233,6 @@ impl Engine {
         let mut pending_initial_frame = Some(initial_frame);
         let unlimited = matches!(fps, crate::capture_mode::FpsSetting::Unlimited);
         let target_check_frames = nominal_fps.max(1);
-        let clock_start = std::time::Instant::now();
         let mut paused_at: Option<std::time::Instant> = None;
         let mut paused_total = Duration::ZERO;
         let mut last_pts_us = 0u64;
