@@ -3048,22 +3048,17 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
             // is running and never hold up the window thread.
             st.refresh();
             st.invalidate();
-            if !BACKGROUND_POLL_RUNNING.swap(
-                true,
-                std::sync::atomic::Ordering::AcqRel,
-            ) {
+            if !BACKGROUND_POLL_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 let engine = Arc::clone(&st.engine);
-                let hwnd = st.hwnd;
+                let hwnd = st.hwnd.0 as usize;
                 let spawned = std::thread::Builder::new()
                     .name("clipvault-startup".into())
                     .spawn(move || {
                         struct StartupReset;
                         impl Drop for StartupReset {
                             fn drop(&mut self) {
-                                BACKGROUND_POLL_RUNNING.store(
-                                    false,
-                                    std::sync::atomic::Ordering::Release,
-                                );
+                                BACKGROUND_POLL_RUNNING
+                                    .store(false, std::sync::atomic::Ordering::Release);
                             }
                         }
                         let _reset = StartupReset;
@@ -3072,7 +3067,7 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                         engine.start_replay_buffer();
                         unsafe {
                             let _ = PostMessageW(
-                                Some(hwnd),
+                                Some(HWND(hwnd as *mut _)),
                                 WM_BACKGROUND_POLL_DONE,
                                 WPARAM(1),
                                 LPARAM(0),
@@ -3080,10 +3075,7 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                         }
                     });
                 if let Err(e) = spawned {
-                    BACKGROUND_POLL_RUNNING.store(
-                        false,
-                        std::sync::atomic::Ordering::Release,
-                    );
+                    BACKGROUND_POLL_RUNNING.store(false, std::sync::atomic::Ordering::Release);
                     crate::log::error(format!(
                         "Could not start background startup initialisation: {e}"
                     ));
@@ -3169,12 +3161,9 @@ unsafe extern "system" fn wnd_proc(
                 // thread: a slow driver/COM call must not stop the message pump.
                 if st.last_background_tick.elapsed() >= std::time::Duration::from_millis(250) {
                     st.last_background_tick = std::time::Instant::now();
-                    if !BACKGROUND_POLL_RUNNING.swap(
-                        true,
-                        std::sync::atomic::Ordering::AcqRel,
-                    ) {
+                    if !BACKGROUND_POLL_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
                         let engine = Arc::clone(&st.engine);
-                        let hwnd = st.hwnd;
+                        let hwnd = st.hwnd.0 as usize;
                         let before = st.snapshot.clone();
                         let spawned = std::thread::Builder::new()
                             .name("clipvault-ui-background-poll".into())
@@ -3182,10 +3171,8 @@ unsafe extern "system" fn wnd_proc(
                                 struct PollReset;
                                 impl Drop for PollReset {
                                     fn drop(&mut self) {
-                                        BACKGROUND_POLL_RUNNING.store(
-                                            false,
-                                            std::sync::atomic::Ordering::Release,
-                                        );
+                                        BACKGROUND_POLL_RUNNING
+                                            .store(false, std::sync::atomic::Ordering::Release);
                                     }
                                 }
                                 let _reset = PollReset;
@@ -3212,7 +3199,7 @@ unsafe extern "system" fn wnd_proc(
                                 );
                                 unsafe {
                                     let _ = PostMessageW(
-                                        Some(hwnd),
+                                        Some(HWND(hwnd as *mut _)),
                                         WM_BACKGROUND_POLL_DONE,
                                         WPARAM(changed as usize),
                                         LPARAM(0),
@@ -3220,13 +3207,8 @@ unsafe extern "system" fn wnd_proc(
                                 }
                             });
                         if let Err(e) = spawned {
-                            BACKGROUND_POLL_RUNNING.store(
-                                false,
-                                std::sync::atomic::Ordering::Release,
-                            );
-                            crate::log::error(format!(
-                                "Could not start background UI poll: {e}"
-                            ));
+                            BACKGROUND_POLL_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                            crate::log::error(format!("Could not start background UI poll: {e}"));
                         }
                     }
                 }
