@@ -29,6 +29,8 @@ jobs:
         run: cargo test --locked
       - name: Build all targets
         run: cargo build --locked --all-targets
+      - name: Benchmark CPU scaler (1080p, 1440p, 4K)
+        run: cargo bench --locked --bench scaler
       - name: Install cargo-audit
         uses: taiki-e/install-action@v2
         with:
