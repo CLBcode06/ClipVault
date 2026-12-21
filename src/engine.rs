@@ -1019,6 +1019,8 @@ impl Engine {
         let mut last_health_log = std::time::Instant::now();
         let mut captured_frames = 0u64;
         let mut capture_errors = 0u64;
+        let mut encoded_video_samples = 0u64;
+        let mut last_video_output = std::time::Instant::now();
         loop {
             let still_current = crate::sync::lock(&self.replay_encoded_buffer)
                 .as_ref()
@@ -1276,8 +1278,12 @@ impl Engine {
                 let encoded = video_enc.encode_at(&f.bgra, f.stride, pts_100ns);
                 if captured_frames == 1 {
                     match &encoded {
+                        Ok(samples) if samples.is_empty() => crate::log::info(format!(
+                            "Replay worker [encoded]: first frame accepted; hardware encoder is priming (no access unit emitted yet, elapsed_ms={:.1})",
+                            encode_started.elapsed().as_secs_f64() * 1000.0
+                        )),
                         Ok(samples) => crate::log::info(format!(
-                            "Replay worker [encoded]: first video encode complete (output_samples={}, elapsed_ms={:.1})",
+                            "Replay worker [encoded]: first frame encoded (output_samples={}, elapsed_ms={:.1})",
                             samples.len(), encode_started.elapsed().as_secs_f64() * 1000.0
                         )),
                         Err(error) => crate::log::error(format!(
@@ -1295,6 +1301,11 @@ impl Engine {
                 }
                 match encoded {
                     Ok(vid_samples) => {
+                        if !vid_samples.is_empty() {
+                            encoded_video_samples =
+                                encoded_video_samples.saturating_add(vid_samples.len() as u64);
+                            last_video_output = std::time::Instant::now();
+                        }
                         let mut b = crate::sync::lock(&buffer);
                         for sample in vid_samples {
                             b.push_video(sample);
@@ -1398,9 +1409,10 @@ impl Engine {
             }
             if last_health_log.elapsed() >= Duration::from_secs(5) {
                 crate::log::info(format!(
-                    "Replay worker [encoded] health: frames_acquired={} capture_errors={} encoder='{}' hardware={} elapsed_s={:.1}",
-                    captured_frames, capture_errors, video_enc.name(), video_enc.is_hardware(),
-                    clock_start.elapsed().as_secs_f64()
+                    "Replay worker [encoded] health: frames_acquired={} capture_errors={} video_access_units={} seconds_since_video_output={:.1} encoder='{}' hardware={} elapsed_s={:.1}",
+                    captured_frames, capture_errors, encoded_video_samples,
+                    last_video_output.elapsed().as_secs_f64(), video_enc.name(),
+                    video_enc.is_hardware(), clock_start.elapsed().as_secs_f64()
                 ));
                 last_health_log = std::time::Instant::now();
             }
