@@ -1047,7 +1047,7 @@ pub struct Mp4Metadata {
 /// Upper bound on the `moov` payload we are willing to load (a few MB even for long clips).
 const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
 
-pub pub(crate) fn parse_mp4_metadata(path: &Path) -> Option<Mp4Metadata> {
+pub(crate) fn parse_mp4_metadata(path: &Path) -> Option<Mp4Metadata> {
     let file = fs::File::open(path).ok()?;
     let file_len = file.metadata().ok()?.len();
     let mut reader = std::io::BufReader::new(file);
