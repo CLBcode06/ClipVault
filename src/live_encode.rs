@@ -1,11 +1,10 @@
 //! Continuous H.264/AAC encoding for the replay buffer (v0.3.0).
 //!
 //! Instead of storing JPEG frames and re-encoding them on F8, the replay loop encodes each
-//! frame once with a hardware H.264 MFT and stores the finished access units in
-//! [`crate::replay_encoded::EncodedReplayBuffer`]. Saving a clip is then a pure remux (copy the
-//! encoded samples into an MP4), which is why F8 becomes almost instant. When no hardware H.264
-//! encoder is available the caller uses the JPEG replay path instead, so ClipVault never keeps a
-//! software encoder running continuously in the background.
+//! frame once with a hardware-first H.264 MFT (software H.264 is the explicit CPU fallback) and
+//! stores finished access units in [`crate::replay_encoded::EncodedReplayBuffer`]. Saving a clip
+//! is then a pure remux (copy the encoded samples into an MP4), keeping F8 fast. JPEG replay is
+//! reserved for cases where continuous H.264 cannot be started or H.265 is explicitly selected.
 //!
 //! The encoder is deliberately long-lived: creating an MFT per frame would be far slower than
 //! the JPEG path. It is recreated (and the ring cleared) when the capture target or its size
