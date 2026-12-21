@@ -127,7 +127,7 @@ fn audio_specific_config(blob: &[u8]) -> Result<Vec<u8>> {
         let frequency_index = ((candidate[0] & 7) << 1) | (candidate[1] >> 7);
         let channels = (candidate[1] >> 3) & 0x0f;
         if object_type == 2 && frequency_index == 3 && channels == 2 {
-            return Ok(candidate.to_vec());
+            return Ok(candidate[..2].to_vec());
         }
     }
     bail!("Media Foundation AAC user data did not contain AAC-LC 48-kHz stereo AudioSpecificConfig")
@@ -339,6 +339,7 @@ where F: FnMut(u32) {
     }
     let audio_duration=((1024u64*MEDIA_TIMESCALE as u64)+24_000)/48_000;
     for s in &drain.audio {
+        ensure!(s.data.len() <= u32::MAX as usize, "AAC sample exceeds 4 GiB");
         samples.push(Sample{data:s.data.clone(),pts:s.pts_100ns.max(0) as u64,duration:audio_duration as u32,sync:true,track:Track::Audio});
     }
     samples.sort_by_key(|s|s.pts);
