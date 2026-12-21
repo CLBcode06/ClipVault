@@ -2258,12 +2258,8 @@ fn run_action(st: &mut AppState, action: Action) {
             let default_root = crate::library::default_library_root();
             if st.snapshot.recording {
                 st.error("Stop the recording before changing the library folder.");
-            } else if let Err(e) = st.engine.switch_root(&default_root) {
-                st.error(format!("Could not restore the default library folder: {e}"));
             } else {
-                st.refresh();
-                st.reset_editable_fields();
-                st.toast(format!("Storage location restored to {}", st.snapshot.root));
+                let _ = start_engine_action(st, EngineAction::SwitchRoot(default_root));
             }
         }
         Action::PickRoot => {
