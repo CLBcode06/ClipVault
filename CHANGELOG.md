@@ -3,8 +3,8 @@
 ## [0.5.2] - Unreleased
 
 ### Improved
-- **Replay audio interval alignment:** the first JPEG and encoded replay audio packets now cover the elapsed interval up to the first captured video timestamp instead of consuming a full nominal frame period, avoiding an initial overlap when the first frame arrives early.
-- **Audio capture allocations:** WASAPI packet-to-stereo conversion reuses per-stream scratch storage instead of allocating a new vector for every packet. The resampler FIFO has an explicit stereo-frame bound and regression coverage for overflow trimming.
+- **Replay audio interval alignment:** JPEG and encoded replay loops timestamp each audio interval after capture returns, so capture stalls are included in the matching interval; audio chunk sizing is elapsed-time based, independent of video FPS, and bounded to ten seconds for recovery.
+- **Audio capture allocations:** WASAPI packet conversion, mixer output, resampler queues and consumer PCM storage now retain reusable capacity; resampler and mixed queues are bounded and trimmed on complete stereo-frame boundaries.
 - **Replay memory diagnostics:** debug builds now detect replay-memory releases larger than the outstanding reservation, helping expose double-release/accounting bugs.
 - **Replay-window warning:** Settings uses the active encoded H.264 bitrate plus AAC rate when the continuous encoded ring is running, and retains the JPEG + PCM estimate for the fallback path.
 - **First-run target policy:** new settings schema records whether the Clip on any target explanation has been shown. On first launch, users can enable F8 on any foreground target or retain the recognised-games-only default.
@@ -13,10 +13,10 @@
 - **Self-test F9 sequence:** the automated live-recording check now waits for F9 startup, records briefly, sends the second F9 toggle to stop, and waits for a newly saved clip rather than accepting an older clip.
 
 ### Still requires work and Windows validation
-- Issue #37 still needs real-game 60/144 FPS A/V validation and confirmation that the initial encoded and JPEG audio timelines remain aligned across real capture conditions.
+- Issue #37 still needs real-game 60/144 FPS A/V validation; CI and synthetic tests cannot establish real-device sync.
 - Issue #48 still needs Windows validation of the existing 15-second grace period and Mark as game action; the first-run explanation is now implemented.
-- Issues #15, #16, #19, #41, #46, and #51 are not all complete. The allocation, accounting, scaler and low-FPS audio work needs further implementation and benchmarking before the release is ready.
-- The self-test already compares F8 replay duration with elapsed wall-clock time; issue #54 still needs encoder identity and hardware/software reporting, plus Windows validation of the corrected F9 start/stop/save sequence.
+- JPEG RGB conversion and audio allocation hot paths have reusable buffers; CPU scaling still needs representative 1080p/1440p/4K benchmark and image-quality validation. The replay payload budget intentionally excludes process/encoder/capture memory and is documented as such.
+- The self-test compares F8 replay duration with elapsed wall-clock time and now reports the selected video encoder and hardware/software acceleration; Windows validation of F9 start/stop/save remains required.
 - No claim of full Windows gameplay validation is made by CI alone.
 
 ## [0.5.1] - 2026-12-21
