@@ -17,15 +17,15 @@ use crate::replay_encoded::{EncodedAudio, EncodedSample};
 use anyhow::{anyhow, Result};
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
-use windows::core::{GUID, HRESULT, IUnknown, Interface};
-use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
+use windows::core::{IUnknown, Interface, GUID, HRESULT};
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
-    METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MFAudioFormat_AAC,
-    MFAudioFormat_PCM, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Audio,
-    MFMediaType_Video, MFSampleExtension_CleanPoint, MFTEnumEx, MFT_FRIENDLY_NAME_Attribute,
+    CODECAPI_AVEncMPVGOPSize, IMFActivate, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType,
+    IMFSample, IMFTransform, METransformDrainComplete, METransformHaveOutput,
+    METransformNeedInput, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Audio, MFMediaType_Video,
+    MFSampleExtension_CleanPoint, MFTEnumEx, MFT_FRIENDLY_NAME_Attribute,
     MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    CODECAPI_AVEncMPVGOPSize, MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL,
+    MFT_CATEGORY_AUDIO_ENCODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL,
     MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
@@ -40,6 +40,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_TRANSFORM_ASYNC_UNLOCK,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
 
 fn pack_u32_pair(a: u32, b: u32) -> u64 {
     ((a as u64) << 32) | b as u64
@@ -281,11 +282,8 @@ struct ICodecApi_Vtbl {
     GetParameterValues: usize,
     GetDefaultValue: usize,
     GetValue: usize,
-    SetValue: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *const GUID,
-        *const VARIANT,
-    ) -> HRESULT,
+    SetValue:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *const GUID, *const VARIANT) -> HRESULT,
     RegisterForEvent: usize,
     UnregisterForEvent: usize,
     SetAllDefaults: usize,
@@ -1332,9 +1330,8 @@ mod tests {
     #[test]
     fn extracts_sps_pps_from_annex_b_idr_sample() {
         let sample = [
-            0, 0, 0, 1, 0x65, 0x88, 0x84,
-            0, 0, 1, 0x67, 0x64, 0, 0x28,
-            0, 0, 1, 0x68, 0xee, 0x3c, 0x80,
+            0, 0, 0, 1, 0x65, 0x88, 0x84, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 1, 0x68, 0xee, 0x3c,
+            0x80,
         ];
         let header = extract_h264_sequence_header(&sample).unwrap();
         assert_eq!(&header[..6], &[1, 0x64, 0, 0x28, 0xff, 0xe1]);
@@ -1348,8 +1345,7 @@ mod tests {
     #[test]
     fn extracts_sps_pps_from_avcc_length_prefixed_sample() {
         let sample = [
-            0, 0, 0, 4, 0x67, 0x64, 0, 0x28,
-            0, 0, 0, 4, 0x68, 0xee, 0x3c, 0x80,
+            0, 0, 0, 4, 0x67, 0x64, 0, 0x28, 0, 0, 0, 4, 0x68, 0xee, 0x3c, 0x80,
         ];
         assert!(extract_h264_sequence_header(&sample).is_some());
     }
