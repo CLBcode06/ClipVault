@@ -67,6 +67,7 @@ const AUDIO_STREAM: u32 = -3i32 as u32; // MF_SOURCE_READER_FIRST_AUDIO_STREAM
 const MEDIASOURCE_ATTR: u32 = -1i32 as u32; // MF_SOURCE_READER_MEDIASOURCE
 
 /// Video frame decoded for display (BGRA, tightly packed top-down).
+#[derive(Clone)]
 pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
@@ -231,7 +232,7 @@ impl Drop for AudioThread {
     }
 }
 
-pub struct ClipPlayer {
+pub struct PlayerCore {
     /// Keeps this thread's COM apartment initialised while SourceReaders are alive.
     _com: ComApartment,
     /// Primary source reader: video stream only (RGB32/NV12).
@@ -267,9 +268,9 @@ pub struct ClipPlayer {
     display_size: (u32, u32),
 }
 
-unsafe impl Send for ClipPlayer {}
+unsafe impl Send for PlayerCore {}
 
-impl ClipPlayer {
+impl PlayerCore {
     pub fn open(path: &Path) -> Result<Self> {
         use std::os::windows::ffi::OsStrExt;
 
@@ -733,6 +734,175 @@ impl ClipPlayer {
                 }
             }
         }
+    }
+}
+
+
+/// UI-facing player handle. Media Foundation readers and all decode work live on
+/// a dedicated worker; the window thread only reads a small snapshot and sends commands.
+#[derive(Clone)]
+struct PlayerSnapshot {
+    duration: f64,
+    current_time: f64,
+    width: u32,
+    height: u32,
+    playing: bool,
+    ended: bool,
+    frame: Option<std::sync::Arc<VideoFrame>>,
+    muted: bool,
+    has_audio: bool,
+    last_error: Option<String>,
+}
+
+enum PlayerCommand {
+    SetPlaying(bool),
+    Toggle,
+    Seek(f64),
+    ToggleMute,
+    Shutdown,
+}
+
+pub struct ClipPlayer {
+    pub duration: f64,
+    pub current_time: f64,
+    pub width: u32,
+    pub height: u32,
+    pub playing: bool,
+    pub ended: bool,
+    pub frame: Option<std::sync::Arc<VideoFrame>>,
+    pub muted: bool,
+    pub has_audio: bool,
+    pub last_error: Option<String>,
+    snapshot: std::sync::Arc<std::sync::Mutex<PlayerSnapshot>>,
+    tx: std::sync::mpsc::Sender<PlayerCommand>,
+}
+
+impl ClipPlayer {
+    pub fn open(path: &Path) -> Result<Self> {
+        let path = path.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel::<PlayerCommand>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<PlayerSnapshot, String>>(1);
+        let snapshot = std::sync::Arc::new(std::sync::Mutex::new(PlayerSnapshot {
+            duration: 0.0, current_time: 0.0, width: 0, height: 0,
+            playing: false, ended: false, frame: None, muted: false,
+            has_audio: false, last_error: None,
+        }));
+        let worker_snapshot = snapshot.clone();
+        std::thread::Builder::new()
+            .name("clipvault-player-decode".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                // COM and Media Foundation are initialized on the thread that owns the readers.
+                let mut core = match PlayerCore::open(&path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(format!("{e:#}")));
+                        return;
+                    }
+                };
+                let mut published_frame: Option<std::sync::Arc<VideoFrame>> = None;
+                let mut published_ptr = 0usize;
+                let make_snapshot = |core: &PlayerCore,
+                                     frame: &mut Option<std::sync::Arc<VideoFrame>>,
+                                     frame_ptr: &mut usize| {
+                    if let Some(current) = core.frame.as_ref() {
+                        let ptr = current.bgra.as_ptr() as usize;
+                        if ptr != *frame_ptr {
+                            *frame = Some(std::sync::Arc::new(current.clone()));
+                            *frame_ptr = ptr;
+                        }
+                    }
+                    PlayerSnapshot {
+                        duration: core.duration,
+                        current_time: core.current_time,
+                        width: core.width,
+                        height: core.height,
+                        playing: core.playing,
+                        ended: core.ended,
+                        frame: frame.clone(),
+                        muted: core.muted,
+                        has_audio: core.has_audio,
+                        last_error: core.last_error.clone(),
+                    }
+                };
+                let initial = make_snapshot(&core, &mut published_frame, &mut published_ptr);
+                {
+                    if let Ok(mut state) = worker_snapshot.lock() { *state = initial.clone(); }
+                }
+                let _ = ready_tx.send(Ok(initial));
+                loop {
+                    match rx.recv_timeout(std::time::Duration::from_millis(8)) {
+                        Ok(PlayerCommand::SetPlaying(play)) => core.set_playing(play),
+                        Ok(PlayerCommand::Toggle) => core.toggle(),
+                        Ok(PlayerCommand::Seek(t)) => core.seek_to(t),
+                        Ok(PlayerCommand::ToggleMute) => core.toggle_mute(),
+                        Ok(PlayerCommand::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if core.playing { core.tick(); }
+                        }
+                    }
+                    let state = make_snapshot(&core, &mut published_frame, &mut published_ptr);
+                    if let Ok(mut current) = worker_snapshot.lock() { *current = state; }
+                }
+                // PlayerCore and its audio output thread are dropped here, away from the UI.
+                drop(core);
+            })
+            .context("Start background clip playback worker")?;
+
+        let initial = ready_rx.recv()
+            .map_err(|_| anyhow!("Clip playback worker exited before opening the clip"))?
+            .map_err(|e| anyhow!(e))?;
+        Ok(Self {
+            duration: initial.duration,
+            current_time: initial.current_time,
+            width: initial.width,
+            height: initial.height,
+            playing: initial.playing,
+            ended: initial.ended,
+            frame: initial.frame,
+            muted: initial.muted,
+            has_audio: initial.has_audio,
+            last_error: initial.last_error,
+            snapshot,
+            tx,
+        })
+    }
+
+    /// Refresh UI-visible state without performing any decoding or waiting on Media Foundation.
+    pub fn tick(&mut self) {
+        let state = match self.snapshot.lock() {
+            Ok(s) => s.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        self.duration = state.duration;
+        self.current_time = state.current_time;
+        self.width = state.width;
+        self.height = state.height;
+        self.playing = state.playing;
+        self.ended = state.ended;
+        self.frame = state.frame;
+        self.muted = state.muted;
+        self.has_audio = state.has_audio;
+        self.last_error = state.last_error;
+    }
+
+    pub fn set_playing(&mut self, play: bool) {
+        let _ = self.tx.send(PlayerCommand::SetPlaying(play));
+    }
+    pub fn toggle(&mut self) {
+        let _ = self.tx.send(PlayerCommand::Toggle);
+    }
+    pub fn toggle_mute(&mut self) {
+        let _ = self.tx.send(PlayerCommand::ToggleMute);
+    }
+    pub fn seek_to(&mut self, seconds: f64) {
+        let _ = self.tx.send(PlayerCommand::Seek(seconds));
+    }
+}
+
+impl Drop for ClipPlayer {
+    fn drop(&mut self) {
+        let _ = self.tx.send(PlayerCommand::Shutdown);
     }
 }
 
