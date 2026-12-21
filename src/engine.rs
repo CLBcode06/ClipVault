@@ -846,6 +846,9 @@ impl Engine {
             // clock only after JPEG compression, all of that work is added on top of the requested
             // interval and a nominal 60 fps replay can run substantially slower.
             crate::sync::lock(&buffer).mark_capture_started();
+            // Timestamp after capture returns so a slow Desktop Duplication/WGC grab is included
+            // in this interval rather than shifting its audio into the following video packet.
+            let captured = capture.grab();
             let now_us = clock_start
                 .elapsed()
                 .saturating_sub(paused_total)
@@ -871,7 +874,6 @@ impl Engine {
                     .iter()
                     .map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16),
             );
-            let captured = capture.grab();
             let frame = match captured {
                 Ok(f) => {
                     last_frame = Some(f);
@@ -1066,6 +1068,9 @@ impl Engine {
                         .as_micros() as u64;
                 }
             }
+            // Capture first, then stamp the interval at the instant the frame is available.
+            // This includes time spent blocked in the capture API in the matching audio packet.
+            let captured = capture.grab();
             let now_us = clock_start
                 .elapsed()
                 .saturating_sub(paused_total)
@@ -1087,7 +1092,6 @@ impl Engine {
                     .iter()
                     .map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16),
             );
-            let captured = capture.grab();
             let frame = match captured {
                 Ok(f) => {
                     last_frame = Some(f);
