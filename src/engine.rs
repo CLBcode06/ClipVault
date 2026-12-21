@@ -2130,27 +2130,63 @@ impl Engine {
                     drain.accounted_bytes()
                 ));
                 let save_started = std::time::Instant::now();
-                crate::log::info("F8 save: MP4 remux started");
-                let progress_engine = engine.clone();
-                let result = crate::live_encode::mux_drain_to_mp4_with_progress(
+                crate::log::info("F8 save: direct MP4 writer started");
+                let direct_progress_engine = engine.clone();
+                let direct_result = crate::mp4_writer::write_encoded_drain(
                     &out_path,
                     &drain,
-                    bitrate,
-                    fps,
                     move |percent| {
-                        let previous = progress_engine
+                        let previous = direct_progress_engine
                             .replay_save_progress
                             .swap(percent as u64, Ordering::Relaxed);
                         if previous != percent as u64 {
-                            progress_engine.post_refresh();
+                            direct_progress_engine.post_refresh();
                         }
                     },
                 );
+                let result = match direct_result {
+                    Ok(()) => {
+                        crate::log::info(format!(
+                            "F8 save: direct MP4 write complete in {:.2}s",
+                            save_started.elapsed().as_secs_f64()
+                        ));
+                        Ok(())
+                    }
+                    Err(direct_error) => {
+                        crate::log::warn(format!(
+                            "F8 save: direct MP4 writer declined this stream; falling back to Media Foundation remux: {direct_error:#}"
+                        ));
+                        let _ = std::fs::remove_file(&out_path);
+                        let fallback_started = std::time::Instant::now();
+                        let fallback_progress_engine = engine.clone();
+                        let fallback = crate::live_encode::mux_drain_to_mp4_with_progress(
+                            &out_path,
+                            &drain,
+                            bitrate,
+                            fps,
+                            move |percent| {
+                                let previous = fallback_progress_engine
+                                    .replay_save_progress
+                                    .swap(percent as u64, Ordering::Relaxed);
+                                if previous != percent as u64 {
+                                    fallback_progress_engine.post_refresh();
+                                }
+                            },
+                        );
+                        if fallback.is_ok() {
+                            crate::log::info(format!(
+                                "F8 save: Media Foundation fallback remux completed in {:.2}s",
+                                fallback_started.elapsed().as_secs_f64()
+                            ));
+                        }
+                        fallback
+                    }
+                };
                 match result {
                     Ok(()) => {
                         engine.replay_save_progress.store(99, Ordering::Relaxed);
                         crate::log::info(format!(
-                            "F8 save: MP4 remux complete in {:.2}s; finalizing library entry",
+                            "F8 save: MP4 write complete in {:.2}s; finalizing library entry",
                             save_started.elapsed().as_secs_f64()
                         ));
                         let library_started = std::time::Instant::now();
