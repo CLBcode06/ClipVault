@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Fallback memory budget for the buffered (compressed) frames and audio.
+#[allow(dead_code)] // Compatibility constant used by the test-only constructor.
 pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = crate::replay_memory::DEFAULT_MEMORY_BUDGET_BYTES;
 
 /// One buffered frame: JPEG bytes (compressed) plus its dimensions and timeline position.
