@@ -2121,13 +2121,20 @@ impl Engine {
                 let seconds = drain.seconds;
                 crate::log::info(format!(
                     "F8 save: remux started (video_samples={}, audio_samples={}, duration={:.1}s)",
-                    drain.video.len(), drain.audio.len(), seconds
+                    drain.video.len(),
+                    drain.audio.len(),
+                    seconds
                 ));
                 let progress_engine = engine.clone();
                 let result = crate::live_encode::mux_drain_to_mp4_with_progress(
-                    &out_path, &drain, bitrate, fps,
+                    &out_path,
+                    &drain,
+                    bitrate,
+                    fps,
                     move |percent| {
-                        let previous = progress_engine.replay_save_progress.swap(percent as u64, Ordering::Relaxed);
+                        let previous = progress_engine
+                            .replay_save_progress
+                            .swap(percent as u64, Ordering::Relaxed);
                         if previous != percent as u64 {
                             progress_engine.post_refresh();
                         }
@@ -2138,20 +2145,20 @@ impl Engine {
                         engine.replay_save_progress.store(99, Ordering::Relaxed);
                         crate::log::info("F8 save: MP4 remux complete; finalizing library entry");
                         match engine.finalize_clip(&out_path, &target, seconds) {
-                        Ok(item) => {
-                            engine.replay_save_progress.store(100, Ordering::Release);
-                            engine.set_status(format!(
-                                "Clip saved from previous {:.1}s - {}",
-                                item.duration_seconds, item.game
-                            ))
-                        },
-                        Err(e) => {
-                            crate::log::error(format!("Could not save clip: {e:#}"));
-                            let _ = std::fs::remove_file(&out_path);
-                            engine.set_status(format!("Could not save clip: {e}"));
+                            Ok(item) => {
+                                engine.replay_save_progress.store(100, Ordering::Release);
+                                engine.set_status(format!(
+                                    "Clip saved from previous {:.1}s - {}",
+                                    item.duration_seconds, item.game
+                                ))
+                            }
+                            Err(e) => {
+                                crate::log::error(format!("Could not save clip: {e:#}"));
+                                let _ = std::fs::remove_file(&out_path);
+                                engine.set_status(format!("Could not save clip: {e}"));
+                            }
                         }
                     }
-                    },
                     Err(e) => {
                         crate::log::error(format!("F8 save: MP4 remux failed: {e:#}"));
                         let _ = std::fs::remove_file(&out_path);
