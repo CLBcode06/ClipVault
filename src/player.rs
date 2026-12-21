@@ -1439,11 +1439,17 @@ fn decode_frame(
 fn bgra_from_rgb32_2d(scanline0: *const u8, width: u32, height: u32, pitch: i32) -> Option<Vec<u8>> {
     if scanline0.is_null() || pitch == 0 { return None; }
     let row_bytes = (width as usize).checked_mul(4)?;
-    if pitch.unsigned_abs() as usize < row_bytes { return None; }
+    if (pitch.unsigned_abs() as usize) < row_bytes { return None; }
     let mut out = vec![0u8; row_bytes.checked_mul(height as usize)?];
     for y in 0..height as usize {
-        let row = scanline0.offset((y as isize).checked_mul(pitch as isize)?);
-        std::ptr::copy_nonoverlapping(row, out.as_mut_ptr().add(y * row_bytes), row_bytes);
+        let row_offset = (y as isize).checked_mul(pitch as isize)?;
+        // SAFETY: The caller passes the scanline-zero pointer from a locked IMF2DBuffer;
+        // pitch is the decoder-provided distance between rows, and the output allocation
+        // is sized to hold every tightly packed row.
+        unsafe {
+            let row = scanline0.offset(row_offset);
+            std::ptr::copy_nonoverlapping(row, out.as_mut_ptr().add(y * row_bytes), row_bytes);
+        }
     }
     Some(out)
 }
