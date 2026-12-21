@@ -3043,11 +3043,52 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
         let _tray_ok = tray_add(hwnd, icon.0 as isize);
         with_state(|st| {
             register_hotkeys(st);
-            st.engine.set_target_now();
-            st.engine.refresh_target();
+            // Show the dashboard immediately. Target discovery and replay startup can
+            // enter Win32/COM/audio driver code, so perform them after the message loop
+            // is running and never hold up the window thread.
             st.refresh();
             st.invalidate();
-            st.engine.start_replay_buffer();
+            if !BACKGROUND_POLL_RUNNING.swap(
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+            ) {
+                let engine = Arc::clone(&st.engine);
+                let hwnd = st.hwnd;
+                let spawned = std::thread::Builder::new()
+                    .name("clipvault-startup".into())
+                    .spawn(move || {
+                        struct StartupReset;
+                        impl Drop for StartupReset {
+                            fn drop(&mut self) {
+                                BACKGROUND_POLL_RUNNING.store(
+                                    false,
+                                    std::sync::atomic::Ordering::Release,
+                                );
+                            }
+                        }
+                        let _reset = StartupReset;
+                        engine.set_target_now();
+                        engine.refresh_target();
+                        engine.start_replay_buffer();
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(hwnd),
+                                WM_BACKGROUND_POLL_DONE,
+                                WPARAM(1),
+                                LPARAM(0),
+                            );
+                        }
+                    });
+                if let Err(e) = spawned {
+                    BACKGROUND_POLL_RUNNING.store(
+                        false,
+                        std::sync::atomic::Ordering::Release,
+                    );
+                    crate::log::error(format!(
+                        "Could not start background startup initialisation: {e}"
+                    ));
+                }
+            }
         });
         let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
