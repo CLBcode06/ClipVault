@@ -2061,7 +2061,7 @@ impl Engine {
                         ));
                         Err(secs)
                     } else {
-                        let drain = buf.drain();
+                        let drain = buf.drain_clip();
                         Ok(drain)
                     }
                 }
