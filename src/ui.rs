@@ -2626,7 +2626,7 @@ fn spawn_thumbs(st: &mut AppState) {
     });
 }
 fn load_video_thumb(path: &Path) -> Option<Thumb> {
-    let mut player = crate::player::ClipPlayer::open(path).ok()?;
+    let mut player = crate::player::ClipPlayer::open_silent(path, 10).ok()?;
     let frame = player.frame.take()?;
     Some(Thumb {
         width: frame.width,
@@ -3219,10 +3219,10 @@ unsafe extern "system" fn wnd_proc(
                             .find(|i| i.id == id && i.kind == "clip" && i.exists)
                         {
                             let path = st.item_path(item);
-                            if let Ok(mut preview) = crate::player::ClipPlayer::open(&path) {
-                                // Mute the decoder worker itself; changing the UI facade field
-                                // alone does not affect the Media Foundation audio pipeline.
-                                preview.set_muted(true);
+                            if let Ok(mut preview) = crate::player::ClipPlayer::open_silent(
+                                &path,
+                                st.snapshot.settings.preview_fps,
+                            ) {
                                 preview.set_playing(true);
                                 st.hover_preview_last_tick = std::time::Instant::now();
                                 st.hover_player = Some((id, preview));
