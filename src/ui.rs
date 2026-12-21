@@ -1839,12 +1839,12 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                         f.buffer = st.snapshot.root.clone();
                     }
                 } else {
-                    st.snapshot = st.engine.snapshot();
                     if let Some(f) = st.fields.get_mut(&key) {
-                        f.buffer = st.snapshot.root.clone();
+                        f.buffer = target.clone();
                     }
                     st.thumbs.clear();
-                    st.toast(format!("Library moved to {}", st.snapshot.root));
+                    st.refresh();
+                    st.toast(format!("Library moved to {target}"));
                 }
             }
         }
@@ -3699,9 +3699,10 @@ unsafe extern "system" fn wnd_proc(
                     // has been finalized.
                     let wait = std::time::Instant::now();
                     while wait.elapsed() < std::time::Duration::from_secs(30) {
-                        let finished =
-                            with_state(|st| st.engine.snapshot().status != "Finishing clip…")
-                                .unwrap_or(true);
+                        let finished = with_state(|st| {
+                            st.snapshot.status != "Finishing clip…"
+                        })
+                        .unwrap_or(true);
                         if finished {
                             break;
                         }
