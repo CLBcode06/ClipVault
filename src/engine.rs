@@ -551,8 +551,8 @@ impl Engine {
         self.replay_disallowed_since_ms.store(0, Ordering::Release);
         if !self.replay_allowed_for(&target) {
             crate::log::info(format!(
-                "Replay startup skipped: no eligible foreground target (title='{}', process='{}', is_game={})",
-                target.title, target.process, target.is_game
+                "Replay startup skipped: no eligible foreground target (title='{}', process='{}', is_game={}, clip_any_target={})",
+                target.title, target.process, target.is_game, s.clip_any_target
             ));
             self.stop_replay_buffer();
             return;
@@ -885,6 +885,8 @@ impl Engine {
                 crate::log::info(format!(
                     "Replay worker [JPEG]: initial capture frame unavailable; stopping this replay session cleanly ({reason})"
                 ));
+                frame_generation = frame_generation.wrapping_add(1);
+                writer_generation.store(frame_generation, Ordering::Release);
                 crate::sync::lock(&buffer).clear();
                 self.replay_retry_after_ms.store(
                     (now_millis().max(0) as u64).saturating_add(15_000),
