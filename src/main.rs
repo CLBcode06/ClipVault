@@ -256,6 +256,7 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     while live_started && std::time::Instant::now() < save_deadline {
         engine.tick();
         let snap = engine.snapshot();
+        // Count only clips created after this self-test started its F9 recording.
         let clip_count = snap
             .library
             .items
