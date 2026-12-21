@@ -160,8 +160,8 @@ where
             match configure(&activate, hardware) {
                 Ok(value) => return Ok(value),
                 Err(e) => {
-                    crate::log::info(format!(
-                        "Media Foundation candidate '{name}' ({}) could not be activated; continuing encoder selection",
+                    crate::log::warn(format!(
+                        "Media Foundation candidate '{name}' ({}) failed activation/configuration: {e:#}; continuing encoder selection",
                         if hardware { "hardware" } else { "software" }
                     ));
                     last_error = Some(e);
