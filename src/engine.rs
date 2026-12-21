@@ -650,13 +650,6 @@ impl Engine {
             self.stop_replay_buffer();
             return;
         }
-        let rect: RECT = if target.hwnd != 0 {
-            game::target_rect(&target)
-        } else {
-            game::highlighted_rect(0)
-        };
-        let w = (rect.right - rect.left).max(2) as u32;
-        let h = (rect.bottom - rect.top).max(2) as u32;
         // F8 replay mode: its own frame rate (default 15 fps, migrated from the fixed replay
         // rate) and resolution, independent of the F9 live-recording mode.
         let mode = s.replay_mode();
@@ -926,18 +919,37 @@ impl Engine {
             .ok();
         loop {
             // The engine owns this buffer only while this Arc is the current one.
+            let ownership_wait = std::time::Instant::now();
             let still_current = crate::sync::lock(&self.replay_buffer)
                 .as_ref()
                 .map(|b| Arc::ptr_eq(b, &buffer))
                 .unwrap_or(false);
+            if ownership_wait.elapsed() >= Duration::from_millis(100) {
+                crate::log::warn(format!(
+                    "Replay worker [JPEG]: waited {:.1} ms for replay-buffer ownership mutex",
+                    ownership_wait.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
             if !still_current {
+                crate::log::info("Replay worker [JPEG]: buffer ownership changed; exiting frame loop");
                 break;
             }
             // Preserve the previous game buffer briefly while focus is on another app.
             // Do not append desktop frames/audio during this grace period.
-            if !self.replay_allowed_for(&crate::sync::lock(&self.target).clone()) {
+            let target_wait = std::time::Instant::now();
+            let foreground_target = crate::sync::lock(&self.target).clone();
+            if target_wait.elapsed() >= Duration::from_millis(100) {
+                crate::log::warn(format!(
+                    "Replay worker [JPEG]: waited {:.1} ms for foreground-target mutex",
+                    target_wait.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            if !self.replay_allowed_for(&foreground_target) {
                 if paused_at.is_none() {
-                    crate::log::info("Replay worker [encoded]: pausing capture; foreground target is not eligible");
+                    crate::log::info(format!(
+                        "Replay worker [JPEG]: pausing; foreground target '{}' ({}) is not eligible",
+                        foreground_target.title, foreground_target.process
+                    ));
                     paused_at = Some(std::time::Instant::now());
                 }
                 // Discard audio captured while the user is away from the game so it cannot
@@ -950,7 +962,7 @@ impl Engine {
                 let paused = start.elapsed();
                 paused_total += paused;
                 crate::log::info(format!(
-                    "Replay worker [encoded]: foreground target eligible again after {:.1}s pause",
+                    "Replay worker [JPEG]: foreground target eligible again after {:.1}s pause",
                     paused.as_secs_f64()
                 ));
             }
