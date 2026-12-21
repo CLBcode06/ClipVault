@@ -1917,13 +1917,15 @@ fn start_engine_action(st: &mut AppState, action: EngineAction) -> bool {
     let spawned = std::thread::Builder::new()
         .name("clipvault-ui-engine-action".into())
         .spawn(move || {
-            struct Reset;
+            struct Reset(bool);
             impl Drop for Reset {
                 fn drop(&mut self) {
-                    ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                    if self.0 {
+                        ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                    }
                 }
             }
-            let _reset = Reset;
+            let mut reset = Reset(true);
             let result: std::result::Result<String, String> = match &action {
                 EngineAction::SaveSettings(settings) => engine
                     .save_settings(settings.clone())
@@ -1940,11 +1942,7 @@ fn start_engine_action(st: &mut AppState, action: EngineAction) -> bool {
                         Err("Could not delete the capture".into())
                     }
                 }
-                EngineAction::Favorite(_, fav) => {
-                    let id = match &action {
-                        EngineAction::Favorite(id, _) => id,
-                        _ => unreachable!(),
-                    };
+                EngineAction::Favorite(id, fav) => {
                     if engine.set_favorite(id, *fav) {
                         Ok(if *fav {
                             "Added to Favorites - automatic cleanup will skip it".into()
@@ -1974,8 +1972,11 @@ fn start_engine_action(st: &mut AppState, action: EngineAction) -> bool {
                     LPARAM(payload as isize),
                 )
             }
-            .is_err()
+            .is_ok()
             {
+                // Keep the single-action gate closed until the UI has adopted this result.
+                reset.0 = false;
+            } else {
                 unsafe {
                     drop(Box::from_raw(payload));
                 }
@@ -1993,7 +1994,11 @@ fn start_engine_action(st: &mut AppState, action: EngineAction) -> bool {
 
 fn save_settings(st: &mut AppState) {
     if st.editing_key.is_some() {
+        let editing_library_root = st.editing_key == Some(FieldKey::LibraryRoot);
         commit_field(st, false);
+        if editing_library_root {
+            return;
+        }
     }
     let dirty_before = st.settings_dirty;
     if !dirty_before {
@@ -3457,6 +3462,7 @@ unsafe extern "system" fn wnd_proc(
             );
             if !payload.is_null() {
                 let (action, snapshot, result) = unsafe { *Box::from_raw(payload) };
+                ENGINE_ACTION_RUNNING.store(false, std::sync::atomic::Ordering::Release);
                 with_state(|st| {
                     st.refresh_with_snapshot(snapshot);
                     match (action, result) {
