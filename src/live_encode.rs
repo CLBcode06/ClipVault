@@ -1082,7 +1082,11 @@ fn extract_h264_sequence_header(data: &[u8]) -> Option<Vec<u8>> {
             {
                 end += 1;
             }
-            let nal_end = if end + 3 >= data.len() { data.len() } else { end };
+            let nal_end = if end + 3 >= data.len() {
+                data.len()
+            } else {
+                end
+            };
             if nal_end > start {
                 nals.push(&data[start..nal_end]);
             }
@@ -1107,8 +1111,14 @@ fn extract_h264_sequence_header(data: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
     }
-    let sps = nals.iter().copied().find(|nal| nal.first().map(|b| b & 0x1f) == Some(7))?;
-    let pps = nals.iter().copied().find(|nal| nal.first().map(|b| b & 0x1f) == Some(8))?;
+    let sps = nals
+        .iter()
+        .copied()
+        .find(|nal| nal.first().map(|b| b & 0x1f) == Some(7))?;
+    let pps = nals
+        .iter()
+        .copied()
+        .find(|nal| nal.first().map(|b| b & 0x1f) == Some(8))?;
     if sps.len() < 4 || sps.len() > u16::MAX as usize || pps.len() > u16::MAX as usize {
         return None;
     }
