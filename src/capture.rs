@@ -333,6 +333,9 @@ pub struct WgcCapture {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     staging: Option<(u32, u32, ID3D11Texture2D)>,
+    /// Recycled CPU readback storage. Keeping the previous frame's allocation avoids
+    /// allocating several megabytes on every capture tick at high resolutions.
+    readback_buffer: Vec<u8>,
     /// Size the current frame pool was created with.
     pool_size: (u32, u32),
     pub width: u32,
@@ -391,6 +394,7 @@ impl WgcCapture {
                 pool,
                 session,
                 staging: None,
+                readback_buffer: Vec::new(),
                 pool_size: (w, h),
                 width: w,
                 height: h,
@@ -538,8 +542,12 @@ impl WgcCapture {
         self.device.context.CopyResource(staging, tex);
         let mapped = map_staging_read(&self.device.context, staging)?;
         let stride = mapped.RowPitch as usize;
-        let mut data = vec![0u8; stride * height as usize];
-        std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), data.len());
+        let byte_len = stride
+            .checked_mul(height as usize)
+            .ok_or_else(|| anyhow!("WGC readback buffer size overflow"))?;
+        let mut data = std::mem::take(&mut self.readback_buffer);
+        data.resize(byte_len, 0);
+        std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), byte_len);
         self.device.context.Unmap(staging, 0);
         Ok(Frame {
             width,
@@ -547,6 +555,14 @@ impl WgcCapture {
             bgra: data,
             stride,
         })
+    }
+
+    /// Return a previously consumed frame allocation to the capture worker for reuse.
+    /// The frame is no longer referenced by the encoder when this is called.
+    pub fn recycle_frame(&mut self, frame: Frame) {
+        if frame.bgra.capacity() >= self.readback_buffer.capacity() {
+            self.readback_buffer = frame.bgra;
+        }
     }
 
     pub fn capture_png(&mut self, path: &Path) -> Result<(u32, u32)> {
@@ -1055,6 +1071,13 @@ impl ReplayCapture {
             None => frame,
         }
     }
+    /// Recycle a consumed WGC frame so the next readback can reuse its BGRA allocation.
+    pub fn recycle_frame(&mut self, frame: Frame) {
+        if let Some(wgc) = self.wgc.as_mut() {
+            wgc.recycle_frame(frame);
+        }
+    }
+
     pub fn grab(&mut self) -> Result<Frame> {
         // WGC applies the output scaling itself (set_output was forwarded above).
         if let Some(c) = self.wgc.as_mut() {
