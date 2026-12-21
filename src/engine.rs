@@ -825,8 +825,19 @@ impl Engine {
                     "Replay startup: handing the preflight capture backend and first frame directly to the encoded replay loop",
                 );
                 Arc::clone(self).replay_loop_encoded(
-                    buffer, audio, target, rect, fps, mode, video_enc, audio_enc, out_w, out_h,
-                    bitrate, preflight_capture, preflight_frame,
+                    buffer,
+                    audio,
+                    target,
+                    rect,
+                    fps,
+                    mode,
+                    video_enc,
+                    audio_enc,
+                    out_w,
+                    out_h,
+                    bitrate,
+                    preflight_capture,
+                    preflight_frame,
                 );
                 return;
             }
@@ -881,7 +892,14 @@ impl Engine {
             "Replay startup: handing the preflight capture backend and first frame directly to the JPEG replay loop",
         );
         Arc::clone(self).replay_loop(
-            buffer, audio, target, rect, fps, mode, preflight_capture, preflight_frame,
+            buffer,
+            audio,
+            target,
+            rect,
+            fps,
+            mode,
+            preflight_capture,
+            preflight_frame,
         );
     }
 
