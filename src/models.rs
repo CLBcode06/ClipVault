@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Settings schema version. Version 6 defaults legacy installations to Windows Graphics Capture.
+    /// Settings schema version. Version 7 disables non-game F8 clipping on upgrade.
     /// Older settings files are migrated by `sanitized()`.
     #[serde(default)]
     pub schema_version: u32,
@@ -61,7 +61,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            schema_version: 6,
+            schema_version: 7,
             storage_limit_gb: 40,
             max_clip_seconds: 30,
             preview_fps: 15,
@@ -161,7 +161,13 @@ impl Settings {
         if self.schema_version < 6 {
             self.direct_capture = true;
         }
-        self.schema_version = 6;
+        // Schema v7 makes game-only F8 clipping the upgrade default. This deliberately
+        // clears a previously enabled "Clip on any target" preference once; users can
+        // opt back in explicitly from Settings after upgrading.
+        if self.schema_version < 7 {
+            self.clip_any_target = false;
+        }
+        self.schema_version = 7;
         if !matches!(self.quality.as_str(), "Low" | "Medium" | "High" | "Ultra") {
             self.quality = "High".into();
         }
@@ -319,7 +325,7 @@ mod tests {
             serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#)
                 .unwrap();
         let migrated = old.sanitized();
-        assert_eq!(migrated.schema_version, 6);
+        assert_eq!(migrated.schema_version, 7);
         // v0.4.x always hid the window in the tray when its close button was pressed.
         assert!(migrated.close_to_tray);
         assert!(migrated.confirm_exit_while_recording);
@@ -340,16 +346,32 @@ mod tests {
         let old: Settings =
             serde_json::from_str(r#"{ "schema_version": 5, "direct_capture": false }"#).unwrap();
         let migrated = old.sanitized();
-        assert_eq!(migrated.schema_version, 6);
+        assert_eq!(migrated.schema_version, 7);
         assert!(migrated.direct_capture);
     }
 
     #[test]
     fn schema_six_preserves_explicit_capture_choice() {
         let configured: Settings =
-            serde_json::from_str(r#"{ "schema_version": 6, "direct_capture": false }"#).unwrap();
+            serde_json::from_str(r#"{ "schema_version": 7, "direct_capture": false }"#).unwrap();
         let configured = configured.sanitized();
         assert!(!configured.direct_capture);
+    }
+
+    #[test]
+    fn schema_seven_migrates_any_target_clipping_to_game_only() {
+        let old: Settings = serde_json::from_str(
+            r#"{ "schema_version": 6, "clip_any_target": true }"#
+        ).unwrap();
+        let migrated = old.sanitized();
+        assert_eq!(migrated.schema_version, 7);
+        assert!(!migrated.clip_any_target);
+
+        // Once on schema 7, an explicit user choice is preserved on subsequent loads.
+        let configured: Settings = serde_json::from_str(
+            r#"{ "schema_version": 7, "clip_any_target": true }"#
+        ).unwrap();
+        assert!(configured.sanitized().clip_any_target);
     }
 
     #[test]
