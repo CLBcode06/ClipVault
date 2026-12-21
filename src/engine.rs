@@ -42,6 +42,8 @@ pub struct Engine {
     pub recording_starting: AtomicBool,
     /// Prevent concurrent replay-buffer initialisation from the UI timer/settings path.
     pub replay_starting: AtomicBool,
+    /// Invalidates an in-flight replay initialisation when F8 settings are changed.
+    pub replay_settings_generation: AtomicU64,
     /// Number of replay capture/encoder workers that have not fully shut down.
     pub replay_workers: AtomicU64,
     pub recording_target: Mutex<Option<CaptureTarget>>,
@@ -101,6 +103,7 @@ impl Engine {
             recording: Mutex::new(None),
             recording_starting: AtomicBool::new(false),
             replay_starting: AtomicBool::new(false),
+            replay_settings_generation: AtomicU64::new(0),
             replay_workers: AtomicU64::new(0),
             recording_target: Mutex::new(None),
             recording_file: Mutex::new(None),
@@ -491,6 +494,7 @@ impl Engine {
         // Never initialise a second encoder while an F9 start or recording owns the pipeline.
         if self.recording_starting.load(Ordering::Acquire)
             || crate::sync::lock(&self.recording).is_some()
+            || self.replay_workers.load(Ordering::Acquire) != 0
         {
             return;
         }
@@ -523,6 +527,7 @@ impl Engine {
         {
             return;
         }
+        let settings_generation = self.replay_settings_generation.load(Ordering::Acquire);
         let s = self.active_settings();
         let target = self.active_target();
         self.replay_disallowed_since_ms.store(0, Ordering::Release);
@@ -542,6 +547,11 @@ impl Engine {
         let mode = s.replay_mode();
         let fps = mode.fps;
         let nominal_fps = fps.nominal().unwrap_or(60);
+        crate::log::info(format!(
+            "F8 settings applied: fps={fps:?}, resolution={:?}, bitrate={} bps, encoder={}, gpu={}, direct_capture={}, cursor={}, microphone={}, system_audio={}",
+            mode.resolution, s.mode_bitrate_bps(&mode), s.encoder, s.gpu,
+            s.direct_capture, s.capture_cursor, s.microphone, s.system_audio
+        ));
         let mut audio_pipe =
             crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
         let _ = audio_pipe.start();
@@ -563,9 +573,11 @@ impl Engine {
         } else {
             Err(anyhow!("H.265 replay uses the JPEG buffer so F8 can encode HEVC"))
         };
-        // F9 may have been pressed while the hardware encoder was being initialised.
+        // F9 or a settings save may have invalidated this initialisation while the
+        // hardware encoder was being created. Never publish a buffer built from stale settings.
         if self.recording_starting.load(Ordering::Acquire)
             || crate::sync::lock(&self.recording).is_some()
+            || self.replay_settings_generation.load(Ordering::Acquire) != settings_generation
         {
             return;
         }
@@ -597,6 +609,10 @@ impl Engine {
                 *crate::sync::lock(&self.replay_buffer) = None;
                 *crate::sync::lock(&self.replay_audio) = Some(audio.clone());
                 *crate::sync::lock(&self.replay_target) = Some(target.clone());
+                if self.replay_settings_generation.load(Ordering::Acquire) != settings_generation {
+                    self.stop_replay_buffer();
+                    return;
+                }
                 self.replay_started_ms
                     .store(now_millis().max(0) as u64, Ordering::Relaxed);
                 self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
@@ -634,6 +650,9 @@ impl Engine {
         }
 
         // Falling back to JPEG: make sure a stale encoded ring cannot be used by F8.
+        if self.replay_settings_generation.load(Ordering::Acquire) != settings_generation {
+            return;
+        }
         if self.recording_starting.load(Ordering::Acquire)
             || crate::sync::lock(&self.recording).is_some()
         {
@@ -655,6 +674,10 @@ impl Engine {
         *crate::sync::lock(&self.replay_buffer) = Some(buffer.clone());
         *crate::sync::lock(&self.replay_audio) = Some(audio.clone());
         *crate::sync::lock(&self.replay_target) = Some(target.clone());
+        if self.replay_settings_generation.load(Ordering::Acquire) != settings_generation {
+            self.stop_replay_buffer();
+            return;
+        }
         self.replay_started_ms
             .store(now_millis().max(0) as u64, Ordering::Relaxed);
         self.replay_fps.store(nominal_fps as u64, Ordering::Relaxed);
@@ -1560,6 +1583,11 @@ impl Engine {
         let fps = mode.fps;
         let bitrate = s.mode_bitrate_bps(&mode);
         let prefer_h264 = s.encoder != "H.265";
+        crate::log::info(format!(
+            "F9 settings applied: fps={fps:?}, resolution={:?}, bitrate={} bps, encoder={}, gpu={}, direct_capture={}, cursor={}, microphone={}, system_audio={}",
+            mode.resolution, bitrate, s.encoder, s.gpu, s.direct_capture,
+            s.capture_cursor, s.microphone, s.system_audio
+        ));
         let (src_w, src_h) = (
             (rect.right - rect.left).max(2) as u32,
             (rect.bottom - rect.top).max(2) as u32,
@@ -1742,12 +1770,19 @@ impl Engine {
 
     pub fn save_settings(&self, s: Settings) -> Result<Snapshot> {
         let ordered = s.sanitized();
-        {
+        let replay_pipeline_changed = {
             let mut lib = crate::sync::lock(&self.lib);
+            let changed = lib.settings.replay_pipeline_changed(&ordered);
             if let Err(e) = lib.save_settings(ordered.clone()) {
                 crate::log::error(format!("Settings could not be saved: {e:#}"));
                 return Err(e);
             }
+            changed
+        };
+        if replay_pipeline_changed {
+            self.replay_settings_generation.fetch_add(1, Ordering::AcqRel);
+            self.stop_replay_buffer();
+            crate::log::info("F8 replay settings changed; old buffer stopped and will be rebuilt with the saved settings");
         }
         if let Err(e) = crate::startup::apply(ordered.start_with_windows) {
             crate::log::error(format!("Could not update Windows startup registration: {e:#}"));
