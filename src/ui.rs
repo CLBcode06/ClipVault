@@ -2541,7 +2541,7 @@ fn draw_thumb(hdc: HDC, x: i32, y: i32, w: i32, h: i32, t: &Thumb) {
             },
             ..Default::default()
         };
-        let _ = SetStretchBltMode(hdc, HALFTONE);
+        let _ = SetStretchBltMode(hdc, COLORONCOLOR);
         let _ = StretchDIBits(
             hdc,
             x,
