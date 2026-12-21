@@ -80,6 +80,7 @@ pub const WM_CLIPVAULT_REFRESH: u32 = WM_APP + 1;
 const WM_REPAINT_LATER: u32 = WM_APP + 2;
 const WM_COPYDATA_LITE: u32 = WM_APP + 3;
 const WM_CLIPVAULT_FOLDER_PICKED: u32 = WM_APP + 4;
+const WM_CLIPVAULT_PLAYER_FRAME: u32 = WM_APP + 5;
 const TIMER_TICK: usize = 1;
 const HOTKEY_CLIP: i32 = 1;
 const HOTKEY_RECORD: i32 = 2;
@@ -2057,7 +2058,7 @@ fn run_action(st: &mut AppState, action: Action) {
             if let Some(item) = item.filter(|i| i.kind == "clip") {
                 let path = st.item_path(&item);
                 if path.exists() {
-                    match crate::player::ClipPlayer::open(&path) {
+                    match crate::player::ClipPlayer::open_for_window(&path, st.hwnd) {
                         Ok(p) => {
                             st.selected = Some(id.clone());
                             st.player = Some((
@@ -2996,7 +2997,8 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
         let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-        // A 16 ms UI cadence keeps video presentation close to 60 Hz.
+        // This timer handles controls, library state and background work. Video frames
+        // arrive independently through WM_CLIPVAULT_PLAYER_FRAME.
         let _ = SetTimer(Some(hwnd), TIMER_TICK, 16, None);
         *TRAY_ICON.lock().unwrap() = icon.0 as isize;
         *TRAY_HWND.lock().unwrap() = hwnd.0 as usize as u64;
@@ -3071,6 +3073,15 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_CLIPVAULT_PLAYER_FRAME => {
+            with_state(|st| {
+                if let Some((_, ps)) = st.player.as_mut() {
+                    ps.player.tick();
+                }
+                present_player_frame(st, hwnd);
+            });
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_TICK => {
             let refresh_needed = with_state(|st| {
                 let mut changed = drain_thumbs(st);
@@ -3142,26 +3153,16 @@ unsafe extern "system" fn wnd_proc(
                     st.hover_preview_last_tick = std::time::Instant::now();
                     changed = true;
                 }
-                let mut present_frame = false;
                 if let Some((_, ps)) = st.player.as_mut() {
-                    let previous_frame = ps.player.frame.clone();
                     ps.player.tick();
-                    present_frame = match (&previous_frame, &ps.player.frame) {
-                        (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
-                        (None, Some(_)) => true,
-                        _ => false,
-                    };
                     // Playback controls and timestamps need only a modest refresh cadence.
-                    // Video pixels are presented independently above at the decoder cadence.
+                    // Video pixels are presented by WM_CLIPVAULT_PLAYER_FRAME on frame arrival.
                     if ps.player.playing && ps.last_render.elapsed() >= std::time::Duration::from_millis(250) {
                         ps.last_render = std::time::Instant::now();
                         changed = true;
                     } else if !ps.player.playing && ps.last_render.elapsed().as_millis() < 500 {
                         changed = true;
                     }
-                }
-                if present_frame {
-                    present_player_frame(st, hwnd);
                 }
                 changed || st.snapshot.recording
             })
