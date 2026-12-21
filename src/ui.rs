@@ -224,7 +224,7 @@ struct Field {
 }
 
 enum EngineAction {
-    SaveSettings(Settings),
+    SaveSettings(Box<Settings>),
     SwitchRoot(PathBuf),
     RemoveItem(String),
     Favorite(String, bool),
@@ -1928,7 +1928,7 @@ fn start_engine_action(st: &mut AppState, action: EngineAction) -> bool {
             let mut reset = Reset(true);
             let result: std::result::Result<String, String> = match &action {
                 EngineAction::SaveSettings(settings) => engine
-                    .save_settings(settings.clone())
+                    .save_settings((**settings).clone())
                     .map(|_| "Settings saved".to_string())
                     .map_err(|e| format!("Could not save settings: {e}")),
                 EngineAction::SwitchRoot(root) => engine
@@ -2011,7 +2011,7 @@ fn save_settings(st: &mut AppState) {
         st.toast("No changes to save");
         return;
     };
-    let _ = start_engine_action(st, EngineAction::SaveSettings(draft));
+    let _ = start_engine_action(st, EngineAction::SaveSettings(Box::new(draft)));
 }
 fn set_toggle(st: &mut AppState, key: u8, val: bool) {
     let d = st.draft_mut();
@@ -2145,12 +2145,11 @@ fn run_action(st: &mut AppState, action: Action) {
                         MB_YESNO | windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
                     ) == IDYES
                 };
-                if yes {
-                    if start_engine_action(st, EngineAction::RemoveItem(id.clone())) {
-                        if st.selected.as_deref() == Some(&id) {
-                            st.selected = None;
-                        }
-                    }
+                if yes
+                    && start_engine_action(st, EngineAction::RemoveItem(id.clone()))
+                    && st.selected.as_deref() == Some(&id)
+                {
+                    st.selected = None;
                 }
             }
         }
