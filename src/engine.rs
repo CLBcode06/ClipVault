@@ -235,7 +235,7 @@ impl Engine {
         let replay_target = crate::sync::lock(&self.replay_target).clone();
         if let Some(target) = replay_target.filter(|target| target.hwnd != 0) {
             let hwnd = HWND(target.hwnd as *mut _);
-            if !unsafe { IsWindow(hwnd) }.as_bool() {
+            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
                 crate::log::warn(format!(
                     "Replay target window was destroyed (title='{}', process='{}', hwnd={:#x}); stopping replay immediately",
                     target.title, target.process, target.hwnd
@@ -1177,7 +1177,9 @@ impl Engine {
                 }
                 Err(error) => {
                     let detail = format!("{error:#}");
-                    if detail.contains("No new frame is currently available from Windows Graphics Capture") {
+                    if detail.contains(
+                        "No new frame is currently available from Windows Graphics Capture",
+                    ) {
                         // WGC is update-driven. A tick without a new compositor frame is
                         // normal when the target presents below the requested replay rate;
                         // the previous frame is reused to keep the output timeline constant.
@@ -1528,8 +1530,7 @@ impl Engine {
                     status.replace('\'', "\\'")
                 ));
                 engine.post_refresh();
-            })
-        {
+            }) {
             Ok(_) => true,
             Err(e) => {
                 crate::log::error(format!("Could not start F8 replay request thread: {e}"));
