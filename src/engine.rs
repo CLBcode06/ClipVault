@@ -172,7 +172,17 @@ impl Engine {
     }
 
     pub fn refresh_target(&self) {
-        let t = game::current_target();
+        let mut t = game::current_target();
+        if !t.is_game {
+            // User-added executable rules are stored with the library and supplement the
+            // built-in detection catalog, so uncatalogued games remain recognized on restart.
+            if let Some(rule) = crate::sync::lock(&self.lib).game_rule_for(&t.process, &t.title) {
+                t.is_game = true;
+                t.category = "Games".into();
+                t.icon = "Gamepad".into();
+                t.color = rule.accent;
+            }
+        }
         let prev = crate::sync::lock(&self.target).clone();
         // Never capture ClipVault's own dashboard/tray window as the target: keep the last real
         // target while ClipVault is in front. Also don't flicker to Desktop when the user
@@ -1686,6 +1696,50 @@ impl Engine {
 
     pub fn set_favorite(&self, id: &str, fav: bool) -> bool {
         crate::sync::lock(&self.lib).set_favorite(id, fav).is_some()
+    }
+
+    /// Add the currently focused executable to the user's game catalog.
+    pub fn mark_target_as_game(&self) -> Result<String> {
+        let target = crate::sync::lock(&self.target).clone();
+        let exe = target.process.trim().to_ascii_lowercase();
+        if exe.is_empty() || exe == "clipvault.exe" {
+            return Err(anyhow!("There is no application executable to add as a game"));
+        }
+        if target.is_game {
+            return Ok(target.title);
+        }
+        let name = target
+            .title
+            .split(" - ")
+            .next()
+            .unwrap_or(&target.title)
+            .trim();
+        let name = if name.is_empty() {
+            exe.trim_end_matches(".exe").replace(['_', '-'], " ")
+        } else {
+            name.to_string()
+        };
+        let mut lib = crate::sync::lock(&self.lib);
+        if !lib.games.iter().any(|rule| rule.exe.eq_ignore_ascii_case(&exe)) {
+            lib.games.push(GameRule {
+                name: name.clone(),
+                exe: exe.clone(),
+                genre: "Custom".into(),
+                slug: slugify(&name),
+                accent: "#f7a43a".into(),
+            });
+            lib.save_rules()?;
+        }
+        drop(lib);
+        let mut active = crate::sync::lock(&self.target);
+        if active.process.eq_ignore_ascii_case(&exe) {
+            active.is_game = true;
+            active.category = "Games".into();
+            active.icon = "Gamepad".into();
+            active.color = "#f7a43a".into();
+        }
+        self.post_refresh();
+        Ok(name)
     }
 
     pub fn reset_catalog(&self) -> Result<()> {
