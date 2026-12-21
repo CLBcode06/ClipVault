@@ -7074,11 +7074,17 @@ fn capture_section_height(draft: &Settings, snap: &Snapshot) -> i32 {
         snap.target.height.max(2) as u32,
     );
     let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
-    if crate::capture_mode::replay_budget_warning(
+    let encoded_bitrate = if crate::sync::lock(&st.engine.replay_encoded_buffer).is_some() {
+        Some(draft.mode_bitrate_bps(&rep))
+    } else {
+        None
+    };
+    if crate::capture_mode::replay_budget_warning_for_path(
         draft.max_clip_seconds as f64,
         &rep,
         src,
-        crate::replay::DEFAULT_MEMORY_BUDGET_BYTES,
+        st.engine.replay_memory.budget(),
+        encoded_bitrate,
     )
     .is_some()
     {
