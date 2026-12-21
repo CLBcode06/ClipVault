@@ -990,7 +990,6 @@ impl Engine {
                 ));
             }
             first_loop_diagnostics = false;
-            first_loop_diagnostics = false;
             if !self.replay_allowed_for(&foreground_target) {
                 if paused_at.is_none() {
                     crate::log::info(format!(
@@ -1263,6 +1262,7 @@ impl Engine {
                     target_wait.elapsed().as_secs_f64() * 1000.0
                 ));
             }
+            first_loop_diagnostics = false;
             if !self.replay_allowed_for(&foreground_target) {
                 if paused_at.is_none() {
                     crate::log::info(format!(
