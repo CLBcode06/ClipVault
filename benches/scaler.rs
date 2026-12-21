@@ -18,7 +18,9 @@ mod capture_mode;
 mod models;
 
 use capture::Frame;
-use capture_mode::{parse_fps, parse_resolution, parse_scaling, BitrateMode, ModeConfig, Resolution};
+use capture_mode::{
+    parse_fps, parse_resolution, parse_scaling, BitrateMode, ModeConfig, Resolution,
+};
 use std::hint::black_box;
 use std::time::Instant;
 
