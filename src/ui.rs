@@ -997,10 +997,7 @@ impl AppState {
                 struct SnapshotReset;
                 impl Drop for SnapshotReset {
                     fn drop(&mut self) {
-                        SNAPSHOT_REFRESH_RUNNING.store(
-                            false,
-                            std::sync::atomic::Ordering::Release,
-                        );
+                        SNAPSHOT_REFRESH_RUNNING.store(false, std::sync::atomic::Ordering::Release);
                     }
                 }
                 let _reset = SnapshotReset;
