@@ -312,11 +312,11 @@ impl AudioThread {
     /// Queue audio without blocking the video decoder when the device is behind.
     fn try_play(&self, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
         use std::sync::atomic::Ordering;
-        // Eight ~20 ms blocks provide enough runway for waveOut if video conversion
-        // briefly takes longer than one audio block.
+        // Four ~20 ms blocks cap application-side audio buffering near 80 ms
+        // while leaving enough runway for brief video decode/conversion stalls.
         let mut count = self.outstanding.load(Ordering::Acquire);
         loop {
-            if count >= 8 {
+            if count >= 4 {
                 self.backpressure.fetch_add(1, Ordering::Relaxed);
                 return Err(bytes);
             }
@@ -994,7 +994,7 @@ impl PlayerCore {
             return;
         };
         // Aggregate AAC output into ~20 ms blocks. AudioThread permits up to
-        // three outstanding blocks, keeping application-side buffering near 60 ms.
+        // four outstanding blocks, keeping application-side buffering near 80 ms.
         let target_samples = (self.audio_rate as usize * self.audio_channels as usize / 50).max(1);
         unsafe {
             for _ in 0..16 {
