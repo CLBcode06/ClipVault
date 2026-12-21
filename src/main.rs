@@ -133,7 +133,9 @@ fn run(root_arg: Option<String>) -> Result<()> {
             let root = root_arg.map(PathBuf::from).unwrap_or_else(resolve_root);
             std::fs::create_dir_all(&root)?;
             log::init(&root);
+            log::info(format!("Startup: library directory ready at {}", root.display()));
             let _ = save_root_pointer(&root);
+            log::info("Startup: constructing engine state");
             let engine = match Engine::new(root.clone()) {
                 Ok(engine) => engine,
                 Err(e) => {
@@ -146,7 +148,10 @@ fn run(root_arg: Option<String>) -> Result<()> {
                 env!("CARGO_PKG_VERSION"),
                 root.display()
             ));
-            ui::run(engine, root)
+            log::info("Startup: entering native UI initialisation");
+            let ui_result = ui::run(engine, root);
+            log::info(format!("Startup: native UI loop exited (success={})", ui_result.is_ok()));
+            ui_result
         })
         .map_err(|e| anyhow::anyhow!("could not start UI thread: {e}"))?;
     handle
