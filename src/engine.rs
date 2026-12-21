@@ -1166,10 +1166,17 @@ impl Engine {
         let mut encoded_video_samples = 0u64;
         let mut last_video_output = std::time::Instant::now();
         loop {
+            let ownership_wait = std::time::Instant::now();
             let still_current = crate::sync::lock(&self.replay_encoded_buffer)
                 .as_ref()
                 .map(|b| Arc::ptr_eq(b, &buffer))
                 .unwrap_or(false);
+            if ownership_wait.elapsed() >= Duration::from_millis(100) {
+                crate::log::warn(format!(
+                    "Replay worker [encoded]: waited {:.1} ms for replay-buffer ownership mutex",
+                    ownership_wait.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
             if !still_current {
                 crate::log::info(
                     "Replay worker [encoded]: buffer ownership changed; exiting frame loop",
@@ -1178,8 +1185,20 @@ impl Engine {
             }
             // Keep the last game footage during a short alt-tab grace period. The
             // foreground application must not be appended to the previous game's buffer.
-            if !self.replay_allowed_for(&crate::sync::lock(&self.target).clone()) {
+            let target_wait = std::time::Instant::now();
+            let foreground_target = crate::sync::lock(&self.target).clone();
+            if target_wait.elapsed() >= Duration::from_millis(100) {
+                crate::log::warn(format!(
+                    "Replay worker [encoded]: waited {:.1} ms for foreground-target mutex",
+                    target_wait.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            if !self.replay_allowed_for(&foreground_target) {
                 if paused_at.is_none() {
+                    crate::log::info(format!(
+                        "Replay worker [encoded]: pausing; foreground target '{}' ({}) is not eligible",
+                        foreground_target.title, foreground_target.process
+                    ));
                     paused_at = Some(std::time::Instant::now());
                 }
                 // Discard audio captured while the user is away from the game so it cannot
@@ -1190,7 +1209,12 @@ impl Engine {
                 continue;
             }
             if let Some(start) = paused_at.take() {
-                paused_total += start.elapsed();
+                let paused = start.elapsed();
+                paused_total += paused;
+                crate::log::info(format!(
+                    "Replay worker [encoded]: resuming after {:.1}s without an eligible foreground target",
+                    paused.as_secs_f64()
+                ));
             }
             if crate::sync::lock(&self.recording).is_some() {
                 // Live recording owns the capture pipeline. Pause this timeline and discard
@@ -1564,10 +1588,11 @@ impl Engine {
                 last_pts_us = now_us.max(1);
             }
             if last_health_log.elapsed() >= Duration::from_secs(5) {
+                let keyframes = crate::sync::lock(&buffer).keyframe_count();
                 crate::log::info(format!(
-                    "Replay worker [encoded] health: frames_acquired={} no_new_frame_ticks={} capture_errors={} video_access_units={} seconds_since_video_output={:.1} encoder='{}' hardware={} elapsed_s={:.1}",
+                    "Replay worker [encoded] health: frames_acquired={} no_new_frame_ticks={} capture_errors={} video_access_units={} keyframes={} seconds_since_video_output={:.1} encoder='{}' hardware={} elapsed_s={:.1}",
                     captured_frames, no_new_frame_ticks, capture_errors, encoded_video_samples,
-                    last_video_output.elapsed().as_secs_f64(), video_enc.name(),
+                    keyframes, last_video_output.elapsed().as_secs_f64(), video_enc.name(),
                     video_enc.is_hardware(), clock_start.elapsed().as_secs_f64()
                 ));
                 last_health_log = std::time::Instant::now();
