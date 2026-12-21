@@ -16,7 +16,7 @@
 - Issue #37 still needs real-game 60/144 FPS A/V validation and confirmation that the initial encoded and JPEG audio timelines remain aligned across real capture conditions.
 - Issue #48 still needs Windows validation of the existing 15-second grace period and Mark as game action; the first-run explanation is now implemented.
 - Issues #15, #16, #19, #41, #46, and #51 are not all complete. The allocation, accounting, scaler and low-FPS audio work needs further implementation and benchmarking before the release is ready.
-- The self-test still needs the remaining F8 duration/encoder checks from issue #54.
+- The self-test already compares F8 replay duration with elapsed wall-clock time; issue #54 still needs encoder identity and hardware/software reporting, plus Windows validation of the corrected F9 start/stop/save sequence.
 - No claim of full Windows gameplay validation is made by CI alone.
 
 ## [0.5.1] - 2026-12-21
