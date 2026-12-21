@@ -488,7 +488,10 @@ mod tests {
         let recycled_capacity = buffer.jpeg_pool[0].capacity();
 
         buffer.push(&frame, vec![0; 8]); // Consumes the recycled output allocation.
-        assert_eq!(buffer.frames.back().unwrap().jpeg.capacity(), recycled_capacity);
+        assert_eq!(
+            buffer.frames.back().unwrap().jpeg.capacity(),
+            recycled_capacity
+        );
     }
 
     #[test]
