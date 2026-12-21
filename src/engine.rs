@@ -2161,8 +2161,6 @@ impl SaveGate {
     }
 }
 
-/// Temporary MP4 name for an F8 save. Each save gets a fresh sequence number so concurrent or
-/// back-to-back saves never share a file while an encoder is still writing to it.
 /// Whether a foreground window is a valid rolling-replay target. OS shell surfaces and
 /// system-hosted windows are never eligible, even when the user opts into ordinary apps.
 fn replay_target_allowed(target: &CaptureTarget, clip_any_target: bool) -> bool {
@@ -2186,6 +2184,8 @@ fn replay_target_allowed(target: &CaptureTarget, clip_any_target: bool) -> bool 
     !title.is_empty() && target.hwnd != 0 && !system_surface && (target.is_game || clip_any_target)
 }
 
+/// Temporary MP4 name for an F8 save. Each save gets a fresh sequence number so concurrent or
+/// back-to-back saves never share a file while an encoder is still writing to it.
 pub fn replay_temp_name(pid: u32, seq: u64) -> String {
     format!("replay_{pid}_{seq}.mp4")
 }
