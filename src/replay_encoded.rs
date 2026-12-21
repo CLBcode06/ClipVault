@@ -160,6 +160,11 @@ impl EncodedReplayBuffer {
         self.video.iter().any(|s| s.keyframe)
     }
 
+    /// Number of keyframes currently retained in the ring, for capture diagnostics.
+    pub fn keyframe_count(&self) -> usize {
+        self.video.iter().filter(|sample| sample.keyframe).count()
+    }
+
     /// Index of the second keyframe (the start of the next group), if there are two or more.
     fn second_keyframe(&self) -> Option<usize> {
         self.video
