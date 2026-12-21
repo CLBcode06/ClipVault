@@ -1096,7 +1096,7 @@ impl Engine {
                 let audio_frames = pcm16.len() / crate::audio::CHANNELS;
                 let audio_duration_us = audio_frames as u64 * 1_000_000
                     / crate::audio::SAMPLE_RATE as u64;
-                let audio_pts_100ns = now_us.saturating_sub(audio_duration_us).max(0) as i64 * 10;
+                let audio_pts_100ns = now_us.saturating_sub(audio_duration_us) as i64 * 10;
                 match audio_enc.encode_at(&pcm16, audio_pts_100ns) {
                     Ok(aud_samples) => {
                         let mut b = crate::sync::lock(&buffer);
