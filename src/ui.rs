@@ -160,8 +160,6 @@ enum Action {
     SetModeFps(bool, crate::capture_mode::FpsSetting),
     /// Resolution for F8 (false) or F9 (true): "native", "720p", "1080p", "1440p", "4K".
     SetModeResolution(bool, crate::capture_mode::Resolution),
-    /// Scaling choice for resolution presets: "native" (keep native size) or "fit".
-    SetScaling(crate::capture_mode::Scaling),
     /// Bitrate choice: "recommended" or "custom".
     SetBitrateMode(crate::capture_mode::BitrateMode),
     SetQuality(String),
@@ -2101,13 +2099,6 @@ fn run_action(st: &mut AppState, action: Action) {
                 } else {
                     d.replay_resolution = s;
                 }
-                st.settings_dirty = true;
-            }
-        }
-        Action::SetScaling(scaling) => {
-            let d = st.draft();
-            if d.resolution_scaling != scaling.key() {
-                st.draft_mut().resolution_scaling = scaling.key().into();
                 st.settings_dirty = true;
             }
         }
