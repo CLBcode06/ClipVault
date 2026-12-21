@@ -949,12 +949,12 @@ impl ReplayCapture {
                         Some(capture)
                     }
                     Err(error) => {
-                        crate::log::error(format!("Capture init: WGC backend failed: {error:#}"));
+                        crate::log::info(format!("Capture init: WGC backend unavailable; trying fallback: {error:#}"));
                         None
                     }
                 },
                 None => {
-                    crate::log::warn("Capture init: WGC requested but target HWND is absent");
+                    crate::log::info("Capture init: WGC skipped because the target has no window handle");
                     None
                 }
             }
@@ -969,8 +969,8 @@ impl ReplayCapture {
                     Some(capture)
                 }
                 Err(error) => {
-                    crate::log::error(format!(
-                        "Capture init: DXGI Desktop Duplication failed: {error:#}"
+                    crate::log::info(format!(
+                        "Capture init: DXGI Desktop Duplication unavailable: {error:#}"
                     ));
                     None
                 }
@@ -1005,7 +1005,7 @@ impl ReplayCapture {
             ));
             return Ok(());
         }
-        crate::log::warn(
+        crate::log::info(
             "Capture init: hardware capture backends unavailable; selecting GDI fallback",
         );
         self.use_gdi = true;
@@ -1158,8 +1158,8 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
                 }) {
                     Ok(()) => return Ok(()),
                     Err(e) => {
-                        crate::log::warn(format!(
-                            "WGC capture/encode failed, trying fallbacks: {e}"
+                        crate::log::info(format!(
+                            "WGC capture/encode unavailable; trying fallbacks: {e}"
                         ));
                         last_error = Some(format!("WGC encode failed: {e}"));
                     }
@@ -1197,8 +1197,8 @@ fn record_thread(cfg: RecorderConfig, stop: Arc<AtomicBool>) -> Result<()> {
             }) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
-                    crate::log::warn(format!(
-                        "Desktop Duplication capture/encode failed, trying GDI: {e}"
+                    crate::log::info(format!(
+                        "Desktop Duplication capture/encode unavailable; trying GDI: {e}"
                     ));
                     last_error = Some(format!("Desktop Duplication failed: {e}"));
                 }
@@ -1282,7 +1282,7 @@ pub fn write_screenshot(
                         "Screenshot: Windows Graphics Capture failed, trying next engine: {e:#}"
                     )),
                 },
-                Err(e) => crate::log::warn(format!(
+                Err(e) => crate::log::info(format!(
                     "Screenshot: Windows Graphics Capture unavailable: {e:#}"
                 )),
             }
@@ -1298,13 +1298,13 @@ pub fn write_screenshot(
             );
             match dup.capture_png_cropped(out_path, crop) {
                 Ok((a, b)) => return Ok((a, b, "DXGI Desktop Duplication")),
-                Err(e) => crate::log::warn(format!(
-                    "Screenshot: Desktop Duplication failed, falling back to GDI: {e:#}"
+                Err(e) => crate::log::info(format!(
+                    "Screenshot: Desktop Duplication unavailable; falling back to GDI: {e:#}"
                 )),
             }
         }
-        Err(e) => crate::log::warn(format!(
-            "Screenshot: Desktop Duplication unavailable, falling back to GDI: {e:#}"
+        Err(e) => crate::log::info(format!(
+            "Screenshot: Desktop Duplication unavailable; falling back to GDI: {e:#}"
         )),
     }
     let frame = gdi_capture(w as i32, h as i32, rect.left, rect.top)?;
