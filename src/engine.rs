@@ -34,6 +34,8 @@ pub struct Engine {
     /// Shared replay memory account (live buffer + in-flight F8 save jobs).
     pub replay_memory: Arc<ReplayMemory>,
     pub replay_started_ms: AtomicU64,
+    /// Start time of the short grace window after focus leaves an eligible game.
+    pub replay_disallowed_since_ms: AtomicU64,
     pub replay_fps: AtomicU64,
     pub replay_audio: Mutex<Option<Arc<Mutex<crate::audio::AudioPipe>>>>,
     pub replay_target: Mutex<Option<CaptureTarget>>,
@@ -82,6 +84,7 @@ impl Engine {
             replay_encoded_buffer: Mutex::new(None),
             replay_memory: ReplayMemory::new(crate::replay_memory::recommended_budget_bytes()),
             replay_started_ms: AtomicU64::new(0),
+            replay_disallowed_since_ms: AtomicU64::new(0),
             replay_fps: AtomicU64::new(30),
             replay_audio: Mutex::new(None),
             replay_target: Mutex::new(None),
@@ -188,10 +191,21 @@ impl Engine {
         let allowed = self.replay_allowed_for(&target);
         let running = crate::sync::lock(&self.replay_buffer).is_some()
             || crate::sync::lock(&self.replay_encoded_buffer).is_some();
-        if !allowed && running {
-            self.stop_replay_buffer();
-        } else if allowed && !running {
-            self.start_replay_buffer();
+        if allowed {
+            self.replay_disallowed_since_ms.store(0, Ordering::Release);
+            if !running {
+                self.start_replay_buffer();
+            }
+        } else if running {
+            let now = now_millis().max(0) as u64;
+            let since = self.replay_disallowed_since_ms.load(Ordering::Acquire);
+            if since == 0 {
+                self.replay_disallowed_since_ms.store(now.max(1), Ordering::Release);
+            } else if now.saturating_sub(since) >= 15_000 {
+                self.stop_replay_buffer();
+            }
+        } else {
+            self.replay_disallowed_since_ms.store(0, Ordering::Release);
         }
     }
 
@@ -432,11 +446,13 @@ impl Engine {
         *crate::sync::lock(&self.replay_audio) = None;
         *crate::sync::lock(&self.replay_target) = None;
         self.replay_started_ms.store(0, Ordering::Relaxed);
+        self.replay_disallowed_since_ms.store(0, Ordering::Release);
     }
 
     pub fn start_replay_buffer(self: &Arc<Self>) {
         let s = self.active_settings();
         let target = self.active_target();
+        self.replay_disallowed_since_ms.store(0, Ordering::Release);
         if !self.replay_allowed_for(&target) {
             self.stop_replay_buffer();
             return;
@@ -618,6 +634,12 @@ impl Engine {
             if !still_current {
                 break;
             }
+            // Preserve the previous game buffer briefly while focus is on another app.
+            // Do not append desktop frames/audio during this grace period.
+            if !self.replay_allowed_for(&crate::sync::lock(&self.target).clone()) {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
             if crate::sync::lock(&self.recording).is_some() {
                 // Live recording uses its own capture worker; pause buffering to avoid two captures.
                 // Invalidate queued JPEG work before clearing, so no pre-recording frame can be
@@ -648,7 +670,8 @@ impl Engine {
                 let fresh = crate::sync::lock(&self.target).clone();
                 // Either a new window handle OR a changed title identifies a new capture
                 // target. Using AND here missed transitions where only one field changed.
-                if !fresh.title.is_empty()
+                if self.replay_allowed_for(&fresh)
+                    && !fresh.title.is_empty()
                     && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
                 {
                     current_target = fresh;
@@ -774,6 +797,12 @@ impl Engine {
             if !still_current {
                 break;
             }
+            // Keep the last game footage during a short alt-tab grace period. The
+            // foreground application must not be appended to the previous game's buffer.
+            if !self.replay_allowed_for(&crate::sync::lock(&self.target).clone()) {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
             if crate::sync::lock(&self.recording).is_some() {
                 {
                     let mut b = crate::sync::lock(&buffer);
@@ -788,7 +817,8 @@ impl Engine {
             if since_target_check >= target_check_frames {
                 since_target_check = 0;
                 let fresh = crate::sync::lock(&self.target).clone();
-                if !fresh.title.is_empty()
+                if self.replay_allowed_for(&fresh)
+                    && !fresh.title.is_empty()
                     && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
                 {
                     current_target = fresh;
