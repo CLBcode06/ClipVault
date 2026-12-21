@@ -1403,7 +1403,9 @@ impl Engine {
             // Capture first, then stamp the interval at the instant the frame is available.
             // This includes time spent blocked in the capture API in the matching audio packet.
             if first_capture {
-                crate::log::info("Replay worker [encoded]: first frame acquisition begin");
+                crate::log::info(
+                    "Replay worker [encoded]: consuming the first frame acquired during startup preflight",
+                );
             }
             let capture_started = std::time::Instant::now();
             let captured = match pending_initial_frame.take() {
@@ -1416,9 +1418,8 @@ impl Engine {
                     captured_frames = captured_frames.saturating_add(1);
                     if first_capture {
                         crate::log::info(format!(
-                            "Replay worker [encoded]: first frame acquired {}x{} stride={} bytes={} in {:.1} ms",
-                            frame.width, frame.height, frame.stride, frame.bgra.len(),
-                            capture_elapsed.as_secs_f64() * 1000.0
+                            "Replay worker [encoded]: first preflight frame accepted {}x{} stride={} bytes={}",
+                            frame.width, frame.height, frame.stride, frame.bgra.len()
                         ));
                     }
                 }
