@@ -1,6 +1,22 @@
 # Changelog
 
-## [0.5.2] - Unreleased
+## [0.6.0] - 2026-12-21
+
+### Clipping pipeline overhaul
+- **Encoded replay is now the primary F8 path:** when the hardware H.264 replay ring is active, F8 drains the already-encoded video and AAC samples and writes a conventional, non-fragmented MP4 directly. This removes the Media Foundation sink-writer remux from the normal encoded replay save path and avoids a second encode.
+- **Native MP4 muxer:** added a bounded, tested MP4 writer for `ftyp`, `moov`, and `mdat`, including AVC configuration, length-prefixed H.264 samples, AAC track metadata, timestamps, sample tables, edit lists, and final file layout. Writes use a temporary file and atomic replacement; malformed or oversized inputs are rejected.
+- **Fallback retained:** if direct MP4 writing fails, ClipVault removes the incomplete output and falls back to the Media Foundation mux path. The JPEG + PCM replay path remains available where continuous hardware H.264 encoding is unavailable or not selected.
+- **Player decoder compatibility:** RGB32 frames now use `IMF2DBuffer::Lock2D` where supported, reading the decoder surface's actual scanline pointer and signed pitch. This addresses incorrect row-stride assumptions that could produce diagonal black/white corruption in clips that played correctly in external players; the contiguous-buffer path remains as a fallback.
+- **Replay timing and allocation work:** replay audio intervals are timestamped after capture returns and sized from elapsed time, audio and JPEG buffers reuse capacity, and CPU scaling uses f32 interpolation with precomputed axis maps. Windows CI benchmarks scaling at 1080p, 1440p and 4K.
+- **First-run and diagnostics:** first-run target policy explains the option to clip any foreground target; replay memory diagnostics detect over-release in debug builds; replay-window estimates use the active encoded bitrate and AAC rate when applicable.
+
+### Release validation and remaining checks
+- Windows CI passed formatting, Clippy with warnings denied, unit tests, all-target builds, CPU scaler benchmark, dependency audit, optimized build, portable ZIP packaging and installer packaging.
+- The F9 self-test now waits for recording startup, sends the stop toggle, and verifies a newly saved clip instead of accidentally accepting an older file.
+- Real-game A/V sync still needs validation across representative hardware and 60/144 FPS workloads. CI and synthetic tests are not a substitute for gameplay testing; see the remaining validation notes below.
+- The portable ZIP and installer are published as separate artifacts, each with a SHA-256 checksum. Builds remain unsigned unless Windows signing secrets are configured.
+
+### Improved
 
 ### Improved
 - **JPEG allocation reuse:** the replay buffer recycles one compressed JPEG output vector after eviction, alongside its retained BGRA-to-BGR conversion scratch buffer.
