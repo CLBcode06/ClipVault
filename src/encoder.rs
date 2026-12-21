@@ -543,6 +543,8 @@ pub fn encode_replay_to_mp4(
         MFCreateAttributes(&mut attrs, 3)?;
         let attrs = attrs.ok_or_else(|| anyhow!("Media attributes unavailable"))?;
         let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+        // Replay clips are offline encodes: disable sink-writer pacing.
+        let _ = attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1);
         let _ = attrs.SetGUID(
             &MFTranscodeContainerType_MPEG4,
             &MFTranscodeContainerType_MPEG4,
