@@ -5901,7 +5901,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
     let control_w = cw - label_w;
 
     // --- Capture ---
-    let sec1_h = d.sc(capture_section_height(&draft, &st.snapshot));
+    let sec1_h = d.sc(capture_section_height(&draft, &st.snapshot, &st.engine));
     if y + sec1_h > body_top && y < body_top + body_h {
         d.card(x, y, w, sec1_h, PANEL, BORDER, 13);
         let mut sy = y + d.sc(16);
@@ -6203,7 +6203,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         let target = &st.snapshot.target;
         let src = (target.width.max(2) as u32, target.height.max(2) as u32);
         let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
-        let encoded_bitrate = if crate::sync::lock(&st.engine.replay_encoded_buffer).is_some() {
+        let encoded_bitrate = if crate::sync::lock(&engine.replay_encoded_buffer).is_some() {
             Some(draft.mode_bitrate_bps(&rep))
         } else {
             None
@@ -6212,7 +6212,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             draft.max_clip_seconds as f64,
             &rep,
             src,
-            st.engine.replay_memory.budget(),
+            engine.replay_memory.budget(),
             encoded_bitrate,
         ) {
             d.text(
@@ -7034,7 +7034,11 @@ fn res_mode_row(
 
 /// Layout height (in 96-dpi units) of the Capture card in Settings, mirroring the increments
 /// used by `draw_settings` so the card always fits its rows, warnings included.
-fn capture_section_height(draft: &Settings, snap: &Snapshot) -> i32 {
+fn capture_section_height(
+    draft: &Settings,
+    snap: &Snapshot,
+    engine: &crate::engine::Engine,
+) -> i32 {
     use crate::capture_mode::{parse_bitrate_mode, BitrateMode};
     let rec = draft.record_mode();
     let rep = draft.replay_mode();
