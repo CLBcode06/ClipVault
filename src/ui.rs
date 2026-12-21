@@ -7656,11 +7656,17 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
     } else {
         format_duration(item.duration_seconds)
     };
+    let clip_fps = st.player.as_ref()
+        .map(|(_, ps)| ps.player.nominal_fps)
+        .filter(|fps| *fps > 0.0)
+        .map(|fps| format!("{fps:.2} FPS"))
+        .unwrap_or_else(|| "FPS unavailable".to_string());
     let info = format!(
-        "{} | {} | {} | {} | {}",
+        "{} | {} | {} | {} | {} | {}",
         kind,
         duration_text,
         dims,
+        clip_fps,
         format_bytes(item.size_bytes),
         short_date(&item.created_label)
     );
