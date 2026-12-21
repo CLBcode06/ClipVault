@@ -1135,6 +1135,7 @@ impl Default for Snapshot {
             recording: false,
             recording_elapsed: 0.0,
             replay: false,
+            replay_encoded: false,
             replay_elapsed: 0.0,
             capture_ready: false,
             capture_mode: String::new(),
@@ -6383,7 +6384,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         let target = &st.snapshot.target;
         let src = (target.width.max(2) as u32, target.height.max(2) as u32);
         let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
-        let encoded_bitrate = if crate::sync::lock(&st.engine.replay_encoded_buffer).is_some() {
+        let encoded_bitrate = if st.snapshot.replay_encoded {
             Some(draft.mode_bitrate_bps(&rep))
         } else {
             None
