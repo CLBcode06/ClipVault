@@ -3259,23 +3259,23 @@ unsafe extern "system" fn wnd_proc(
                                     ));
                                 }
                                 let changed = (
-                                    snap.target.title,
-                                    snap.target.process,
-                                    snap.target.category,
+                                    snap.target.title.as_str(),
+                                    snap.target.process.as_str(),
+                                    snap.target.category.as_str(),
                                     snap.library.items.len(),
                                     snap.recording,
                                     snap.replay,
                                     snap.hotkeys_ok,
-                                    snap.status,
+                                    snap.status.as_str(),
                                 ) != (
-                                    before.target.title,
-                                    before.target.process,
-                                    before.target.category,
+                                    before.target.title.as_str(),
+                                    before.target.process.as_str(),
+                                    before.target.category.as_str(),
                                     before.library.items.len(),
                                     before.recording,
                                     before.replay,
                                     before.hotkeys_ok,
-                                    before.status,
+                                    before.status.as_str(),
                                 );
                                 if changed {
                                     let payload = Box::into_raw(Box::new(snap));
