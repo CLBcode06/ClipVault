@@ -10,11 +10,12 @@ use windows::Win32::Media::Audio::{
     MIDI_WAVE_OPEN_TYPE, WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MFAudioFormat_PCM, MFCreateMediaType,
-    MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFStartup,
-    MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+    IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MFAudioFormat_PCM,
+    MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio,
+    MFMediaType_Video, MFStartup, MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION,
+    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -224,7 +225,7 @@ enum AudioCmd {
 impl AudioThread {
     fn spawn(rate: u32, channels: u16) -> Option<Self> {
         // Bound queued PCM so decode cannot run ahead of real-time playback and build latency.
-        let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(3);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(8);
         let outstanding = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let worker_outstanding = outstanding.clone();
         let outstanding_bytes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -309,12 +310,11 @@ impl AudioThread {
     /// Queue audio without blocking the video decoder when the device is behind.
     fn try_play(&self, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
         use std::sync::atomic::Ordering;
-        // Keep up to three short PCM blocks outstanding (~60 ms total).
-        // This gives waveOut enough runway for continuous playback without
-        // allowing the audio queue to grow into the hundreds of milliseconds.
+        // Eight ~20 ms blocks provide enough runway for waveOut if video conversion
+        // briefly takes longer than one audio block.
         let mut count = self.outstanding.load(Ordering::Acquire);
         loop {
-            if count >= 3 {
+            if count >= 8 {
                 self.backpressure.fetch_add(1, Ordering::Relaxed);
                 return Err(bytes);
             }
@@ -437,7 +437,13 @@ impl PlayerCore {
         }
         wide.push(0);
         let video: IMFSourceReader = unsafe {
-            MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None).with_context(|| {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 1)
+                .context("Create Media Foundation video reader attributes")?;
+            let attrs = attrs.expect("MFCreateAttributes succeeded");
+            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
+                .context("Enable Media Foundation video processing")?;
+            MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), Some(&attrs)).with_context(|| {
                 format!("Open clip with Media Foundation at {}", resolved.display())
             })?
         };
@@ -480,12 +486,12 @@ impl PlayerCore {
                     &MF_MT_SUBTYPE,
                     &windows::Win32::Media::MediaFoundation::MFVideoFormat_NV12,
                 )?;
-                let _ = video.SetCurrentMediaType(VIDEO_STREAM, None, Some(&out2));
+                video.SetCurrentMediaType(VIDEO_STREAM, None, Some(&out2))
+                    .context("Configure NV12 fallback output for Media Foundation video reader")?;
             }
             let _ = video.SetStreamSelection(VIDEO_STREAM, true);
             let _ = video.SetStreamSelection(AUDIO_STREAM, false);
         }
-        let _ = video_mt_err;
         // Audio reader (optional: a silent clip still plays video).
         let mut audio: Option<IMFSourceReader> = None;
         let mut audio_rate = 48_000u32;
@@ -494,7 +500,14 @@ impl PlayerCore {
         let mut has_audio = false;
         if audio_enabled {
             unsafe {
-                match MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None) {
+                let reader_result = (|| {
+                    let mut attrs: Option<IMFAttributes> = None;
+                    MFCreateAttributes(&mut attrs, 1)?;
+                    let attrs = attrs.expect("MFCreateAttributes succeeded");
+                    attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+                    MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), Some(&attrs))
+                })();
+                match reader_result {
                     Ok(a) => {
                         let pcm_format = MFCreateMediaType().ok();
                         let mut configured = false;
@@ -657,6 +670,7 @@ impl PlayerCore {
             self.ended = false;
             self.clock_started = Some(Instant::now());
             self.clock_offset = self.current_time;
+            self.resync_audio();
             self.open_audio();
         } else {
             if self.playing {
@@ -687,7 +701,23 @@ impl PlayerCore {
                 a.stop();
             }
         } else if self.playing {
+            self.resync_audio();
             self.open_audio();
+        }
+    }
+
+    /// Re-align the audio reader with the master playback clock after pause or mute.
+    fn resync_audio(&mut self) {
+        let target = self.compute_time();
+        if let Some(audio) = self.audio.as_ref() {
+            Self::seek_reader(audio, AUDIO_STREAM, target);
+        }
+        self.pcm.clear();
+        self.pcm_pos = 0;
+        self.pending_audio = None;
+        self.audio_eof = false;
+        if let Some(output) = self.audio_thread.as_ref() {
+            output.stop();
         }
     }
 
@@ -774,20 +804,19 @@ impl PlayerCore {
         let mut published_frame = false;
         let read_elapsed;
         let mut convert_elapsed = std::time::Duration::ZERO;
-        // Read ahead through due samples, but convert only the newest one for display.
-        // Converting every overdue sample to BGRA wastes substantial memory bandwidth at
-        // 1080p60 when the UI or decoder has briefly fallen behind: all but the last frame
-        // are immediately replaced before they can be painted. Keep the first future sample
-        // for the next tick so the presentation clock never consumes it early.
+        // Read ahead to the playback clock, but convert only the newest due sample.
+        // This catches up after a slow tick without wasting CPU converting superseded frames.
         let read_started = Instant::now();
         unsafe {
             let mut newest_due: Option<IMFSample> = None;
             let mut empty_reads = 0u32;
-            // Consume at most one due frame per worker tick. The previous catch-up loop
-            // read several overdue samples and retained only the newest, silently throwing
-            // away intermediate frames. On a 60 FPS clip that could halve presentation
-            // cadence even when conversion itself was fast enough.
-            while empty_reads < 4 {
+            let mut reads = 0u32;
+            let frame_duration = if self.nominal_fps > 0.0 {
+                1.0 / self.nominal_fps
+            } else {
+                1.0 / 30.0
+            };
+            while reads < 8 && empty_reads < 4 {
                 let (flags, ts, sample) =
                     if let Some((sample, ts)) = self.pending_video_sample.take() {
                         (0u32, ts, Some(sample))
@@ -816,6 +845,7 @@ impl PlayerCore {
                     break;
                 }
                 if let Some(sample) = sample {
+                    reads += 1;
                     samples_this_tick += 1;
                     let sample_time = sample.GetSampleTime().ok().unwrap_or(ts);
                     let sample_seconds = sample_time as f64 / 10_000_000.0;
@@ -824,7 +854,9 @@ impl PlayerCore {
                         break;
                     }
                     newest_due = Some(sample);
-                    break;
+                    if now - sample_seconds <= frame_duration {
+                        break;
+                    }
                 } else {
                     empty_reads += 1;
                 }
@@ -917,33 +949,40 @@ impl PlayerCore {
     }
 
     fn play_audio_tick(&mut self) {
-        // Never let a slow audio device block video decoding. Keep the pending PCM block
-        // locally and retry on the next worker tick when the bounded output queue has room.
-        if let Some(bytes) = self.pending_audio.take() {
-            if let Some(at) = self.audio_thread.as_ref() {
-                if let Err(bytes) = at.try_play(bytes) {
-                    self.pending_audio = Some(bytes);
-                    return;
+        // Fill the independent waveOut queue in one pass rather than coupling one
+        // ~20 ms audio block to each video worker tick.
+        self.open_audio();
+        for _ in 0..8 {
+            if let Some(bytes) = self.pending_audio.take() {
+                if let Some(output) = self.audio_thread.as_ref() {
+                    if let Err(bytes) = output.try_play(bytes) {
+                        self.pending_audio = Some(bytes);
+                        break;
+                    }
+                } else {
+                    break;
                 }
             }
-        }
-        if self.pcm_pos >= self.pcm.len() {
-            self.pcm.clear();
-            self.pcm_pos = 0;
-            self.decode_audio_chunk();
-        }
-        if self.pcm_pos < self.pcm.len() {
-            self.open_audio();
-            if let Some(at) = self.audio_thread.as_ref() {
-                let slice = &self.pcm[self.pcm_pos..];
-                let bytes: Vec<u8> = unsafe {
-                    std::slice::from_raw_parts(slice.as_ptr() as *const u8, slice.len() * 2)
-                        .to_vec()
-                };
-                self.pcm_pos = self.pcm.len();
-                if let Err(bytes) = at.try_play(bytes) {
+            if self.pcm_pos >= self.pcm.len() {
+                self.pcm.clear();
+                self.pcm_pos = 0;
+                self.decode_audio_chunk();
+            }
+            if self.pcm_pos >= self.pcm.len() {
+                break;
+            }
+            let slice = &self.pcm[self.pcm_pos..];
+            let bytes: Vec<u8> = unsafe {
+                std::slice::from_raw_parts(slice.as_ptr() as *const u8, slice.len() * 2).to_vec()
+            };
+            self.pcm_pos = self.pcm.len();
+            if let Some(output) = self.audio_thread.as_ref() {
+                if let Err(bytes) = output.try_play(bytes) {
                     self.pending_audio = Some(bytes);
+                    break;
                 }
+            } else {
+                break;
             }
         }
     }
