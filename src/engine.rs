@@ -927,7 +927,9 @@ impl Engine {
             );
             let frame = match captured {
                 Ok(f) => {
-                    last_frame = Some(f);
+                    if let Some(previous) = last_frame.replace(f) {
+                        capture.recycle_frame(previous);
+                    }
                     last_frame.as_ref()
                 }
                 Err(_) => last_frame.as_ref(),
@@ -1220,7 +1222,9 @@ impl Engine {
             );
             let frame = match captured {
                 Ok(f) => {
-                    last_frame = Some(f);
+                    if let Some(previous) = last_frame.replace(f) {
+                        capture.recycle_frame(previous);
+                    }
                     last_frame.as_ref()
                 }
                 Err(_) => last_frame.as_ref(),
