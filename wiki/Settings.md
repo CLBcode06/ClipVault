@@ -4,8 +4,10 @@ Open **Settings** in the dashboard sidebar. Changes apply when you press **Save 
 (shortcuts and some capture settings restart the replay buffer). Saving settings also synchronises
 the per-user **Start with Windows** registration.
 
-Settings files use **schema version 5**. Existing files from older schemas are migrated on load
-and retain their existing options, including the schema v3 hover-preview FPS preference. Settings
+Settings files use **schema version 7**. Existing files from older schemas are migrated on load
+and retain their existing options, including the schema v3 hover-preview FPS preference. On the
+first launch after this update, **Clip on any target** is reset to Off so F8 only clips recognised
+games by default; users can explicitly enable it again in Settings. Settings
 from schema v3 and older enable **Close to system tray** to preserve the previous window-close
 behaviour and enable **Confirm exit while recording**. New installations default to Close to
 system tray off and Confirm exit while recording on. Unreadable settings files are preserved as
