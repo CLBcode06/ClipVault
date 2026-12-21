@@ -459,6 +459,20 @@ pub(crate) fn test_encoded_drain() -> EncodedDrain {
 }
 
 #[cfg(test)]
+pub(crate) fn test_encoded_drain_with_audio() -> EncodedDrain {
+    let mut drain = test_encoded_drain();
+    drain.audio = vec![EncodedAudio {
+        data: vec![0x21, 0x10],
+        pts_100ns: 0,
+    }];
+    drain.audio_user_data = vec![0; 12]
+        .into_iter()
+        .chain([0x11, 0x90])
+        .collect();
+    drain
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
