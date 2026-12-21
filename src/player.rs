@@ -837,7 +837,7 @@ impl ClipPlayer {
     /// Open a video-only player used for hover previews and thumbnails. Audio is not
     /// opened at all, so a preview can never briefly leak sound before a mute command.
     pub fn open_silent(path: &Path, preview_fps: u32) -> Result<Self> {
-        let interval_ms = (1000 / preview_fps.clamp(10, 30)).max(1);
+        let interval_ms = (1000 / preview_fps.clamp(10, 30)).max(1) as u64;
         Self::open_internal(path, true, interval_ms)
     }
 
