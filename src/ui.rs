@@ -6179,12 +6179,15 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             6,
         );
         let _ = ly;
+        let f8_encoder_status = if draft.encoder == "H.265" {
+            "F8 buffering: JPEG; HEVC is preferred when saving"
+        } else if crate::encoder::hardware_h264_encoder_available() {
+            "F8 encoding: continuous H.264 (hardware encoder available)"
+        } else {
+            "F8 encoding: JPEG replay buffer (no hardware H.264 encoder found)"
+        };
         d.text(
-            if crate::encoder::hardware_h264_encoder_available() {
-                "F8 encoding: continuous H.264 (hardware encoder available)"
-            } else {
-                "F8 encoding: JPEG replay buffer (no hardware H.264 encoder found)"
-            },
+            f8_encoder_status,
             cx,
             ly,
             col_w - d.sc(10),
