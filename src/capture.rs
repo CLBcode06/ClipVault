@@ -954,7 +954,9 @@ impl ReplayCapture {
                     }
                 },
                 None => {
-                    crate::log::info("Capture init: WGC skipped because the target has no window handle");
+                    crate::log::info(
+                        "Capture init: WGC skipped because the target has no window handle",
+                    );
                     None
                 }
             }
