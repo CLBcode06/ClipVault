@@ -818,6 +818,7 @@ impl Engine {
             // Do not append desktop frames/audio during this grace period.
             if !self.replay_allowed_for(&crate::sync::lock(&self.target).clone()) {
                 if paused_at.is_none() {
+                    crate::log::info("Replay worker [encoded]: pausing capture; foreground target is not eligible");
                     paused_at = Some(std::time::Instant::now());
                 }
                 // Discard audio captured while the user is away from the game so it cannot
@@ -827,7 +828,9 @@ impl Engine {
                 continue;
             }
             if let Some(start) = paused_at.take() {
-                paused_total += start.elapsed();
+                let paused = start.elapsed();
+                paused_total += paused;
+                crate::log::info(format!("Replay worker [encoded]: foreground target eligible again after {:.1}s pause", paused.as_secs_f64()));
             }
             if crate::sync::lock(&self.recording).is_some() {
                 // Live recording owns the capture pipeline. Pause the replay media clock and
@@ -866,7 +869,8 @@ impl Engine {
                 // target. Using AND here missed transitions where only one field changed.
                 if self.replay_allowed_for(&fresh)
                     && !fresh.title.is_empty()
-                    && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
+                    && (fresh.hwnd != current_target.hwnd
+                        || !fresh.process.eq_ignore_ascii_case(&current_target.process))
                 {
                     current_target = fresh;
                     frame_generation = frame_generation.wrapping_add(1);
@@ -1045,6 +1049,7 @@ impl Engine {
                 .map(|b| Arc::ptr_eq(b, &buffer))
                 .unwrap_or(false);
             if !still_current {
+                crate::log::info("Replay worker [encoded]: buffer ownership changed; exiting frame loop");
                 break;
             }
             // Keep the last game footage during a short alt-tab grace period. The
@@ -1260,12 +1265,9 @@ impl Engine {
                 Err(_) => last_frame.as_ref(),
             };
             if let Some(f) = frame {
-                let pts_100ns = if unlimited {
-                    now_us as i64 * 10
-                } else {
-                    // nominal: use frame index * frame dur; approximate with now
-                    (now_us as i64 / 100) * 100
-                };
+                // Both capture modes use Media Foundation's 100 ns timebase.
+                // now_us is microseconds, so convert to 100 ns units in either mode.
+                let pts_100ns = now_us as i64 * 10;
                 // The capture can be a different size than the requested output (a window
                 // resized, DPI, or a clamped rect). Recreate the encoder on size change and
                 // clear the ring so a stream never mixes dimensions.
@@ -1587,6 +1589,10 @@ impl Engine {
             Ok(drain) => drain,
             Err(Some(secs)) => {
                 self.replay_save_gate.release();
+                crate::log::warn(format!(
+                    "F8 rejected: encoded replay buffer still filling ({secs:.1}s available, {}s requested)",
+                    self.active_settings().max_clip_seconds
+                ));
                 self.set_status(format!(
                     "Replay buffer is still filling ({:.1}s of {}s) - try again",
                     secs,
@@ -1596,6 +1602,7 @@ impl Engine {
             }
             Err(None) => {
                 self.replay_save_gate.release();
+                crate::log::error("F8 failed: encoded replay buffer stopped before a clip could be drained");
                 self.set_status(
                     "Replay buffer stopped before the clip could be captured - try again",
                 );
