@@ -3251,6 +3251,9 @@ unsafe extern "system" fn wnd_proc(
         WM_CLIPVAULT_PLAYER_FRAME => {
             with_state(|st| {
                 if let Some((_, ps)) = st.player.as_mut() {
+                    // Release the coalescing gate before reading the snapshot so a frame
+                    // published during this handler can schedule one subsequent update.
+                    ps.player.acknowledge_frame_notification();
                     ps.player.tick();
                 }
                 present_player_frame(st, hwnd);
