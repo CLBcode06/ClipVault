@@ -6203,11 +6203,17 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         let target = &st.snapshot.target;
         let src = (target.width.max(2) as u32, target.height.max(2) as u32);
         let src = crate::capture_mode::frame_output(src.0, src.1, &rep).unwrap_or(src);
-        if let Some(wmsg) = crate::capture_mode::replay_budget_warning(
+        let encoded_bitrate = if crate::sync::lock(&st.engine.replay_encoded_buffer).is_some() {
+            Some(draft.mode_bitrate_bps(&rep))
+        } else {
+            None
+        };
+        if let Some(wmsg) = crate::capture_mode::replay_budget_warning_for_path(
             draft.max_clip_seconds as f64,
             &rep,
             src,
             st.engine.replay_memory.budget(),
+            encoded_bitrate,
         ) {
             d.text(
                 &wmsg,
