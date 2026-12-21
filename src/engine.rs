@@ -485,7 +485,32 @@ impl Engine {
     pub fn replay_allowed_for(&self, target: &CaptureTarget) -> bool {
         // An empty target means ClipVault is still foreground (or target discovery has not
         // completed). Never start a capture worker against a synthetic 0x0/desktop target.
-        !target.title.trim().is_empty() && self.active_settings().replay_allowed(target.is_game)
+        let title = target.title.trim();
+        let process = target.process.trim();
+        let process_l = process.to_ascii_lowercase();
+        let title_l = title.to_ascii_lowercase();
+        // Never start the rolling replay worker on ClipVault, Windows shell surfaces, or
+        // system-hosted Settings/UWP surfaces. "Clip on any target" is for ordinary user
+        // applications, not the desktop shell or OS chrome.
+        let system_surface = title_l == "program manager"
+            || target.category.eq_ignore_ascii_case("desktop")
+            || process_l.is_empty()
+            || process_l == "clipvault.exe"
+            || process_l == "explorer.exe" && title_l == "program manager"
+            || matches!(
+                process_l.as_str(),
+                "applicationframehost.exe"
+                    | "shellexperiencehost.exe"
+                    | "startmenuexperiencehost.exe"
+                    | "searchhost.exe"
+                    | "lockapp.exe"
+                    | "textinputhost.exe"
+                    | "dwm.exe"
+            );
+        !title.is_empty()
+            && target.hwnd != 0
+            && !system_surface
+            && self.active_settings().replay_allowed(target.is_game)
     }
 
     /// Stop the rolling replay buffer (if running) and release its audio pipe. The worker
@@ -563,9 +588,9 @@ impl Engine {
         let fps = mode.fps;
         let nominal_fps = fps.nominal().unwrap_or(60);
         crate::log::info(format!(
-            "F8 settings applied: fps={fps:?}, resolution={:?}, bitrate={} bps, encoder={}, gpu={}, direct_capture={}, cursor={}, microphone={}, system_audio={}",
+            "F8 settings applied: fps={fps:?}, resolution={:?}, bitrate={} bps, encoder={}, gpu={}, direct_capture={}, clip_any_target={}, cursor={}, microphone={}, system_audio={}",
             mode.resolution, s.mode_bitrate_bps(&mode), s.encoder, s.gpu,
-            s.direct_capture, s.capture_cursor, s.microphone, s.system_audio
+            s.direct_capture, s.clip_any_target, s.capture_cursor, s.microphone, s.system_audio
         ));
         crate::log::info("Replay startup: creating audio capture pipeline");
         let mut audio_pipe =
@@ -573,8 +598,8 @@ impl Engine {
         if audio_pipe.start() {
             crate::log::info("Replay startup: audio capture pipeline started");
         } else {
-            crate::log::warn(
-                "Replay startup: audio capture pipeline did not start (no enabled/available audio source)",
+            crate::log::info(
+                "Replay startup: no audio source is active; continuing with silent capture",
             );
         }
         let audio = Arc::new(Mutex::new(audio_pipe));
@@ -848,6 +873,9 @@ impl Engine {
                     frame_generation = frame_generation.wrapping_add(1);
                     writer_generation.store(frame_generation, Ordering::Release);
                     capture = Self::open_replay_capture(&current_target, &s, &mode);
+                    // A new target starts a new capture session. Require its first frame before
+                    // encoding or accepting audio; a failed WGC session must not spin forever.
+                    first_capture = true;
                     *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
                     last_frame = None;
                     let mut b = crate::sync::lock(&buffer);
@@ -1125,6 +1153,17 @@ impl Engine {
                         ));
                     }
                 }
+            }
+            if first_capture && captured.is_err() {
+                let reason = captured.as_ref().err().map(|e| format!("{e:#}"))
+                    .unwrap_or_else(|| "capture returned no frame".into());
+                crate::log::info(format!(
+                    "Replay worker [encoded]: capture did not produce an initial frame; stopping this replay session cleanly ({reason})"
+                ));
+                crate::sync::lock(&buffer).clear();
+                self.stop_replay_buffer();
+                self.set_status("Replay paused because Windows did not provide a capture frame");
+                return;
             }
             first_capture = false;
             let now_us = clock_start
