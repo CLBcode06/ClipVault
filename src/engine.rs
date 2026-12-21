@@ -2046,7 +2046,6 @@ impl Engine {
         }
         // As with the JPEG path, keep the outer Option lock held from readiness check
         // through drain so a concurrent stop/target change cannot invalidate the buffer.
-        let requested_seconds = self.active_settings().max_clip_seconds as f64;
         let drain_result = {
             let buffer = crate::sync::lock(&self.replay_encoded_buffer);
             match buffer.as_ref() {
