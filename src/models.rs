@@ -63,7 +63,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            schema_version: 4,
+            schema_version: 5,
             storage_limit_gb: 40,
             max_clip_seconds: 30,
             preview_fps: 15,
