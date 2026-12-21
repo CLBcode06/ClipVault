@@ -102,6 +102,8 @@ pub struct ReplayBuffer {
     audio_bytes: usize,
     /// Shared replay memory account (budget + live buffer + save jobs).
     memory: Arc<ReplayMemory>,
+    /// Reused full-frame BGRA-to-BGR conversion storage for JPEG encoding.
+    rgb_scratch: Vec<u8>,
     /// Count of frames dropped due to the memory budget (diagnostics).
     pub dropped_for_budget: u64,
 }
@@ -141,6 +143,7 @@ impl ReplayBuffer {
             frame_bytes: 0,
             audio_bytes: 0,
             memory,
+            rgb_scratch: Vec::new(),
             dropped_for_budget: 0,
         }
     }
@@ -204,7 +207,13 @@ impl ReplayBuffer {
     pub fn push_with_timing(&mut self, frame: &Frame, audio_chunk: Vec<i16>, pts_us: Option<u64>) {
         let w = frame.width & !1;
         let h = frame.height & !1;
-        let jpeg = match crate::jpeg::encode_jpeg(w, h, &frame.bgra, frame.stride) {
+        let jpeg = match crate::jpeg::encode_jpeg_with_scratch(
+            w,
+            h,
+            &frame.bgra,
+            frame.stride,
+            &mut self.rgb_scratch,
+        ) {
             Ok(j) => j,
             Err(_) => return,
         };
