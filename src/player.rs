@@ -285,11 +285,11 @@ impl AudioThread {
     /// Queue audio without blocking the video decoder when the device is behind.
     fn try_play(&self, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
         use std::sync::atomic::Ordering;
-        // Each decoded block is about 100 ms. Bound the *entire* pipeline (channel plus
-        // waveOut buffers) to four blocks so a fast decoder cannot build seconds of latency.
+        // Keep the complete output pipeline below roughly 80 ms: PCM blocks are
+        // aggregated to ~40 ms and at most two may be queued across the channel + waveOut.
         let mut count = self.outstanding.load(Ordering::Acquire);
         loop {
-            if count >= 4 {
+            if count >= 2 {
                 self.backpressure.fetch_add(1, Ordering::Relaxed);
                 return Err(bytes);
             }
@@ -925,10 +925,9 @@ impl PlayerCore {
         let Some(audio) = self.audio.as_ref() else {
             return;
         };
-        // Aggregate several small Media Foundation AAC samples into a ~100 ms PCM
-        // block. waveOut otherwise has to restart a device write for every tiny sample,
-        // introducing audible gaps between blocks.
-        let target_samples = (self.audio_rate as usize * self.audio_channels as usize / 10).max(1);
+        // Aggregate small AAC samples into ~40 ms PCM blocks. Combined with the
+        // two-block output cap this keeps latency near 80 ms instead of ~430 ms.
+        let target_samples = (self.audio_rate as usize * self.audio_channels as usize / 25).max(1);
         unsafe {
             for _ in 0..16 {
                 if self.pcm.len() >= target_samples || self.audio_eof {
