@@ -3176,7 +3176,15 @@ unsafe extern "system" fn wnd_proc(
                 if pending > 0 && st.tab != Tab::Settings && st.selected.is_none() {
                     spawn_thumbs(st);
                 }
-                // Adopt a completed preview open without ever waiting on Media Foundation here.
+                // Automatic hover decoding is disabled in this build. It creates a second
+                // Media Foundation reader while the dashboard/replay pipeline is starting,
+                // which can stall some Windows Media Foundation stacks. Keep the main clip
+                // player available on explicit open; discard hover requests and any stale
+                // preview worker/result instead of opening readers just because the pointer
+                // happens to rest over a card at startup.
+                st.hover_requested = None;
+                st.hover_player = None;
+                st.hover_open_rx = None;
                 if let Some(rx) = st.hover_open_rx.take() {
                     match rx.try_recv() {
                         Ok((id, Ok(mut preview)))
