@@ -133,7 +133,11 @@ fn writer_loop(path: PathBuf, receiver: Receiver<String>) {
                 .unwrap_or(0);
         }
         if file.is_none() {
-            file = OpenOptions::new().create(true).append(true).open(&path).ok();
+            file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .ok();
         }
         let wrote = file
             .as_mut()
