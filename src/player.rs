@@ -18,7 +18,11 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-use windows::Win32::Media::Multimedia::{timeBeginPeriod, timeEndPeriod};
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn timeBeginPeriod(period: u32) -> u32;
+    fn timeEndPeriod(period: u32) -> u32;
+}
 
 /// Requests 1 ms Windows timer resolution only while audible playback is active.
 /// Without this, default ~15.6 ms timer granularity throttles both the decode
