@@ -506,6 +506,48 @@ impl Engine {
         Ok(item)
     }
 
+    /// Run the full WGC/D3D screenshot path away from the native window thread.
+    pub fn take_screenshot_async(self: &Arc<Self>) -> bool {
+        let engine = Arc::clone(self);
+        match std::thread::Builder::new()
+            .name("clipvault-screenshot".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                engine.refresh_target();
+                let result = engine.take_screenshot(None).map_err(|error| {
+                    crate::log::error(format!("Screenshot failed: {error:#}"));
+                    error.to_string()
+                });
+                let snapshot = engine.snapshot();
+                let payload = Box::new((snapshot, result));
+                let raw = Box::into_raw(payload);
+                let hwnd = engine.ui_hwnd.load(Ordering::Relaxed);
+                if hwnd == 0
+                    || unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            Some(HWND(hwnd as *mut _)),
+                            crate::ui::WM_SCREENSHOT_DONE,
+                            Default::default(),
+                            windows::Win32::Foundation::LPARAM(raw as isize),
+                        )
+                    }
+                    .is_err()
+                {
+                    unsafe { drop(Box::from_raw(raw)); }
+                }
+            }) {
+            Ok(_) => {
+                self.set_status("Taking screenshot in the background…");
+                true
+            }
+            Err(error) => {
+                crate::log::error(format!("Could not start screenshot worker: {error}"));
+                self.set_status(format!("Could not start screenshot: {error}"));
+                false
+            }
+        }
+    }
+
     /// (Re)start the rolling replay buffer for the current settings. Called at UI startup and after
     /// saving settings. The buffer only records while idle; F9 live recordings pause it.
     /// Whether the replay buffer is allowed to run for `target` under the current settings.
