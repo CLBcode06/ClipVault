@@ -15,7 +15,7 @@
 ### Still requires work and Windows validation
 - Issue #37 still needs real-game 60/144 FPS A/V validation; CI and synthetic tests cannot establish real-device sync.
 - Issue #48 still needs Windows validation of the existing 15-second grace period and Mark as game action; the first-run explanation is now implemented.
-- JPEG RGB conversion and audio allocation hot paths have reusable buffers; CPU scaling still needs representative 1080p/1440p/4K benchmark and image-quality validation. The replay payload budget intentionally excludes process/encoder/capture memory and is documented as such.
+- JPEG RGB conversion and compressed-output buffers are reused; audio allocation hot paths retain capacity; the CPU scaler uses f32 interpolation and precomputed axis maps. A Windows CI benchmark now measures 1080p/1440p/4K CPU scaling. GPU scaling remains unimplemented, and benchmark results/image-quality need review on representative hardware. The replay payload budget intentionally excludes process/encoder/capture memory and is documented as such.
 - The self-test compares F8 replay duration with elapsed wall-clock time and now reports the selected video encoder and hardware/software acceleration; Windows validation of F9 start/stop/save remains required.
 - No claim of full Windows gameplay validation is made by CI alone.
 
