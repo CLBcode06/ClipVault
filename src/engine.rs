@@ -906,6 +906,7 @@ impl Engine {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn replay_loop(
         self: Arc<Self>,
         buffer: Arc<Mutex<ReplayBuffer>>,
