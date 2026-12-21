@@ -222,7 +222,6 @@ enum AudioCmd {
     Play(Vec<u8>),
     Stop,
     Shutdown,
-    SetNotifyWindow(isize),
 }
 
 impl AudioThread {
@@ -1067,6 +1066,7 @@ enum PlayerCommand {
     Toggle,
     Seek(f64),
     ToggleMute,
+    SetNotifyWindow(isize),
     Shutdown,
 }
 
