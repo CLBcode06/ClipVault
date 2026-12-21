@@ -141,32 +141,6 @@ fn run(root_arg: Option<String>) -> Result<()> {
                     return Err(e);
                 }
             };
-            // Explain the default F8 target policy once. This is deliberately a normal
-            // Yes/No prompt: declining keeps the safer game-only default, while users can
-            // enable the setting later or mark an uncatalogued game from the Home target card.
-            let mut first_run_settings = engine.active_settings();
-            if !first_run_settings.clip_any_target_prompted {
-                let message = windows::core::HSTRING::from(
-                    "Clip on any target lets F8 save replay clips while any foreground app is active.\n\nChoose Yes to enable it. Choose No to keep F8 limited to recognised games. You can change this later in Settings, or use Mark as game for an uncatalogued game.",
-                );
-                let title = windows::core::HSTRING::from("ClipVault - Clip on any target");
-                let answer = unsafe {
-                    windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                        None,
-                        &message,
-                        &title,
-                        windows::Win32::UI::WindowsAndMessaging::MB_YESNO
-                            | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
-                    )
-                };
-                if answer == windows::Win32::UI::WindowsAndMessaging::IDYES {
-                    first_run_settings.clip_any_target = true;
-                }
-                first_run_settings.clip_any_target_prompted = true;
-                if let Err(e) = engine.save_settings(first_run_settings) {
-                    log::warn(format!("Could not save first-run target preference: {e:#}"));
-                }
-            }
             log::info(format!(
                 "ClipVault {} started (library {})",
                 env!("CARGO_PKG_VERSION"),
