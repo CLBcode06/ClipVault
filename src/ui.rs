@@ -990,7 +990,9 @@ impl AppState {
             return;
         }
         let engine = Arc::clone(&self.engine);
-        let hwnd = self.hwnd;
+        // HWND contains a raw pointer and is not Send; carry its integer value to the
+        // worker and reconstruct the handle only for the PostMessage call.
+        let hwnd = self.hwnd.0 as usize;
         let spawned = std::thread::Builder::new()
             .name("clipvault-ui-snapshot-refresh".into())
             .spawn(move || {
@@ -1004,7 +1006,7 @@ impl AppState {
                 let payload = Box::into_raw(Box::new(engine.snapshot()));
                 if unsafe {
                     PostMessageW(
-                        Some(hwnd),
+                        Some(HWND(hwnd as *mut _)),
                         WM_BACKGROUND_POLL_DONE,
                         WPARAM(0),
                         LPARAM(payload as isize),
