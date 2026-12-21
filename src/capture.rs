@@ -71,6 +71,42 @@ pub struct GraphicsDevice {
     pub winrt: IDirect3DDevice,
 }
 
+/// Read back a staging texture without allowing D3D11 Map to wait indefinitely on a busy or
+/// stalled graphics driver. DO_NOT_WAIT returns DXGI_ERROR_WAS_STILL_DRAWING while the GPU copy
+/// is pending; retry briefly, then let the capture worker fail cleanly.
+unsafe fn map_staging_read(
+    context: &ID3D11DeviceContext,
+    texture: &ID3D11Texture2D,
+) -> Result<D3D11_MAPPED_SUBRESOURCE> {
+    const D3D11_MAP_FLAG_DO_NOT_WAIT: u32 = 0x100000;
+    const DXGI_ERROR_WAS_STILL_DRAWING: u32 = 0x887A000A;
+    let started = std::time::Instant::now();
+    loop {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        match context.Map(
+            texture,
+            0,
+            D3D11_MAP_READ,
+            D3D11_MAP_FLAG_DO_NOT_WAIT,
+            Some(&mut mapped),
+        ) {
+            Ok(()) => return Ok(mapped),
+            Err(error)
+                if error.code().0 as u32 == DXGI_ERROR_WAS_STILL_DRAWING
+                    && started.elapsed() < Duration::from_millis(500) =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) if error.code().0 as u32 == DXGI_ERROR_WAS_STILL_DRAWING => {
+                return Err(anyhow!(
+                    "GPU frame readback did not complete within 500 ms"
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 /// Lightweight adapter listing (no device is created).
 pub fn list_adapters() -> Vec<(String, String, u64, bool)> {
     let mut out = Vec::new();
@@ -503,10 +539,7 @@ impl WgcCapture {
         // The WGC frame texture is already a BGRA texture on the same device, so copy it
         // straight into the staging texture (no intermediate DEFAULT-usage copy texture).
         self.device.context.CopyResource(staging, tex);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        self.device
-            .context
-            .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let mapped = map_staging_read(&self.device.context, staging)?;
         let stride = mapped.RowPitch as usize;
         let mut data = vec![0u8; stride * height as usize];
         std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), data.len());
@@ -747,10 +780,7 @@ impl DuplicationCapture {
         }
         let (_, _, st) = staging.as_ref().unwrap();
         device.context.CopyResource(st, &tex);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        device
-            .context
-            .Map(st, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let mapped = map_staging_read(&device.context, st)?;
         let pitch = mapped.RowPitch as usize;
         let result = if let Some((cx, cy, cw, ch)) = crop {
             match crop_bounds(width, height, cx, cy, cw, ch) {
