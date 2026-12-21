@@ -531,7 +531,7 @@ fn bound_stereo_fifo(fifo: &mut std::collections::VecDeque<f32>, max_samples: us
 
     // A malformed/partial capture can leave one unmatched channel sample. Discard
     // that tail first so trimming from the front always removes complete stereo frames.
-    if fifo.len() % CHANNELS != 0 {
+    if !fifo.len().is_multiple_of(CHANNELS) {
         let _ = fifo.pop_back();
     }
 
