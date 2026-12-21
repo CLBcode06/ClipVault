@@ -280,47 +280,67 @@ impl EncodedReplayBuffer {
             (None, Some(a)) => a.pts_100ns,
             (None, None) => 0,
         };
-        let video: Vec<EncodedSample> = self
-            .video
-            .iter()
-            .map(|s| EncodedSample {
-                data: s.data.clone(),
-                pts_100ns: s.pts_100ns.saturating_sub(base),
-                keyframe: s.keyframe,
-            })
-            .collect();
-        let audio: Vec<EncodedAudio> = self
-            .audio
-            .iter()
-            .map(|a| EncodedAudio {
-                data: a.data.clone(),
-                pts_100ns: a.pts_100ns.saturating_sub(base),
-            })
-            .collect();
+        let charged = self.video.iter().map(EncodedSample::bytes).sum::<usize>()
+            + self.audio.iter().map(EncodedAudio::bytes).sum::<usize>();
+        let empty_drain = || EncodedDrain {
+            video: Vec::new(),
+            audio: Vec::new(),
+            seconds: 0.0,
+            fps: self.fps,
+            width: self.width,
+            height: self.height,
+            video_codec: self.video_codec.clone(),
+            sequence_header: self.sequence_header.clone(),
+            audio_user_data: self.audio_user_data.clone(),
+            memory: Some(self.memory.clone()),
+            charged: 0,
+        };
+
+        // Reserve the copy before allocating it. Previously the full video/audio clone was
+        // made first and only then checked against the shared budget, causing a temporary
+        // second copy even when the budget was already exhausted.
+        if !self.memory.try_reserve(charged) {
+            return empty_drain();
+        }
+        let mut video = Vec::new();
+        if video.try_reserve(self.video.len()).is_err() {
+            self.memory.release(charged);
+            return empty_drain();
+        }
+        for sample in &self.video {
+            let mut data = Vec::new();
+            if data.try_reserve(sample.data.len()).is_err() {
+                self.memory.release(charged);
+                return empty_drain();
+            }
+            data.extend_from_slice(&sample.data);
+            video.push(EncodedSample {
+                data,
+                pts_100ns: sample.pts_100ns.saturating_sub(base),
+                keyframe: sample.keyframe,
+            });
+        }
+        let mut audio = Vec::new();
+        if audio.try_reserve(self.audio.len()).is_err() {
+            self.memory.release(charged);
+            return empty_drain();
+        }
+        for sample in &self.audio {
+            let mut data = Vec::new();
+            if data.try_reserve(sample.data.len()).is_err() {
+                self.memory.release(charged);
+                return empty_drain();
+            }
+            data.extend_from_slice(&sample.data);
+            audio.push(EncodedAudio {
+                data,
+                pts_100ns: sample.pts_100ns.saturating_sub(base),
+            });
+        }
         let seconds = video
             .last()
-            .map(|s| s.pts_100ns as f64 / 10_000_000.0)
+            .map(|sample| sample.pts_100ns as f64 / 10_000_000.0)
             .unwrap_or(0.0);
-        let charged = video.iter().map(|s| s.bytes()).sum::<usize>()
-            + audio.iter().map(|a| a.bytes()).sum::<usize>();
-        // Reserve the copy against the same account (the live ring keeps its own charge).
-        if !self.memory.try_reserve(charged) {
-            // Not enough headroom for a full copy: the save will be empty and the caller
-            // reports "not ready" rather than corrupting the account.
-            return EncodedDrain {
-                video: Vec::new(),
-                audio: Vec::new(),
-                seconds: 0.0,
-                fps: self.fps,
-                width: self.width,
-                height: self.height,
-                video_codec: self.video_codec.clone(),
-                sequence_header: self.sequence_header.clone(),
-                audio_user_data: self.audio_user_data.clone(),
-                memory: Some(self.memory.clone()),
-                charged: 0,
-            };
-        }
         EncodedDrain {
             video,
             audio,
