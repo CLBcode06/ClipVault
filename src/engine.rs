@@ -720,7 +720,12 @@ impl Engine {
     ) {
         let s = self.active_settings();
         let mut current_target = initial_target;
+        crate::log::info(format!(
+            "Replay worker: starting target='{}' process='{}' fps={:?} resolution={:?} direct_capture={} encoder={}",
+            current_target.title, current_target.process, fps, mode, s.direct_capture, s.encoder
+        ));
         let mut capture = Self::open_replay_capture(&current_target, &s, &mode);
+        crate::log::info("Replay worker: initial capture backend constructed");
         let nominal_fps = fps.nominal().unwrap_or(60).max(1);
         let chunk_frames = (crate::audio::SAMPLE_RATE / nominal_fps).max(1) as usize;
         let mut since_target_check = 0u32;
@@ -1279,6 +1284,18 @@ impl Engine {
         } else {
             None
         };
+        crate::log::info(format!(
+            "Replay capture: opening target='{}' process='{}' hwnd={} rect=({},{} {}x{}) backend_preference={} gpu={}",
+            target.title,
+            target.process,
+            target.hwnd,
+            rect.left,
+            rect.top,
+            (rect.right - rect.left).max(0),
+            (rect.bottom - rect.top).max(0),
+            if s.direct_capture { "WGC" } else { "DXGI" },
+            if s.gpu.trim().is_empty() { "Auto" } else { &s.gpu }
+        ));
         let mut cap = capture::ReplayCapture::new_rect(
             hwnd,
             rect,
@@ -1286,6 +1303,7 @@ impl Engine {
             s.capture_cursor,
             s.direct_capture,
         );
+        crate::log::info("Replay capture: backend construction returned");
         let (w, h) = (
             (rect.right - rect.left).max(2) as u32,
             (rect.bottom - rect.top).max(2) as u32,
@@ -1297,7 +1315,11 @@ impl Engine {
                 mode: *mode,
             }));
         }
-        let _ = cap.start();
+        if let Err(error) = cap.start() {
+            crate::log::error(format!("Replay capture: backend start failed: {error:#}"));
+        } else {
+            crate::log::info("Replay capture: backend start completed");
+        }
         cap
     }
 
