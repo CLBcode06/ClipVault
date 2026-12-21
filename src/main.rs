@@ -223,6 +223,26 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
     settings.replay_resolution = "native".into();
     settings.resolution_scaling = "native".into();
     engine.save_settings(settings)?;
+    // Report the actual Media Foundation H.264 transform selected on this machine. The
+    // encoder constructor probes hardware first and may fall back to software.
+    let target = engine.snapshot().target;
+    let (probe_w, probe_h) = encoder::enc_size(
+        target.width.max(2) as u32,
+        target.height.max(2) as u32,
+        0,
+        0,
+    );
+    match live_encode::VideoEncoder::new(probe_w, probe_h, 30, 4_000_000, true) {
+        Ok(probe) => lines.push(format!(
+            "video_encoder={} acceleration={}",
+            probe.name(),
+            if probe.is_hardware() { "hardware" } else { "software" }
+        )),
+        Err(e) => {
+            lines.push(format!("video_encoder=FAILED {e:#}"));
+            failures.push(format!("video encoder probe failed: {e:#}"));
+        }
+    }
     let before_live_count = engine
         .snapshot()
         .library
