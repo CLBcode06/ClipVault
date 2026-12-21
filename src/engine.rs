@@ -188,6 +188,7 @@ impl Engine {
             recording: crate::sync::lock(&self.recording).is_some(),
             recording_elapsed: elapsed,
             replay: crate::sync::lock(&self.replay_buffer).is_some(),
+            replay_encoded: crate::sync::lock(&self.replay_encoded_buffer).is_some(),
             replay_elapsed: if self.replay_started_ms.load(Ordering::Relaxed) > 0 {
                 ((now_millis().max(0) as u64)
                     .saturating_sub(self.replay_started_ms.load(Ordering::Relaxed)))
