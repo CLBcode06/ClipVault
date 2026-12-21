@@ -83,6 +83,7 @@ const WM_CLIPVAULT_FOLDER_PICKED: u32 = WM_APP + 4;
 const WM_CLIPVAULT_PLAYER_FRAME: u32 = WM_APP + 5;
 const WM_BACKGROUND_POLL_DONE: u32 = WM_APP + 6;
 const WM_CAPTURE_ACCESS_DONE: u32 = WM_APP + 7;
+pub const WM_SCREENSHOT_DONE: u32 = WM_APP + 8;
 static BACKGROUND_POLL_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static BACKGROUND_POLL_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1960,32 +1961,14 @@ fn toggle_record(st: &mut AppState) {
     st.invalidate();
 }
 fn take_screenshot(st: &mut AppState) {
-    st.engine.refresh_target();
     if st.settings_dirty {
         st.error("Save or discard your unsaved settings before capturing");
         return;
     }
-    match st.engine.take_screenshot(None) {
-        Ok(item) => {
-            let evicted = st.snapshot.status.contains("cleared");
-            st.refresh();
-            st.toast(format!(
-                "Screenshot saved - {} {}x{}{}",
-                item.game,
-                item.width,
-                item.height,
-                if evicted {
-                    " - older items cleared"
-                } else {
-                    ""
-                }
-            ));
-        }
-        Err(e) => {
-            crate::log::error(format!("Screenshot failed: {e:#}"));
-            st.refresh();
-            st.error(format!("Screenshot failed: {e}"));
-        }
+    if st.engine.take_screenshot_async() {
+        st.toast("Taking screenshot in the background…");
+    } else {
+        st.error(st.snapshot.status.clone());
     }
     st.invalidate();
 }
@@ -3399,6 +3382,30 @@ unsafe extern "system" fn wnd_proc(
                 });
             } else if wparam.0 != 0 {
                 with_state(|st| st.invalidate());
+            }
+            LRESULT(0)
+        }
+        WM_SCREENSHOT_DONE => {
+            let payload = lparam.0 as *mut (Snapshot, Result<MediaItem, String>);
+            if !payload.is_null() {
+                let (snapshot, result) = unsafe { *Box::from_raw(payload) };
+                with_state(|st| {
+                    st.refresh_with_snapshot(snapshot);
+                    match result {
+                        Ok(item) => {
+                            let evicted = st.snapshot.status.contains("cleared");
+                            st.toast(format!(
+                                "Screenshot saved - {} {}x{}{}",
+                                item.game,
+                                item.width,
+                                item.height,
+                                if evicted { " - older items cleared" } else { "" }
+                            ));
+                        }
+                        Err(error) => st.error(format!("Screenshot failed: {error}")),
+                    }
+                    st.invalidate();
+                });
             }
             LRESULT(0)
         }
