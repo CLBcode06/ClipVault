@@ -43,7 +43,7 @@ indexed and are not moved.
 | Resolution behavior | Automatic | A resolution preset always fits the source into the exact preset size with letterboxing/pillarboxing. Native preserves the source size (odd dimensions are padded to even). The old scaling setting is retained only for settings-file compatibility. |
 | Bitrate | Recommended | **Recommended** is derived from resolution, frame rate and quality. **Custom** lets you type a value (2–200 Mbps); an amber warning appears when it is far outside the recommended range. |
 | Quality | High (Low/Medium/High/Ultra) | Scales the encoder bitrate: Low 0.5×, Medium 0.75×, High 1×, Ultra 1.5×. |
-| Encoder | Auto (Auto/H.264/H.265) | Preferred video codec. F8 uses the continuous hardware H.264 ring for H.264/Auto; when H.265 is selected it uses the JPEG ring and encodes the saved clip as HEVC. |
+| Encoder | Auto (Auto/H.264/H.265) | Preferred video codec. F8 uses the continuous hardware H.264 ring for H.264/Auto; when H.265 is selected it uses the JPEG ring and prefers HEVC for the saved clip, falling back to H.264 if unavailable. |
 | GPU | Auto | Preferred DXGI adapter for capture. |
 | Direct capture (WGC) | On | Use Windows Graphics Capture for the target window; otherwise / on failure, Desktop Duplication and then GDI. |
 | Capture cursor | On | Include the mouse cursor in window captures. |
