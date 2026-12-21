@@ -707,6 +707,15 @@ impl VideoEncoder {
         pts_100ns: i64,
     ) -> Result<Vec<EncodedSample>> {
         if stride < self.width as usize * 4 || bgra.len() < stride * self.height as usize {
+            crate::log::warn(format!(
+                "H.264 encoder skipped undersized frame: encoder={}x{} stride={} bytes={} (required stride>={} bytes>={})",
+                self.width,
+                self.height,
+                stride,
+                bgra.len(),
+                self.width as usize * 4,
+                stride.saturating_mul(self.height as usize)
+            ));
             return Ok(Vec::new());
         }
         bgra_to_nv12(bgra, stride, self.width, self.height, &mut self.nv12);
