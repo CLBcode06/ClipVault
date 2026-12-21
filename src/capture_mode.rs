@@ -428,11 +428,26 @@ pub fn replay_budget_warning(
     source: (u32, u32),
     budget_bytes: usize,
 ) -> Option<String> {
-    // Conservative high-entropy estimate: ~0.18 bytes per pixel per frame at the JPEG quality
-    // used by the replay buffer (measured: 1080p noisy frames ≈ 25 KB; typical gameplay is
-    // several times smaller). Only a warning - the buffer always honors the clip length by
-    // evicting the oldest frames when the budget is reached.
-    let est = expected_replay_seconds(configured_seconds, mode, source, budget_bytes, 373_000);
+    replay_budget_warning_for_path(configured_seconds, mode, source, budget_bytes, None)
+}
+
+/// Replay-window warning using the active ring's storage model. Some(bps) means the
+/// continuous encoded H.264 ring is active; None uses the JPEG + PCM estimate.
+pub fn replay_budget_warning_for_path(
+    configured_seconds: f64,
+    mode: &ModeConfig,
+    source: (u32, u32),
+    budget_bytes: usize,
+    encoded_bitrate_bps: Option<u32>,
+) -> Option<String> {
+    let est = if let Some(bps) = encoded_bitrate_bps {
+        // Encoded video plus the 192 kbps AAC track; budget is payload bytes, not process RAM.
+        let bytes_per_second = (bps as f64 + 192_000.0) / 8.0;
+        (budget_bytes as f64 / bytes_per_second).min(configured_seconds)
+    } else {
+        // Conservative high-entropy JPEG estimate. This is only for the JPEG + PCM path.
+        expected_replay_seconds(configured_seconds, mode, source, budget_bytes, 373_000)
+    };
     if est + 0.5 >= configured_seconds {
         return None;
     }
@@ -452,8 +467,11 @@ pub fn replay_budget_warning(
     } else {
         format!("{} MiB", (budget_bytes / (1024 * 1024)).max(1))
     };
+    let path_label = encoded_bitrate_bps
+        .map(|bps| format!("encoded H.264 at {:.1} Mbps", bps as f64 / 1_000_000.0))
+        .unwrap_or_else(|| "high-detail JPEG + PCM".to_string());
     Some(format!(
-        "At {res} and {what}, the {budget_label} replay buffer budget holds roughly {:.0}s of high-detail footage, shorter than the {}s clip length - the oldest footage is dropped first, so F8 may save less than {}s. Lower the resolution or frame rate for F8 to keep the full length.",
+        "At {res} and {what}, the {budget_label} replay payload budget holds roughly {:.0}s of {path_label}, shorter than the {}s clip length - the oldest footage is dropped first, so F8 may save less than {}s. Lower the resolution or frame rate for F8 to keep the full length.",
         est, configured_seconds as u32, configured_seconds as u32
     ))
 }
