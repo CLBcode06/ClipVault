@@ -271,7 +271,10 @@ impl Engine {
                     let mut candidate = crate::sync::lock(&self.replay_candidate);
                     match candidate.as_ref() {
                         Some((hwnd, process, since))
-                            if *hwnd == identity.0 && *process == identity.1 => *since,
+                            if *hwnd == identity.0 && *process == identity.1 =>
+                        {
+                            *since
+                        }
                         _ => {
                             *candidate = Some((identity.0, identity.1.clone(), now));
                             crate::log::info(format!(
@@ -664,7 +667,9 @@ impl Engine {
         // enumerating Media Foundation encoders, or running the synthetic encoder probe.
         // Use the real WGC ContentSize (or actual fallback frame size), not DWM's
         // potentially border-inclusive GetWindowRect dimensions.
-        crate::log::info("Replay startup: opening capture backend before audio/encoder initialisation");
+        crate::log::info(
+            "Replay startup: opening capture backend before audio/encoder initialisation",
+        );
         let mut preflight_capture = Self::open_replay_capture(&target, &s, &mode);
         crate::log::info("Replay startup: first frame acquisition begin");
         let preflight_started = std::time::Instant::now();
@@ -672,7 +677,10 @@ impl Engine {
             Ok(frame) => {
                 crate::log::info(format!(
                     "Replay startup: first frame acquired {}x{} stride={} bytes={} in {:.1} ms",
-                    frame.width, frame.height, frame.stride, frame.bgra.len(),
+                    frame.width,
+                    frame.height,
+                    frame.stride,
+                    frame.bgra.len(),
                     preflight_started.elapsed().as_secs_f64() * 1000.0
                 ));
                 frame
@@ -683,11 +691,11 @@ impl Engine {
                     "Replay startup: initial frame acquisition failed after {:.1} ms: {detail}",
                     preflight_started.elapsed().as_secs_f64() * 1000.0
                 ));
-                self.replay_retry_after_ms.store(
-                    now_millis().max(0) as u64 + 5_000,
-                    Ordering::Release,
-                );
-                self.set_status(format!("Replay waiting for capture to become ready: {detail}"));
+                self.replay_retry_after_ms
+                    .store(now_millis().max(0) as u64 + 5_000, Ordering::Release);
+                self.set_status(format!(
+                    "Replay waiting for capture to become ready: {detail}"
+                ));
                 return;
             }
         };
@@ -699,7 +707,9 @@ impl Engine {
         drop(preflight_frame);
         drop(preflight_capture);
         if !self.replay_allowed_for(&self.active_target()) {
-            crate::log::info("Replay startup cancelled: foreground target changed during capture preflight");
+            crate::log::info(
+                "Replay startup cancelled: foreground target changed during capture preflight",
+            );
             return;
         }
         crate::log::info("Replay startup: creating audio capture pipeline");
@@ -931,7 +941,9 @@ impl Engine {
                 ));
             }
             if !still_current {
-                crate::log::info("Replay worker [JPEG]: buffer ownership changed; exiting frame loop");
+                crate::log::info(
+                    "Replay worker [JPEG]: buffer ownership changed; exiting frame loop",
+                );
                 break;
             }
             // Preserve the previous game buffer briefly while focus is on another app.
