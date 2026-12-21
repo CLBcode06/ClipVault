@@ -20,15 +20,18 @@ Requirements: Windows 10/11, Rust/Cargo with the MSVC toolchain and the `rustfmt
 components, Media Foundation (included with Windows). Only the crates in `Cargo.lock` are used.
 
 ```powershell
-cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
-cargo build --release --offline
+cargo build --release --locked
 target\release\clipvault.exe --self-test --root C:\Temp\clipvault-selftest
 ```
 
-CI runs the same formatting, Clippy -D warnings, unit tests, build and `cargo audit` on
-`windows-latest`. The replay benchmark is run manually or on a schedule:
+CI runs the same formatting check (`cargo fmt --all -- --check`), Clippy -D warnings, unit
+tests, all-targets build, and `cargo audit` on `windows-latest`. `--self-test` needs a desktop
+session/audio devices and has a known live-recording script limitation (it does not press the
+second F9 stop itself and can time out); see the wiki Building and Testing page. The replay
+benchmark is run manually or on a schedule:
 `cargo bench --locked --bench replay_memory -- --runs 10`.
 
 ## Pull requests
@@ -40,7 +43,7 @@ CI runs the same formatting, Clippy -D warnings, unit tests, build and `cargo au
   configuration, replay duration, A/V sync) without discussing it in an issue first.
 - Update `CHANGELOG.md` (and docs where they would become inaccurate) and bump the version in
   `Cargo.toml` for a release branch.
-- Make sure `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`
+- Make sure `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings`
   and `cargo test --locked` pass before opening the PR. Only allow a lint with a short comment
   explaining why.
 - Do not publish a GitHub release from a PR branch; releases are cut from `main` after approval.

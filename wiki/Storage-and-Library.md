@@ -40,7 +40,7 @@ CaptureLibrary/
       2026-12-20_10-31-00_shot_vault-001.png
     Other/<target-or-app>/
       2026-12-20_10-33-00_shot_vault-001.png
-  Captures/                    (legacy v0.4.x and older; scanned, not written by v0.5.0)
+  Captures/                    (legacy v0.4.x and older; scanned, not written by v0.5.1)
     Games/<game-name>/
     Browser/<site-or-page>/
     Applications/<app-title>/

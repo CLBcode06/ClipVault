@@ -5,7 +5,7 @@ ClipVault is a native Windows application. A clean build and transparent release
 ## Release controls
 
 - Build release binaries on the repository's Windows GitHub Actions runner from a versioned source revision.
-- Publish a SHA-256 checksum alongside the portable ZIP so users can verify that their download matches the build artifact; the release page also lists the installer digest.
+- Publish separate SHA-256 sidecar checksums for both downloadable artifacts: `ClipVault-<version>-win64.zip.sha256` and `ClipVault-<version>-Setup-x64.exe.sha256`. The release workflow uploads the ZIP, installer EXE, and both `.sha256` files for verification. For v0.5.1 the files are `ClipVault-0.5.1-win64.zip`, `ClipVault-0.5.1-win64.zip.sha256`, `ClipVault-0.5.1-Setup-x64.exe`, and `ClipVault-0.5.1-Setup-x64.exe.sha256`.
 - Keep dependencies audited and avoid packers, obfuscators, unsigned bundled executables, and opaque download/install scripts.
 - Where a legitimate publisher Authenticode certificate is available, configure the repository Actions secrets:
   - `WINDOWS_CERTIFICATE_BASE64`: base64-encoded PFX certificate.
@@ -15,7 +15,7 @@ ClipVault is a native Windows application. A clean build and transparent release
 
 ## If Microsoft Defender flags a release
 
-1. Verify the ZIP and executable checksum against the published `ClipVault-<version>-win64.zip.sha256` file and the installer checksum listed on the release page.
+1. Verify the ZIP checksum against the published `ClipVault-<version>-win64.zip.sha256` file and the installer checksum against the published `ClipVault-<version>-Setup-x64.exe.sha256` file (and compare `ClipVault.exe` inside the extracted ZIP with `SHA256SUMS.txt`).
 2. Confirm the file was built by the repository's official Actions workflow and comes from the official release URL.
 3. Check the file's Authenticode state (`Get-AuthenticodeSignature`); do not assume it is signed.
 4. Submit the exact flagged executable or installer to Microsoft's Security Intelligence file-submission portal: https://www.microsoft.com/en-us/wdsi/filesubmission

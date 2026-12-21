@@ -1,7 +1,8 @@
 # ClipVault memory benchmarks — Phase 3
 
 > Historical baseline note: the measurements below were taken with the fixed 96 MiB (and earlier
-> 192 MiB) replay payload budgets used before v0.5.0. ClipVault 0.5.0 replaces that default with
+> 192 MiB) replay payload budgets used before v0.5.0. ClipVault 0.5.0 introduced the adaptive budget
+that 0.5.1 continues to use, replacing that default with
 > an adaptive 64 MiB–1 GiB budget (256 MiB fallback); these figures are retained as historical
 > evaluation data, not as a description of the current default.
 

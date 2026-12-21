@@ -22,32 +22,31 @@ Release profile (see `Cargo.toml`): `opt-level = 2`, thin LTO, 1 codegen unit, `
 ## Tests and CI
 
 ```powershell
-cargo fmt --all
+cargo fmt --all -- --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
 cargo build --locked --all-targets
 ```
 
-For v0.5.0 the unit suite has **96 tests** covering lib/MP4 parsing, replay memory/pairing and
-adaptive budget logic, encoded ring draining, audio conversion/bounds, capture
-crop/error/pool handling, capture mode/fps/bitrate/settings migration (including schema v4),
-storage roots, logging, locking, hotkeys, PNG/JPEG, and live encode/MF mux checks available on
-the machine. The GitHub Actions `rust-tests` workflow runs formatting, Clippy with warnings
-denied, `cargo test --locked`, all-targets build, `cargo audit`, and advisory coverage on
-Windows.
+For v0.5.1 the unit suite has **102 tests** covering lib/MP4 parsing, replay memory/pairing and
+adaptive budget logic, encoded ring draining/timestamps, exact 1920x1080 Media Foundation replay
+encode dimensions, odd-native frame padding, audio conversion/bounds, capture crop/error/pool
+handling, capture mode/fps/bitrate/settings migration (including schema v4), storage roots,
+logging, locking, hotkeys, PNG/JPEG, and live encode/MF mux checks available on the machine. The
+GitHub Actions `rust-tests` workflow runs the formatting check (`cargo fmt --all -- --check`),
+Clippy with warnings denied, `cargo test --locked`, all-targets build, `cargo audit`, and
+advisory coverage on Windows.
 
-Automated validation in the v0.5.0 release branch:
+Automated validation for v0.5.1 is recorded in the release report and release page, with Windows
+CI runs available from the repository Actions page for the release branch and tag. The checks
+cover 102 unit tests, formatting, Clippy, all-targets build, `cargo audit`, the release
+executable build, Inno Setup installer compilation, and the `--version` smoke test. CI does not
+establish that every GPU, driver, gameplay, fullscreen, anti-cheat, resolution or extended-session
+scenario has been tested; manual installer installation and real gameplay validation should also
+be checked for the current release where applicable.
 
-- https://github.com/CLBcode06/ClipVault/actions/runs/50692154937 — Rust tests (Windows unit
-  tests and advisory coverage) success: 96 passed, 0 failed.
-- https://github.com/CLBcode06/ClipVault/actions/runs/50692155004 — Release build (tag) success:
-  release executable, portable ZIP and checksum, Inno Setup installer, and `--version` smoke test.
-- The user manually installed and tested the generated installer and confirmed it works.
-- CI does not establish that every GPU, driver, gameplay, fullscreen, anti-cheat, resolution or
-  extended-session scenario has been tested.
-
-The Rust tests workflow uses `cargo fmt --all` (formatting the runner checkout) rather than a
-separate check step, followed by Clippy, tests, build and `cargo audit`.
+The Rust tests workflow uses `cargo fmt --all -- --check` (a real formatting check) followed by
+Clippy, tests, build and `cargo audit`.
 
 See `docs/OVERHAUL_TEST_PLAN.md` for the manual Windows capture matrix; some real
 capture/player coverage depends on available audio devices and a desktop session.
@@ -68,12 +67,12 @@ The self-test is intended to do real work and print diagnostics:
   (`in_app_player=opened duration=… played_to=… seek_mid=… seek_back=…`)
 - `shared_accounted`, adaptive `budget`, and `replay_memory_after_save(accounted,peak,budget,evicted)` lines
 
-**Known 0.5.0 self-test limitation:** the live-recording check starts F9 via
+**Known 0.5.1 self-test limitation:** the live-recording check starts F9 via
 `start_or_stop_recording(None)` once and then waits up to 25 seconds for a clip to be finalized,
 but does not issue the second F9 press that stops the unlimited-duration recording. It can
 therefore report `live_clip=FAILED no clip was saved within 25 seconds`, leave a partial
 recording in `Temp`, and skip or fail later replay checks. This is a known self-test script
-limitation in 0.5.0, not evidence that manual F9 recording is broken or that the build is fully
+limitation in 0.5.1, not evidence that manual F9 recording is broken or that the build is fully
 validated. Do not describe the self-test as passing unless it actually exits 0 in your
 environment.
 
@@ -81,7 +80,7 @@ environment.
 
 - Desktop Duplication crops are relative to the selected DXGI output's actual desktop origin; this supports monitors placed left of or above the primary display.
 - The GDI fallback keeps negative desktop coordinates rather than clamping them to zero.
-- The replay buffer resets when the target changes; generation checks invalidate queued JPEG frames when the target changes or recording pauses. In 0.5.0 encoded-replay encoders are also recreated on target switches even when dimensions match, and both JPEG/encoded F8 saves hold the buffer lock through readiness and drain.
+- The replay buffer resets when the target changes; generation checks invalidate queued JPEG frames when the target changes or recording pauses. In 0.5.0 and 0.5.1 encoded-replay encoders are recreated on target switches even when dimensions match, and both JPEG/encoded F8 saves hold the buffer lock through readiness and drain.
 - Settings/library JSON writes use unique temp files and back up the previous file before replacing it, restoring it if the install fails.
 - Replay encoder errors are logged; failed video GOPs are cleared and hardware video/audio encoders attempt recovery. The ring is cleared when continuity cannot be guaranteed.
 - Storage writes go to separate `CaptureLibrary\Videos` and `CaptureLibrary\Screenshots` trees; the library still scans legacy `Captures\` and older direct-under-`CaptureLibrary` files.
@@ -102,9 +101,10 @@ The repository's **Release build (tag)** workflow is the official path. It build
 `windows-latest` from the tagged commit, validates the tag against `Cargo.toml`, optionally signs
 the executable when legitimate publisher secrets are configured, packages `ClipVault.exe` with
 `README.md`, `CHANGELOG.md`, `LICENSE`, and `SHA256SUMS.txt`, and uploads the portable ZIP plus
-`ClipVault-<version>-win64.zip.sha256` as workflow artifacts. It then installs Inno Setup 6,
-compiles `setup/ClipVault.iss` into `ClipVault-<version>-Setup-x64.exe`, uploads that installer in
-the same artifact, and runs `target/release/clipvault.exe --version` as a smoke test.
+`ClipVault-<version>-win64.zip.sha256` as a workflow artifact. It then installs Inno Setup 6,
+compiles `setup/ClipVault.iss` into `ClipVault-<version>-Setup-x64.exe`, uploads the installer EXE
+plus `ClipVault-<version>-Setup-x64.exe.sha256` as a separate workflow artifact, and runs
+`target/release/clipvault.exe --version` as a smoke test.
 
 The workflow does **not** publish a GitHub Release automatically; release publication is a
 separate verified step after inspecting the downloaded artifact and checksums. Tag validation
@@ -113,16 +113,17 @@ fails if the tag name does not equal `v<Cargo.toml version>`.
 To reproduce locally:
 
 1. `cargo build --release --locked`
-2. Stage `target\release\clipvault.exe` as `ClipVault-0.5.0-win64\ClipVault.exe` (release zips use
+2. Stage `target\release\clipvault.exe` as `ClipVault-0.5.1-win64\ClipVault.exe` (release zips use
    `ClipVault.exe`; the local Cargo binary is `clipvault.exe`).
 3. Copy `README.md`, `CHANGELOG.md`, `LICENSE`, and write/verify `SHA256SUMS.txt` and the ZIP
    `.sha256` file.
-4. Zip the folder as `ClipVault-0.5.0-win64.zip`, verify the extracted executable's `--version`
+4. Zip the folder as `ClipVault-0.5.1-win64.zip`, verify the extracted executable's `--version`
    and Authenticode state, and publish the ZIP plus its checksum.
-5. With Inno Setup installed, run `iscc "/DAppVersion=0.5.0" setup\ClipVault.iss`; the installer
-   is written to `dist\ClipVault-0.5.0-Setup-x64.exe`. Verify it starts and installs per-user
-   without elevation. The Setup executable itself is not Authenticode-signed by the current
-   workflow even when the embedded `ClipVault.exe` is signed.
+5. With Inno Setup installed, run `iscc "/DAppVersion=0.5.1" setup\ClipVault.iss`; the installer
+   is written to `dist\ClipVault-0.5.1-Setup-x64.exe`. Write/verify
+   `ClipVault-0.5.1-Setup-x64.exe.sha256`, verify it starts and installs per-user without
+   elevation, and publish the installer plus its checksum. The Setup executable itself is not
+   Authenticode-signed by the current workflow even when the embedded `ClipVault.exe` is signed.
 
 ## Project hygiene notes
 
@@ -162,7 +163,7 @@ The `--self-test` output includes `shared_accounted`, `budget` and
 `replay_memory_after_save(accounted,peak,budget,evicted)` lines when it reaches those checks, and
 checks that the shared budget is not exceeded. Baseline investigation is in
 `docs/memory-optimisation.md`; Phase 3 historical measurements are in `docs/memory-benchmarks.md`
-(those docs predate the 0.5.0 adaptive budget).
+(those docs predate the adaptive budget introduced in 0.5.0).
 
 ## Reproducible replay allocation benchmark
 

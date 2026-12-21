@@ -22,13 +22,15 @@ upload service. H.264/HEVC + AAC are encoded through Windows Media Foundation.
 | [Building and Testing](Building-and-Testing) | Build requirements, self-test notes, unit tests, packaging |
 | [Troubleshooting](Troubleshooting) | Common questions, recovery, diagnostics, and known limitations |
 
-## Quick start (v0.5.0)
+## Quick start (v0.5.1)
 
-1. Download `ClipVault-0.5.0-Setup-x64.exe` from the [v0.5.0 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.5.0) and verify its SHA-256 against the release page. Run it to install per-user under `%LOCALAPPDATA%\Programs\ClipVault` (no administrator prompt). Alternatively download `ClipVault-0.5.0-win64.zip` and its `.sha256` file, verify, extract, and run `ClipVault.exe`.
+1. Download `ClipVault-0.5.1-Setup-x64.exe` and `ClipVault-0.5.1-Setup-x64.exe.sha256` from the [v0.5.1 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.5.1), verify the installer SHA-256, and run it to install per-user under `%LOCALAPPDATA%\Programs\ClipVault` (no administrator prompt). Alternatively download `ClipVault-0.5.1-win64.zip` and `ClipVault-0.5.1-win64.zip.sha256`, verify, extract, and run `ClipVault.exe`.
 2. ClipVault starts in the **system tray** (click the tray icon or press **F7** to open the dashboard). For new installations, closing the window exits by default; enable **Close to system tray** in Settings if you want the X button to hide the dashboard. Upgraded settings enable it automatically.
 3. Play a game, or switch to a browser/app. ClipVault follows the foreground window and keeps the
-   configured pre-roll window buffered; use **Clip on any target** if you also want replay on
-   desktop and apps.
+   configured pre-roll window buffered. Brief alt-tabs out of a game keep the previous buffer
+   for a 15-second grace period while capture pauses; use **Mark as game** on the Home target card
+   for an uncatalogued game, or enable **Clip on any target** if you also want replay on desktop
+   and other apps.
 4. Press **F8** to save the previous N seconds from the replay buffer, **F9** to start or stop an
    unlimited live recording, and **F10** for a screenshot.
 
@@ -38,14 +40,22 @@ upload service. H.264/HEVC + AAC are encoded through Windows Media Foundation.
 - A GPU/DirectX 11 device with Windows Graphics Capture (falls back to Desktop Duplication, then
   GDI BitBlt).
 - Windows Media Foundation (present on standard Windows 10/11 installs) for H.264/HEVC + AAC
-  encoding. The continuous replay ring uses a hardware H.264 encoder when available; otherwise
-  ClipVault uses its JPEG + PCM fallback path.
+  encoding. Auto/H.264 uses the continuous hardware H.264 replay ring when available (otherwise
+  the JPEG + PCM fallback); H.265 selection uses JPEG + PCM buffering and prefers HEVC when
+  saving an F8 clip, falling back to H.264 if HEVC is unavailable.
 
 ## Release status and validation
 
-- v0.5.0 automated validation: 96 unit tests passed on Windows CI, along with formatting, Clippy,
+- v0.5.1 validation covers 102 unit tests (including a real 1920x1080 Media Foundation replay
+  encode dimension test and odd-native frame-padding regression test), formatting check, Clippy,
   all-targets build, `cargo audit`, release build, Inno Setup installer compilation, and the
-  `--version` smoke test.
-- The user installed and tested the generated installer manually.
+  `--version` smoke test. Check the [v0.5.1 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.5.1)
+  and GitHub Actions runs for the current results; CI does not establish that every gameplay
+  scenario has been tested.
+- The `--self-test` live-recording script still does not press the second F9 stop itself and can
+  time out; do not treat a self-test failure as proof that manual F9 recording is broken.
+- Open limitations: replay capture A/V sync (**#37**) still needs alignment fixes/real-game 60/144
+  FPS validation, and the alt-tab/unknown-game workflow (**#48**) has a 15-second grace period and
+  **Mark as game** but no first-run prompt and still gates unknown games by default.
 - Not every GPU, driver, fullscreen, anti-cheat, resolution or long-duration gameplay scenario has
   been validated. See the limitations pages before relying on a capture workflow.

@@ -69,7 +69,7 @@ The replay payload budget is computed once at startup using Windows `GlobalMemor
 `min(physical RAM / 8, currently available RAM / 2)`, clamped to **64 MiB..1 GiB**, with a
 **256 MiB** fallback if the query fails. The live replay buffer and any in-flight F8 save share
 this single budget. It counts replay payload only (encoded/JPEG video bytes and PCM audio), not
-total process RAM. The previous fixed **96 MiB** default is no longer used in 0.5.0.
+total process RAM. The previous fixed **96 MiB** default is no longer used in 0.5.1.
 
 ## Shortcuts
 

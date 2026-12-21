@@ -7,15 +7,20 @@ or app in memory, including its audio. Pressing **F8** (or the "Save clip" butto
 menu's **Save clip**) saves what just happened, not the next N seconds.
 
 - The buffer follows the foreground window automatically. When the target changes, the buffer is
-  cleared so a clip never mixes two different targets.
+  cleared so a clip never mixes two different targets. A 15-second grace period keeps the previous
+  game buffer across brief alt-tabs while capture pauses; uncatalogued executables can be added
+  with **Mark as game** on the Home target card (no first-run prompt yet; **Clip on any target** is
+  still required for other targets, and unknown games remain gated by default).
 - The buffer pauses and clears while a live recording (F9) is running.
 - Idle buffering uses the independently configured F8 rate: **24/30/60/120/144 FPS** presets or a
   custom **1–512 FPS** rate. The default is 15 FPS.
-- On a machine with a working **hardware H.264 encoder**, ClipVault continuously encodes H.264
-  video and AAC audio into a keyframe-aligned ring, then remuxes the encoded samples into an MP4
-  on F8. This is the preferred fast-save path.
-- Without hardware H.264, frames are **JPEG-compressed with WIC** and paired with PCM audio, then
-  decoded and re-encoded to MP4 on F8. JPEG compression runs on a bounded background worker.
+- On a machine with a working **hardware H.264 encoder** and Auto/H.264 selected, ClipVault
+  continuously encodes H.264 video and AAC audio into a keyframe-aligned ring, then remuxes the
+  encoded samples into an MP4 on F8. This is the preferred fast-save path.
+- Without hardware H.264, or when **Encoder: H.265** is selected, frames are **JPEG-compressed with
+  WIC** and paired with PCM audio, then decoded and re-encoded to MP4 on F8 (with H.265 selected,
+  the save encoder prefers HEVC and falls back to H.264 if HEVC is unavailable). JPEG compression
+  runs on a bounded background worker.
 - Both paths share one **adaptive replay payload budget** covering video payload and audio,
   including data drained by an in-flight save. At startup it is selected from Windows memory
   status as one eighth of physical RAM, capped at half currently available RAM, and clamped to
@@ -23,7 +28,8 @@ menu's **Save clip**) saves what just happened, not the next N seconds.
   and is not a cap on total process RAM. High-resolution/high-entropy footage can therefore hold
   a shorter window than the configured F8 length.
 - Replay resolution is independently configurable (Native, 720p, 1080p, 1440p, 4K) and is scaled
-  for every preset, preserving aspect ratio with letterboxing; Native keeps the source size.
+  for every preset, preserving aspect ratio with letterboxing into the exact preset dimensions;
+  Native keeps the source size (odd dimensions are padded to even, not cropped).
 
 ## Live recording (F9)
 
@@ -61,11 +67,17 @@ worker with bounded queues/backlogs.
 
 Clips open in a built-in player in the preview modal (no external player needed):
 
-- Decodes video with Media Foundation (`IMFSourceReader`, NV12 or BGRA) and audio as PCM16.
-- Plays audio through WinMM `waveOut` on a dedicated thread so the UI never blocks.
+- Decodes video with Media Foundation (`IMFSourceReader`, NV12 or BGRA) and audio as PCM16 on a
+  dedicated background worker; decoded frames are published to the UI as snapshots.
+- Presents frames directly with `StretchDIBits` (`COLORONCOLOR`) instead of repainting the whole
+  dashboard for every frame.
+- Plays audio through WinMM `waveOut` on a dedicated thread with a bounded queue (about four blocks,
+  under 85 ms buffering), resynchronises on play/seek/unmute, freezes the clock while seeking,
+  and requests 1 ms timer resolution only while audible playback is active. The UI never blocks.
 - Controls: **Play/Pause** (Space or button), **seek bar** (drag/click), **−5 s / +5 s**
   (Left/Right), **Mute** (M), **Replay** (R), **Esc** to close.
-- Shows current time and total duration.
+- Shows current time and total duration. Playback-side timing fixes are not evidence that F8
+  recording-side capture sync (#37, open) is resolved.
 
 Screenshots are previewed with the same modal (decoded through WIC).
 
@@ -151,10 +163,11 @@ Thumbnails and posters are generated in the background via WIC.
 
 - The continuous encoded replay path requires hardware H.264; without it the JPEG + PCM fallback
   is used.
-- v0.5.1 reliability work adds capture-clock timestamps and elapsed-time audio chunking on both
-  replay paths, fail-closed encoder recovery/reconfiguration, atomic F8 drain safety, target-change
-  encoder resets, and a 15-second alt-tab grace period. Windows gameplay/audio-sync testing remains
-  necessary; CI alone cannot validate driver-specific capture and Media Foundation behavior.
+- Open issue **#37 (replay capture A/V sync):** capture-clock timestamps, elapsed-time audio
+  chunking, fail-closed encoder recovery, atomic F8 drain safety and target-change encoder resets
+  are implemented, but the initial encoded-replay audio chunk can overlap the next chunk's
+  timestamp and real-game F8 A/V sync at 60/144 FPS still needs validation/fixes. The built-in
+  player's playback sync changes do not prove recording-side sync is correct.\n- Open issue **#48 (alt-tab / uncatalogued games):** the 15-second grace period and **Mark as game**\n  action exist, but there is no first-run prompt about **Clip on any target** and unknown games\n  still cannot be clipped by default until marked or that setting is enabled.\n- H.265 F8 clips use JPEG buffering and prefer HEVC on save with H.264 fallback; there is no\n  continuous HEVC replay ring. Windows gameplay/audio-sync testing remains necessary; CI alone\n  cannot validate driver-specific capture and Media Foundation behavior.
 - The adaptive replay budget is a payload cap, not a process RAM cap; high-resolution or
   high-entropy footage can still hold a shorter replay window than the configured length.
 - Resolution presets always fit/letterbox into exact preset dimensions; CPU scaling can limit high-resolution preset capture.

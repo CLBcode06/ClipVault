@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.5.1] - 2026-12-21
+
+### Added
+- **Background clip player decoder:** video decoding, audio decoding, conversion and snapshot publication now run on a dedicated `clipvault-player-decode` worker thread. The UI thread reads the latest snapshot and presents frames without blocking on Media Foundation.
+- **Bounded playback audio path:** the built-in player queues small PCM blocks on a dedicated `clipvault-audio-play` thread (WinMM `waveOut`), caps application-side audio buffering at roughly four blocks / under 85 ms, resynchronises on play/seek/unmute, freezes the media clock while seeking, and requests 1 ms Windows timer resolution only while audible playback is active. These are playback-side changes and are not counted as proof that F8 recording-side A/V synchronisation is resolved.
+- **Direct player frame presentation:** newly decoded frames notify the window and are presented directly with `StretchDIBits` using `COLORONCOLOR` instead of rebuilding the whole dashboard for every video frame. Hover previews are silent, open video-only with no audio device, and honour the configured 10/15/30 FPS preview cadence.
+- **Non-blocking startup paths:** replay-buffer initialisation and F9 recording startup run on background threads with atomic busy guards; the library folder picker runs on its own COM STA thread so modal shell dialogs no longer block the UI.
+- **Replay target controls:** the Home target card now has **Mark as game** for uncatalogued executables, browsers are classified as non-game targets for default F8 gating, and a 15-second grace period preserves the previous game buffer across brief alt-tabs while pausing replay capture and audio.
+- **H.265 preference for F8:** selecting **Encoder: H.265** uses the JPEG + PCM replay ring and asks the save encoder to prefer HEVC, falling back to H.264 only when HEVC is unavailable. Settings shows whether F8 is buffering JPEG or continuous H.264 and what the save path prefers.
+- **Separate release artifacts and checksums:** the release workflow uploads the portable ZIP plus `.zip.sha256` and the installer EXE plus `.exe.sha256` as separate workflow artifacts. The installer script default and all release documentation now identify version 0.5.1.
+
+### Improved
+- **Replay timing:** both replay loops use capture-clock timestamps and audio chunks sized from elapsed capture time rather than the nominal frame rate; the encoded loop paces from the start of the capture/encode cycle and resets both encoders and the ring on target changes. Queued JPEG frames are invalidated across target changes and pauses. See the known limitation below: issue #37 remains open.
+- **Replay error handling and save safety:** encoder failures are logged, failed encoder state is dropped, hardware encoders attempt recovery, and unrecoverable failures stop replay with a visible status instead of stalling silently. F8 saves keep the replay-buffer lock through readiness and drain and release the save gate on every exit.
+- **Resolution controls and exact dimensions:** resolution presets now always apply independently of the legacy scaling setting, fit/letterbox into the exact preset size, and Native pads odd dimensions to even instead of cropping. A 1920x1080 encode regression test checks the actual Media Foundation output dimensions. `FrameOutput::apply` now applies native even-dimension padding instead of returning odd frames unchanged.
+- **Settings changes apply to replay:** saving settings that affect the replay pipeline restarts the replay buffer with the new values.
+- **F8 status and diagnostics:** Settings and logs report the replay encoder/ring path, encoder recovery, and built-in player presentation/audio diagnostics.
+- **Documentation and release metadata:** README, wiki, release trust notes, privacy statement, issue template, and installer metadata were refreshed for 0.5.1; CI now checks formatting instead of silently rewriting source on the runner.
+
+### Fixed
+- **F8 save panic race (#39):** removed the check-then-`expect` buffer races on both replay save paths; saves return a clear status if the buffer stopped first.
+- **Swallowed replay encoder errors (#38):** video/audio encode failures, target-change reconfiguration failures, and resize failures are now logged and stop or recover replay deterministically.
+- **Resolution presets ignored with Scaling: Native (#40):** presets apply automatically with letterboxing/pillarboxing and the obsolete scaling UI control was removed while retaining settings-file migration.
+- **1080p cropped to 1920x1072 / odd sizes cropped (#44):** encoder dimensions keep exact even sizes, 1080p encodes at 1920x1080, and odd native frames are padded instead of cropped.
+- **F8 H.265 selection ignored (#47):** F8 now prefers HEVC when H.265 is selected by using the JPEG buffer path, with documented H.264 fallback.
+- **Target-change encoder timeline (#49):** target changes unconditionally recreate both video and audio encoders, clear the ring, refresh codec configuration, and reset the audio interval.
+- **Built-in player playback stability:** moved decoding and audio output off the UI thread, bounded playback queues, fixed frame-generation tracking and seek/clock placement, and removed the HALFTONE scaling bottleneck.
+- **Replay safety hardening from release audit:** Media Foundation frame/audio buffer pointers are checked before creating Rust slices, avoiding undefined behaviour if a reader returns a null locked buffer.
+
+### Performance
+- Built-in playback avoids per-frame dashboard repaints, copies only the shared frame handle per paint, uses bulk BGRA conversion and faster GDI `COLORONCOLOR` scaling, and avoids opening audio for silent hover previews. These changes target playback responsiveness and memory traffic; no new full-process benchmark is claimed for 0.5.1.
+- Replay startup and F9 startup no longer block the UI thread; the adaptive replay payload budget accounting from 0.5.0 is unchanged.
+
+### Security and dependencies
+- No new crate dependencies were added; `Cargo.lock` changed only for the `clipvault` version bump. `cargo audit` was run during release validation against the RustSec advisory database and reported zero advisories for the 27 locked crates at that point in time; this is a point-in-time tool result, not a guarantee that the software is vulnerability-free.
+- Release workflow signing remains optional and only happens when both `WINDOWS_CERTIFICATE_BASE64` and `WINDOWS_CERTIFICATE_PASSWORD` are configured. The installer `.exe` itself is not Authenticode-signed by the workflow, and unsigned builds remain possible. Both release artifacts now have published SHA-256 sidecar checksums.
+- Unsafe/FFI audit covered the WinMM timer and `waveOut` buffer lifetime changes, COM apartment handling, folder-picker STA result ownership, frame-presentation handles, Media Foundation buffer locking, registry startup command quoting, and the release workflow's secret/permission handling. See the release report for findings and residual supply-chain risks.
+
+### Known limitations
+- **Open issue #37 (replay capture A/V synchronisation):** capture-clock timestamps, elapsed-time audio chunking, cycle-based pacing and a wall-clock self-test check were added, but the initial encoded-replay audio chunk is submitted before an elapsed interval and can overlap the next chunk's timestamp, and both replay paths need real-game A/V sync validation at 60/144 FPS. The built-in player's playback sync fixes do not prove F8 recording sync is correct.
+- **Open issue #48 (alt-tab and uncatalogued games):** the 15-second grace period and **Mark as game** action are implemented, but there is no first-run prompt about **Clip on any target**, and an uncatalogued game still cannot be clipped by default until the user marks it or enables that setting.
+- The continuous encoded replay ring uses hardware H.264 only. H.265 F8 clips use JPEG buffering and prefer HEVC at save time, falling back to H.264 when HEVC is unavailable; there is no continuous HEVC ring.
+- The self-test live-recording check starts unlimited-duration F9 recording but still does not issue the stop press itself, so it can time out and leave later replay checks incomplete; a self-test exit 0 is not claimed for 0.5.1.
+- The adaptive replay payload budget is a payload cap, not a total process RAM cap; high-resolution/high-entropy footage can hold a shorter window than configured.
+- No signing certificate is configured by default; assets are unsigned unless signing secrets are supplied, the Setup EXE itself is not signed by the workflow, and SmartScreen/Defender warnings remain possible. Verify the published SHA-256 sidecars and Authenticode status.
+- Windows 10/11 x64 is the only supported target. Exclusive fullscreen, DRM-protected content, anti-cheat combinations, GPU vendor/driver variations and extended gameplay sessions have not been exhaustively validated.
+
+### Validation
+- Local Windows validation of this release branch: 102 unit tests passed (including a real 1920x1080 Media Foundation replay encode dimension test and an odd-native frame padding regression test); `cargo fmt --all -- --check`, Clippy with `-D warnings`, all-targets build, and `cargo audit` results are recorded in the release report. GitHub Actions Windows CI results and published artifact hashes are recorded in the release report and release page.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

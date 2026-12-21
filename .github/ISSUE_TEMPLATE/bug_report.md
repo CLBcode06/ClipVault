@@ -26,8 +26,9 @@ assignees: []
 ## Log file
 
 <!-- Attach `<library>\logs\clipvault.log` (and `clipvault.log.1` if present). Review it for
-anything personal first. The log is at %LOCALAPPDATA%\ClipVault\Library\logs\clipvault.log by
-default. -->
+anything personal first. New installations default the library to `%USERPROFILE%\Videos\ClipVault`
+(Windows Videos Known Folder), so the log is typically `%USERPROFILE%\Videos\ClipVault\logs\clipvault.log`.
+Existing installations keep their saved library root, which may be elsewhere. -->
 
 ## Anything else
 
