@@ -303,34 +303,31 @@ pub fn custom_bitrate_warnings(res: Resolution, fps: FpsSetting, mbps: u32) -> V
     out
 }
 
-/// Output video size (multiples of 16 for the H.264/HEVC encoder) for a mode. With the default
-/// `Scaling::Native` the captured frame size is kept (the resolution preset is ignored, as the
-/// Settings note says). With `Scaling::Fit` a resolution preset gives the preset's frame size
-/// and the captured picture is fitted inside it preserving aspect ratio (black bars); a preset
-/// is always even and 16-aligned except 1080p, which the encoder aligns to 1920x1072.
+/// Output video size for a mode. A resolution preset always selects that exact output
+/// size and fits the source into it with letterboxing; Native preserves the source dimensions.
+/// NV12/H.264 require even dimensions, so odd native sizes are padded up by one pixel rather
+/// than cropped. H.264 frame cropping is represented in the bitstream/container.
 pub fn output_size(source_w: u32, source_h: u32, mode: &ModeConfig) -> (u32, u32) {
-    let scaling = mode.scaling;
-    let resolution = mode.resolution;
-    let (w, h) = match (scaling, resolution) {
-        (Scaling::Fit, Resolution::Preset(p)) => p.dimensions(),
-        _ => (source_w, source_h),
+    let (w, h) = match mode.resolution {
+        Resolution::Preset(p) => p.dimensions(),
+        Resolution::Native => (source_w, source_h),
     };
-    align16(w, h)
+    align_even(w, h)
 }
 
-/// The scaling a capture should apply, if any: only when the user chose Fit *and* a resolution
-/// preset. Keep native size (the default) never scales, so the capture path is untouched.
+/// A preset always applies, independent of the legacy scaling preference. Native does not scale.
 pub fn frame_output(source_w: u32, source_h: u32, mode: &ModeConfig) -> Option<(u32, u32)> {
-    if matches!(mode.scaling, Scaling::Fit) && mode.resolution != Resolution::Native {
+    if mode.resolution != Resolution::Native {
         Some(output_size(source_w, source_h, mode))
     } else {
-        None
+        let (w, h) = output_size(source_w, source_h, mode);
+        ((w, h) != (source_w, source_h)).then_some((w, h))
     }
 }
 
-/// The largest multiple-of-16 frame not exceeding the source, at least 16x16.
-pub fn align16(w: u32, h: u32) -> (u32, u32) {
-    ((w & !15).max(16), (h & !15).max(16))
+/// NV12 encoders require even dimensions. Pad odd dimensions instead of cropping image pixels.
+pub fn align_even(w: u32, h: u32) -> (u32, u32) {
+    (w.max(2).saturating_add(w % 2), h.max(2).saturating_add(h % 2))
 }
 
 /// Where the source frame is placed inside the output frame, in output pixels: the scaled
@@ -356,12 +353,12 @@ pub fn fit_rect(src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> (u32, u32, u3
 pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> Frame {
     let (ow, oh) = (out_w.max(2) & !1, out_h.max(2) & !1);
     let mut out = vec![0u8; ow as usize * oh as usize * 4];
-    let (dx, dy, dw, dh) = if matches!(cfg.scaling, Scaling::Fit) {
+    let (dx, dy, dw, dh) = if cfg.resolution != Resolution::Native {
         fit_rect(frame.width, frame.height, ow, oh)
     } else {
         (0, 0, frame.width.min(ow), frame.height.min(oh))
     };
-    if matches!(cfg.scaling, Scaling::Native) {
+    if cfg.resolution == Resolution::Native {
         // Native copy (crop/pad when the sizes differ): row by row, no interpolation.
         for y in 0..dh as usize {
             let src = &frame.bgra[y * frame.stride..y * frame.stride + dw as usize * 4];
@@ -546,41 +543,38 @@ mod tests {
     }
 
     #[test]
-    fn output_size_native_and_presets_are_16_aligned() {
-        // Keep native size: the preset is ignored, the aligned source size is used.
+    fn output_size_preserves_exact_presets_and_native_dimensions() {
         let m = mode("30", "native", "native");
-        assert_eq!(output_size(1921, 1081, &m), (1920, 1072));
-        assert_eq!(output_size(1366, 768, &m), (1360, 768));
+        assert_eq!(output_size(1921, 1081, &m), (1922, 1082));
+        assert_eq!(output_size(1366, 768, &m), (1366, 768));
         let m = mode("30", "1080p", "native");
-        assert_eq!(output_size(3000, 2000, &m), (2992, 2000));
-        // Fit: the preset's frame size (16-aligned; 1080 is aligned to 1072 by the encoder).
+        assert_eq!(output_size(3000, 2000, &m), (1920, 1080));
         let m = mode("30", "720p", "fit");
         assert_eq!(output_size(3000, 2000, &m), (1280, 720));
         let m = mode("30", "1080p", "fit");
-        assert_eq!(output_size(3000, 2000, &m), (1920, 1072));
-        let m = mode("30", "1440p", "fit");
+        assert_eq!(output_size(3000, 2000, &m), (1920, 1080));
+        let m = mode("30", "1440p", "native");
         assert_eq!(output_size(640, 480, &m), (2560, 1440));
-        let m = mode("30", "4K", "fit");
+        let m = mode("30", "4K", "native");
         assert_eq!(output_size(640, 480, &m), (3840, 2160));
-        // Fit with Native resolution: keeps the source size.
         let m = mode("30", "native", "fit");
-        assert_eq!(output_size(1920, 1080, &m), (1920, 1072));
+        assert_eq!(output_size(1920, 1080, &m), (1920, 1080));
     }
 
     #[test]
-    fn frame_output_scales_only_with_fit_and_a_preset() {
+    fn frame_output_applies_presets_independent_of_legacy_scaling_setting() {
         assert_eq!(
             frame_output(1920, 1080, &mode("30", "1080p", "native")),
-            None
+            Some((1920, 1080))
         );
         assert_eq!(frame_output(1920, 1080, &mode("30", "native", "fit")), None);
         assert_eq!(
-            frame_output(1920, 1080, &mode("30", "720p", "fit")),
+            frame_output(1920, 1080, &mode("30", "720p", "native")),
             Some((1280, 720))
         );
         assert_eq!(
             frame_output(2560, 1440, &mode("30", "1080p", "fit")),
-            Some((1920, 1072))
+            Some((1920, 1080))
         );
     }
 
