@@ -176,7 +176,7 @@ enum AudioCmd {
 impl AudioThread {
     fn spawn(rate: u32, channels: u16) -> Option<Self> {
         // Bound queued PCM so decode cannot run ahead of real-time playback and build latency.
-        let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(3);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(8);
         let handle = std::thread::Builder::new()
             .name("clipvault-audio-play".into())
             .stack_size(4 * 1024 * 1024)
@@ -216,8 +216,14 @@ impl AudioThread {
             handle: Some(handle),
         })
     }
-    fn play(&self, bytes: Vec<u8>) {
-        let _ = self.tx.send(AudioCmd::Play(bytes));
+    /// Queue audio without blocking the video decoder when the device is behind.
+    fn try_play(&self, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
+        match self.tx.try_send(AudioCmd::Play(bytes)) {
+            Ok(()) => Ok(()),
+            Err(std::sync::mpsc::TrySendError::Full(AudioCmd::Play(bytes))) => Err(bytes),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Ok(()),
+            Err(std::sync::mpsc::TrySendError::Full(_)) => Ok(()),
+        }
     }
     fn stop(&self) {
         let _ = self.tx.send(AudioCmd::Stop);
@@ -263,6 +269,8 @@ pub struct PlayerCore {
     /// Short PCM16 playback queue (decoded ahead of the clock by a small margin).
     pcm: Vec<i16>,
     pcm_pos: usize,
+    /// One decoded audio block retained when the bounded output queue is temporarily full.
+    pending_audio: Option<Vec<u8>>,
     audio_thread: Option<AudioThread>,
     audio_eof: bool,
     diag: String,
@@ -398,6 +406,7 @@ impl PlayerCore {
             pending_video_sample: None,
             pcm: Vec::new(),
             pcm_pos: 0,
+            pending_audio: None,
             audio_thread: None,
             audio_eof: false,
             diag: format!(
@@ -512,11 +521,17 @@ impl PlayerCore {
     }
 
     pub fn toggle_mute(&mut self) {
-        self.muted = !self.muted;
-        if self.muted {
+        self.set_muted(!self.muted);
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        if muted {
             if let Some(a) = self.audio_thread.as_ref() {
                 a.stop();
             }
+        } else if self.playing {
+            self.open_audio();
         }
     }
 
@@ -585,6 +600,7 @@ impl PlayerCore {
         }
         self.pcm.clear();
         self.pcm_pos = 0;
+        self.pending_audio = None;
         if let Some(a) = self.audio.as_ref() {
             Self::seek_reader(a, AUDIO_STREAM, self.current_time);
             self.audio_eof = false;
@@ -679,6 +695,16 @@ impl PlayerCore {
     }
 
     fn play_audio_tick(&mut self) {
+        // Never let a slow audio device block video decoding. Keep the pending PCM block
+        // locally and retry on the next worker tick when the bounded output queue has room.
+        if let Some(bytes) = self.pending_audio.take() {
+            if let Some(at) = self.audio_thread.as_ref() {
+                if let Err(bytes) = at.try_play(bytes) {
+                    self.pending_audio = Some(bytes);
+                    return;
+                }
+            }
+        }
         if self.pcm_pos >= self.pcm.len() {
             self.pcm.clear();
             self.pcm_pos = 0;
@@ -693,7 +719,9 @@ impl PlayerCore {
                         .to_vec()
                 };
                 self.pcm_pos = self.pcm.len();
-                at.play(bytes);
+                if let Err(bytes) = at.try_play(bytes) {
+                    self.pending_audio = Some(bytes);
+                }
             }
         }
     }
@@ -767,6 +795,7 @@ enum PlayerCommand {
     Toggle,
     Seek(f64),
     ToggleMute,
+    SetMuted(bool),
     Shutdown,
 }
 
@@ -846,6 +875,7 @@ impl ClipPlayer {
                         Ok(PlayerCommand::Toggle) => core.toggle(),
                         Ok(PlayerCommand::Seek(t)) => core.seek_to(t),
                         Ok(PlayerCommand::ToggleMute) => core.toggle_mute(),
+                        Ok(PlayerCommand::SetMuted(muted)) => core.set_muted(muted),
                         Ok(PlayerCommand::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             if core.playing { core.tick(); }
@@ -906,6 +936,11 @@ impl ClipPlayer {
     }
     pub fn toggle_mute(&mut self) {
         let _ = self.tx.send(PlayerCommand::ToggleMute);
+    }
+    /// Set mute state on the decoder thread (updating this facade alone does not mute audio).
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        let _ = self.tx.send(PlayerCommand::SetMuted(muted));
     }
     pub fn seek_to(&mut self, seconds: f64) {
         let _ = self.tx.send(PlayerCommand::Seek(seconds));
