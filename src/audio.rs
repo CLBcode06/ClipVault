@@ -825,6 +825,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn next_chunk_into_reuses_storage_and_zero_pads_underflow() {
+        let mut pipe = AudioPipe::new(false, "Default", false);
+        pipe.queue.lock().unwrap().samples.extend([1.0, 2.0, 3.0, 4.0]);
+        let mut scratch = Vec::with_capacity(16);
+        let capacity = scratch.capacity();
+        pipe.next_chunk_into(2, &mut scratch);
+        assert_eq!(scratch, vec![1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(scratch.capacity(), capacity);
+        pipe.next_chunk_into(2, &mut scratch);
+        assert_eq!(scratch, vec![0.0; 4]);
+        assert_eq!(scratch.capacity(), capacity);
+    }
+
+    #[test]
     fn elapsed_audio_chunks_are_independent_of_video_fps_and_bounded() {
         assert_eq!(AudioPipe::frames_for_elapsed_us(1_000_000), 48_000);
         assert_eq!(AudioPipe::frames_for_elapsed_us(2_500_000), 120_000);
