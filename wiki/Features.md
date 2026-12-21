@@ -139,12 +139,11 @@ Thumbnails and posters are generated in the background via WIC.
   microphone/system audio, and rebindable shortcuts.
 - Settings export/import to `settings-export.json` and reset of the game-rule catalog.
 
-## Not available in 0.5.0
+## Not available in 0.5.1
 
 - Separate microphone and system-audio tracks.
 - Trimming, in/out-point editing, or per-game capture profiles.
-- Continuous H.265 replay (the encoded replay ring is H.264; when H.265 is selected, F8 uses JPEG buffering and HEVC encoding
-  recording where supported).
+- A continuous H.265 encoded ring (F8 still supports HEVC by using JPEG buffering and encoding the saved clip as HEVC).
 - AI features, automatic event clipping, cloud uploads, sharing, accounts, social features, or
   mobile clients.
 
@@ -152,11 +151,10 @@ Thumbnails and posters are generated in the background via WIC.
 
 - The continuous encoded replay path requires hardware H.264; without it the JPEG + PCM fallback
   is used.
-- Replay reliability changes in 0.5.0 (drain locking, encoder error handling/recovery,
-  capture-clock timestamps, target-switch encoder reset, exit finalisation wait) reduce several
-  known failure modes, but open replay issues **#37** (timestamps/pacing/drift), **#38** (encoder
-  error handling), **#39** (F8 stop/race safety), and **#49** (timeline reset on target change)
-  remain open pending broader real-world validation. Do not treat them as fully resolved.
+- v0.5.1 reliability work adds capture-clock timestamps and elapsed-time audio chunking on both
+  replay paths, fail-closed encoder recovery/reconfiguration, atomic F8 drain safety, target-change
+  encoder resets, and a 15-second alt-tab grace period. Windows gameplay/audio-sync testing remains
+  necessary; CI alone cannot validate driver-specific capture and Media Foundation behavior.
 - The adaptive replay budget is a payload cap, not a process RAM cap; high-resolution or
   high-entropy footage can still hold a shorter replay window than the configured length.
 - Resolution presets always fit/letterbox into exact preset dimensions; CPU scaling can limit high-resolution preset capture.
