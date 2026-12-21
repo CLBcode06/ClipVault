@@ -461,7 +461,7 @@ fn present_player_frame(st: &mut AppState, hwnd: HWND) {
                 ps.paint_total = std::time::Duration::ZERO;
                 ps.paint_max = std::time::Duration::ZERO;
             }
-            let _ = ReleaseDC(hwnd, hdc);
+            let _ = ReleaseDC(Some(hwnd), hdc);
         }
     }
 }
