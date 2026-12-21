@@ -881,7 +881,7 @@ impl Engine {
             }
             Err(e) if prefer_h264 => {
                 crate::log::warn(format!(
-                    "Continuous H.264 replay unavailable ({e:#}); falling back to slower JPEG replay and F8 re-encoding"
+                    "Encoded H.264/AAC replay unavailable ({e:#}); falling back to slower JPEG replay and F8 re-encoding"
                 ));
                 self.set_status(
                     "Instant replay is using slower JPEG fallback · clips take longer to save",
