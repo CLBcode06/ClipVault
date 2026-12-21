@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{
     SetStretchBltMode, SetTextColor, StretchDIBits, ANTIALIASED_QUALITY, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
     DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ,
+    FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, COLORONCOLOR, HBRUSH, HDC, HFONT, HGDIOBJ,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::DataExchange::{
@@ -359,8 +359,8 @@ fn format_clock(s: f64) -> String {
     let total = s.max(0.0).floor() as u32;
     format!("{:02}:{:02}", total / 60, total % 60)
 }
-/// Draws a decoded BGRA frame into the window DC with nearest-neighbour stretch. The frame pixels
-/// are top-down 0RGB (BGRX) coming from Media Foundation's RGB32 converter.
+/// Draws a decoded BGRA frame into the window DC. COLORONCOLOR avoids GDI's expensive
+/// halftone resampling on every playback repaint; the frame pixels are top-down BGRX.
 #[allow(clippy::too_many_arguments)]
 // Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn draw_bgra_frame(hdc: HDC, x: i32, y: i32, w: i32, h: i32, bgra: &[u8], src_w: u32, src_h: u32) {
@@ -381,7 +381,7 @@ fn draw_bgra_frame(hdc: HDC, x: i32, y: i32, w: i32, h: i32, bgra: &[u8], src_w:
             },
             ..Default::default()
         };
-        let _ = SetStretchBltMode(hdc, HALFTONE);
+        let _ = SetStretchBltMode(hdc, COLORONCOLOR);
         let _ = StretchDIBits(
             hdc,
             x,
