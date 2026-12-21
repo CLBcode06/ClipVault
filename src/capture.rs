@@ -35,7 +35,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, SM_CXSCREEN, SM_CYSCREEN,
+};
 
 #[derive(Clone)]
 pub struct Frame {
@@ -135,6 +137,48 @@ pub fn list_adapters() -> Vec<(String, String, u64, bool)> {
         }
     }
     out
+}
+
+/// Resolve Auto to the DXGI adapter driving the target window's monitor. This keeps
+/// WGC readback on the game's display adapter on hybrid-GPU laptops instead of allowing
+/// DXGI's default adapter choice to select an unrelated integrated GPU.
+pub fn gpu_for_window(gpu: &str, hwnd: Option<HWND>) -> String {
+    if !gpu.trim().is_empty() && !gpu.eq_ignore_ascii_case("auto") {
+        return gpu.to_string();
+    }
+    let Some(hwnd) = hwnd else {
+        return "Auto".into();
+    };
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor.0.is_null() {
+            return "Auto".into();
+        }
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return "Auto".into();
+        };
+        let mut index = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(index) {
+            let mut output_index = 0u32;
+            while let Ok(output) = adapter.EnumOutputs(output_index) {
+                if output.GetDesc().map(|desc| desc.Monitor == monitor).unwrap_or(false) {
+                    if let Ok(desc) = adapter.GetDesc1() {
+                        return format!("{}:{}", desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart);
+                    }
+                }
+                output_index += 1;
+                if output_index > 32 {
+                    break;
+                }
+            }
+            index += 1;
+            if index > 32 {
+                break;
+            }
+        }
+    }
+    crate::log::warn("Could not map the target window's monitor to a DXGI adapter; falling back to Auto GPU selection");
+    "Auto".into()
 }
 
 pub fn find_adapter(gpu: &str) -> Option<IDXGIAdapter1> {
