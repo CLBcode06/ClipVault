@@ -483,34 +483,7 @@ impl Engine {
     /// By default (clip_any_target = false) only game targets are buffered, so F8 has nothing
     /// to save on the desktop or in apps. F9 live recording is unaffected.
     pub fn replay_allowed_for(&self, target: &CaptureTarget) -> bool {
-        // An empty target means ClipVault is still foreground (or target discovery has not
-        // completed). Never start a capture worker against a synthetic 0x0/desktop target.
-        let title = target.title.trim();
-        let process = target.process.trim();
-        let process_l = process.to_ascii_lowercase();
-        let title_l = title.to_ascii_lowercase();
-        // Never start the rolling replay worker on ClipVault, Windows shell surfaces, or
-        // system-hosted Settings/UWP surfaces. "Clip on any target" is for ordinary user
-        // applications, not the desktop shell or OS chrome.
-        let system_surface = title_l == "program manager"
-            || target.category.eq_ignore_ascii_case("desktop")
-            || process_l.is_empty()
-            || process_l == "clipvault.exe"
-            || process_l == "explorer.exe" && title_l == "program manager"
-            || matches!(
-                process_l.as_str(),
-                "applicationframehost.exe"
-                    | "shellexperiencehost.exe"
-                    | "startmenuexperiencehost.exe"
-                    | "searchhost.exe"
-                    | "lockapp.exe"
-                    | "textinputhost.exe"
-                    | "dwm.exe"
-            );
-        !title.is_empty()
-            && target.hwnd != 0
-            && !system_surface
-            && self.active_settings().replay_allowed(target.is_game)
+        replay_target_allowed(target, self.active_settings().clip_any_target)
     }
 
     /// Stop the rolling replay buffer (if running) and release its audio pipe. The worker
@@ -2146,6 +2119,32 @@ impl SaveGate {
 
 /// Temporary MP4 name for an F8 save. Each save gets a fresh sequence number so concurrent or
 /// back-to-back saves never share a file while an encoder is still writing to it.
+/// Whether a foreground window is a valid rolling-replay target. OS shell surfaces and
+/// system-hosted windows are never eligible, even when the user opts into ordinary apps.
+fn replay_target_allowed(target: &CaptureTarget, clip_any_target: bool) -> bool {
+    let title = target.title.trim();
+    let process_l = target.process.trim().to_ascii_lowercase();
+    let title_l = title.to_ascii_lowercase();
+    let system_surface = title_l == "program manager"
+        || target.category.eq_ignore_ascii_case("desktop")
+        || process_l.is_empty()
+        || matches!(
+            process_l.as_str(),
+            "clipvault.exe"
+                | "applicationframehost.exe"
+                | "shellexperiencehost.exe"
+                | "startmenuexperiencehost.exe"
+                | "searchhost.exe"
+                | "lockapp.exe"
+                | "textinputhost.exe"
+                | "dwm.exe"
+        );
+    !title.is_empty()
+        && target.hwnd != 0
+        && !system_surface
+        && (target.is_game || clip_any_target)
+}
+
 pub fn replay_temp_name(pid: u32, seq: u64) -> String {
     format!("replay_{pid}_{seq}.mp4")
 }
@@ -2169,6 +2168,51 @@ mod tests {
             gate.try_acquire(),
             "gate must be reusable after the first save finishes"
         );
+    }
+
+    #[test]
+    fn replay_target_gate_excludes_windows_shell_and_system_hosted_surfaces() {
+        let game = CaptureTarget {
+            title: "Example Game".into(),
+            process: "game.exe".into(),
+            hwnd: 123,
+            is_game: true,
+            category: "Games".into(),
+            ..CaptureTarget::default()
+        };
+        assert!(replay_target_allowed(&game, false));
+
+        let app = CaptureTarget {
+            title: "Notepad".into(),
+            process: "notepad.exe".into(),
+            hwnd: 456,
+            ..CaptureTarget::default()
+        };
+        assert!(!replay_target_allowed(&app, false));
+        assert!(replay_target_allowed(&app, true));
+
+        let settings = CaptureTarget {
+            title: "Settings".into(),
+            process: "ApplicationFrameHost.exe".into(),
+            hwnd: 789,
+            ..CaptureTarget::default()
+        };
+        assert!(!replay_target_allowed(&settings, true));
+
+        let shell = CaptureTarget {
+            title: "Program Manager".into(),
+            process: "explorer.exe".into(),
+            hwnd: 101,
+            ..CaptureTarget::default()
+        };
+        assert!(!replay_target_allowed(&shell, true));
+
+        let desktop = CaptureTarget {
+            title: "Desktop".into(),
+            category: "Desktop".into(),
+            ..CaptureTarget::default()
+        };
+        assert!(!replay_target_allowed(&desktop, true));
     }
 
     #[test]
