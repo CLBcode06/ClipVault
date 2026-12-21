@@ -42,20 +42,18 @@ fn pack_u32_pair(a: u32, b: u32) -> u64 {
     ((a as u64) << 32) | b as u64
 }
 
-/// Choose an encoder frame size: align the captured frame down to a multiple of 16 (required by
-/// hardware/software H.264 & HEVC MFTs), optionally limited by the requested capture rectangle.
+/// Choose an encoder frame size. NV12 requires even dimensions; pad odd dimensions up
+/// rather than cropping captured pixels. Optional limits are applied before even alignment.
 pub fn enc_size(frame_w: u32, frame_h: u32, limit_w: u32, limit_h: u32) -> (u32, u32) {
-    let mut w = frame_w.max(16);
-    let mut h = frame_h.max(16);
-    if limit_w >= 16 && limit_w < w {
+    let mut w = frame_w.max(2);
+    let mut h = frame_h.max(2);
+    if limit_w >= 2 && limit_w < w {
         w = limit_w;
     }
-    if limit_h >= 16 && limit_h < h {
+    if limit_h >= 2 && limit_h < h {
         h = limit_h;
     }
-    let w = ((w & !15).max(16)).min(frame_w.max(16));
-    let h = ((h & !15).max(16)).min(frame_h.max(16));
-    (w, h)
+    (w.saturating_add(w % 2), h.saturating_add(h % 2))
 }
 
 fn configure_output(
