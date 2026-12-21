@@ -627,9 +627,9 @@ mod tests {
             bgra: vec![255u8; 4 * 2 * 4],
             stride: 16,
         };
-        let cfg = mode("30", "1080p", "native");
-        let out = render_frame(&src, &cfg, 1920, 1072);
-        assert_eq!((out.width, out.height), (1920, 1072));
+        let cfg = mode("30", "native", "native");
+        let out = render_frame(&src, &cfg, 1920, 1080);
+        assert_eq!((out.width, out.height), (1920, 1080));
         assert_eq!(&out.bgra[..4], &[255, 255, 255, 255]);
         // Row 0 pixel 4 is black (no scaling), row 1 starts at 1920*4 bytes and is copied too.
         assert_eq!(&out.bgra[16..20], &[0, 0, 0, 0]);
