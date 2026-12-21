@@ -13,7 +13,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MFAudioFormat_PCM, MFCreateMediaType,
     MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFStartup,
     MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
     MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
@@ -187,6 +187,8 @@ struct AudioThread {
     tx: std::sync::mpsc::SyncSender<AudioCmd>,
     handle: Option<std::thread::JoinHandle<()>>,
     outstanding: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    outstanding_bytes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    backpressure: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 enum AudioCmd {
@@ -201,6 +203,9 @@ impl AudioThread {
         let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(3);
         let outstanding = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let worker_outstanding = outstanding.clone();
+        let outstanding_bytes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_bytes = outstanding_bytes.clone();
+        let backpressure = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let handle = std::thread::Builder::new()
             .name("clipvault-audio-play".into())
             .stack_size(4 * 1024 * 1024)
@@ -214,8 +219,10 @@ impl AudioThread {
                     if let Some(w) = wo.as_ref() {
                         while queued.front().is_some_and(|b| w.finished(b)) {
                             if let Some(done) = queued.pop_front() {
+                                let completed_bytes = done.header.dwBufferLength as usize;
                                 w.unprepare(done);
                                 worker_outstanding.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                                worker_bytes.fetch_sub(completed_bytes, std::sync::atomic::Ordering::AcqRel);
                             }
                         }
                     }
@@ -245,6 +252,7 @@ impl AudioThread {
                                 }
                             }
                             worker_outstanding.store(0, std::sync::atomic::Ordering::Release);
+                            worker_bytes.store(0, std::sync::atomic::Ordering::Release);
                         }
                         Ok(AudioCmd::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                             if let Some(w) = wo.take() {
@@ -255,6 +263,7 @@ impl AudioThread {
                                 drop(w);
                             }
                             worker_outstanding.store(0, std::sync::atomic::Ordering::Release);
+                            worker_bytes.store(0, std::sync::atomic::Ordering::Release);
                             break;
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -266,6 +275,8 @@ impl AudioThread {
             tx,
             handle: Some(handle),
             outstanding,
+            outstanding_bytes,
+            backpressure,
         })
     }
     /// Queue audio without blocking the video decoder when the device is behind.
@@ -276,6 +287,7 @@ impl AudioThread {
         let mut count = self.outstanding.load(Ordering::Acquire);
         loop {
             if count >= 4 {
+                self.backpressure.fetch_add(1, Ordering::Relaxed);
                 return Err(bytes);
             }
             match self.outstanding.compare_exchange_weak(
@@ -288,14 +300,18 @@ impl AudioThread {
                 Err(actual) => count = actual,
             }
         }
+        self.outstanding_bytes.fetch_add(bytes.len(), Ordering::AcqRel);
         match self.tx.try_send(AudioCmd::Play(bytes)) {
             Ok(()) => Ok(()),
             Err(std::sync::mpsc::TrySendError::Full(AudioCmd::Play(bytes))) => {
                 self.outstanding.fetch_sub(1, Ordering::AcqRel);
+                self.outstanding_bytes.fetch_sub(bytes.len(), Ordering::AcqRel);
+                self.backpressure.fetch_add(1, Ordering::Relaxed);
                 Err(bytes)
             }
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
                 self.outstanding.fetch_sub(1, Ordering::AcqRel);
+                self.outstanding_bytes.store(0, Ordering::Release);
                 Ok(())
             }
             Err(std::sync::mpsc::TrySendError::Full(_)) => {
@@ -327,6 +343,7 @@ pub struct PlayerCore {
     audio: Option<IMFSourceReader>,
     audio_rate: u32,
     audio_channels: u16,
+    pub nominal_fps: f64,
     pub duration: f64,
     pub current_time: f64,
     pub width: u32,
@@ -408,8 +425,16 @@ impl PlayerCore {
         // Capture the source's native coded/display frame size before switching output types; the
         // decoder pads NV12 heights to multiples of 16, so we crop to the real size when presenting.
         let mut display_size: (u32, u32) = (0, 0);
+        let mut nominal_fps = 0.0f64;
         unsafe {
             if let Ok(native) = video.GetNativeMediaType(VIDEO_STREAM, 0) {
+                if let Ok(rate) = native.GetUINT64(&MF_MT_FRAME_RATE) {
+                    let numerator = (rate >> 32) as u32;
+                    let denominator = rate as u32;
+                    if numerator > 0 && denominator > 0 {
+                        nominal_fps = numerator as f64 / denominator as f64;
+                    }
+                }
                 if let Ok(fs) = native.GetUINT64(&MF_MT_FRAME_SIZE) {
                     display_size = ((fs >> 32) as u32, fs as u32);
                 }
@@ -481,6 +506,7 @@ impl PlayerCore {
             audio,
             audio_rate,
             audio_channels,
+            nominal_fps,
             duration,
             current_time: 0.0,
             width: 0,
@@ -814,7 +840,8 @@ impl PlayerCore {
             let ticks = self.diag_ticks as f64;
             let frames = self.diag_frames as f64;
             crate::log::info(format!(
-                "Player decode diagnostics: {:.1} ticks/s, {:.1} displayed frames/s, {:.1} source samples/s; read avg/max {:.2}/{:.2} ms, BGRA conversion avg/max {:.2}/{:.2} ms, audio work avg/max {:.2}/{:.2} ms",
+                "Player decode diagnostics: target={:.2} FPS, {:.1} ticks/s, {:.1} decoded/displayed frames/s, {:.1} source samples/s; read avg/max {:.2}/{:.2} ms, BGRA conversion avg/max {:.2}/{:.2} ms, audio work avg/max {:.2}/{:.2} ms",
+                self.nominal_fps,
                 ticks / seconds,
                 frames / seconds,
                 self.diag_samples as f64 / seconds,
@@ -825,6 +852,15 @@ impl PlayerCore {
                 self.diag_audio_total.as_secs_f64() * 1000.0 / ticks.max(1.0),
                 self.diag_audio_max.as_secs_f64() * 1000.0,
             ));
+            if let Some(audio) = self.audio_thread.as_ref() {
+                let blocks = audio.outstanding.load(std::sync::atomic::Ordering::Acquire);
+                let bytes = audio.outstanding_bytes.load(std::sync::atomic::Ordering::Acquire);
+                let queued_ms = bytes as f64 * 1000.0 / (self.audio_rate.max(1) as f64 * self.audio_channels.max(1) as f64 * 2.0);
+                let backpressure = audio.backpressure.swap(0, std::sync::atomic::Ordering::AcqRel);
+                crate::log::info(format!("Player audio diagnostics: queued_blocks={}, queued_audio={:.0} ms, backpressure_events/5s={}, output_rate={} Hz, channels={}", blocks, queued_ms, backpressure, self.audio_rate, self.audio_channels));
+            } else if self.has_audio && !self.muted {
+                crate::log::info("Player audio diagnostics: output thread not running".to_string());
+            }
             self.diag_window_started = Instant::now();
             self.diag_ticks = 0;
             self.diag_samples = 0;
@@ -942,6 +978,7 @@ impl PlayerCore {
 #[derive(Clone)]
 struct PlayerSnapshot {
     duration: f64,
+    nominal_fps: f64,
     current_time: f64,
     width: u32,
     height: u32,
@@ -964,6 +1001,7 @@ enum PlayerCommand {
 
 pub struct ClipPlayer {
     pub duration: f64,
+    pub nominal_fps: f64,
     pub current_time: f64,
     pub width: u32,
     pub height: u32,
@@ -995,7 +1033,7 @@ impl ClipPlayer {
         let (tx, rx) = std::sync::mpsc::channel::<PlayerCommand>();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<PlayerSnapshot, String>>(1);
         let snapshot = std::sync::Arc::new(std::sync::Mutex::new(PlayerSnapshot {
-            duration: 0.0, current_time: 0.0, width: 0, height: 0,
+            duration: 0.0, nominal_fps: 0.0, current_time: 0.0, width: 0, height: 0,
             playing: false, ended: false, frame: None, muted: false,
             has_audio: false, audio_error: None, last_error: None,
         }));
@@ -1026,6 +1064,7 @@ impl ClipPlayer {
                     }
                     PlayerSnapshot {
                         duration: core.duration,
+                        nominal_fps: core.nominal_fps,
                         current_time: core.current_time,
                         width: core.width,
                         height: core.height,
@@ -1067,6 +1106,7 @@ impl ClipPlayer {
             .map_err(|e| anyhow!(e))?;
         Ok(Self {
             duration: initial.duration,
+            nominal_fps: initial.nominal_fps,
             current_time: initial.current_time,
             width: initial.width,
             height: initial.height,
@@ -1089,6 +1129,7 @@ impl ClipPlayer {
             Err(poisoned) => poisoned.into_inner().clone(),
         };
         self.duration = state.duration;
+        self.nominal_fps = state.nominal_fps;
         self.current_time = state.current_time;
         self.width = state.width;
         self.height = state.height;
