@@ -1137,6 +1137,20 @@ pub fn mux_drain_to_mp4(
     bitrate: u32,
     fps: u32,
 ) -> Result<()> {
+    mux_drain_to_mp4_with_progress(out_path, drain, bitrate, fps, |_| {})
+}
+
+/// Remux while reporting the proportion of compressed samples written to the MP4 sink.
+pub fn mux_drain_to_mp4_with_progress<F>(
+    out_path: &std::path::Path,
+    drain: &crate::replay_encoded::EncodedDrain,
+    bitrate: u32,
+    fps: u32,
+    mut progress: F,
+) -> Result<()>
+where
+    F: FnMut(u32),
+{
     use windows::Win32::Media::MediaFoundation::{
         IMFMediaType, MFAudioFormat_AAC, MFCreateMediaType, MFMediaType_Audio, MFMediaType_Video,
         MFVideoFormat_H264, MFVideoInterlace_Progressive, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
@@ -1186,7 +1200,7 @@ pub fn mux_drain_to_mp4(
             } else {
                 None
             };
-        mux_encoded_to_mp4(out_path, drain, &video, audio.as_ref(), fps)?;
+        mux_encoded_to_mp4_with_progress(out_path, drain, &video, audio.as_ref(), fps, &mut progress)?;
     }
     Ok(())
 }
@@ -1273,6 +1287,20 @@ pub fn mux_encoded_to_mp4(
     audio_type: Option<&IMFMediaType>,
     fps: u32,
 ) -> Result<()> {
+    mux_encoded_to_mp4_with_progress(out_path, drain, video_type, audio_type, fps, |_| {})
+}
+
+fn mux_encoded_to_mp4_with_progress<F>(
+    out_path: &std::path::Path,
+    drain: &crate::replay_encoded::EncodedDrain,
+    video_type: &IMFMediaType,
+    audio_type: Option<&IMFMediaType>,
+    fps: u32,
+    progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(u32),
+{
     if drain.video.is_empty() {
         return Err(anyhow!("Replay buffer has no encoded frames"));
     }
@@ -1317,6 +1345,10 @@ pub fn mux_encoded_to_mp4(
         };
         writer.BeginWriting()?;
         let frame_dur = 10_000_000i64 / fps.max(1) as i64;
+        let total_samples = drain.video.len() + if audio_stream.is_some() { drain.audio.len() } else { 0 };
+        let total_samples = total_samples.max(1);
+        let mut written = 0usize;
+        progress(0);
         for (i, s) in drain.video.iter().enumerate() {
             let dur = drain
                 .video
@@ -1324,6 +1356,10 @@ pub fn mux_encoded_to_mp4(
                 .map(|n| (n.pts_100ns - s.pts_100ns).max(1))
                 .unwrap_or(frame_dur);
             write_encoded_sample(&writer, video_stream, &s.data, s.pts_100ns, dur)?;
+            written += 1;
+            if written % 16 == 0 || written == total_samples {
+                progress(1 + (written * 89 / total_samples) as u32);
+            }
         }
         if let Some(stream) = audio_stream {
             for (i, a) in drain.audio.iter().enumerate() {
@@ -1333,14 +1369,23 @@ pub fn mux_encoded_to_mp4(
                     .map(|n| (n.pts_100ns - a.pts_100ns).max(1))
                     .unwrap_or(1024 * 10_000_000 / crate::audio::SAMPLE_RATE as i64);
                 write_encoded_sample(&writer, stream, &a.data, a.pts_100ns, dur)?;
+                written += 1;
+                if written % 16 == 0 || written == total_samples {
+                    progress(1 + (written * 89 / total_samples) as u32);
+                }
             }
         }
+        // SinkWriter::Finalize has no progress callback; reserve this phase honestly rather
+        // than claiming 100% while the MP4 index/container is still being written.
+        progress(95);
         writer.Finalize()?;
+        progress(97);
     }
     if std::fs::metadata(out_path)
         .map(|m| m.len() > 32)
         .unwrap_or(false)
     {
+        progress(98);
         Ok(())
     } else {
         Err(anyhow!("Encoder produced no output"))
