@@ -381,10 +381,18 @@ unsafe fn build_video_encoder(
             .cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>()
             .ok()
             .and_then(|dxgi| dxgi.GetAdapter().ok())
-            .and_then(|adapter| adapter.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>().ok())
+            .and_then(|adapter| {
+                adapter
+                    .cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>()
+                    .ok()
+            })
             .and_then(|adapter| adapter.GetDesc1().ok())
             .map(|desc| {
-                let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+                let end = desc
+                    .Description
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(desc.Description.len());
                 String::from_utf16_lossy(&desc.Description[..end])
             })
     });
@@ -393,8 +401,7 @@ unsafe fn build_video_encoder(
             !capture_adapter_name
                 .as_deref()
                 .is_some_and(|name| name.to_ascii_lowercase().contains(vendor))
-        })
-    {
+        }) {
         let vendor = encoder_vendor.unwrap();
         let adapter = crate::capture::list_adapters()
             .into_iter()
@@ -404,8 +411,9 @@ unsafe fn build_video_encoder(
                 crate::log::info(format!(
                     "H.264 encoder '{friendly_name}': capture GPU does not match encoder vendor; creating D3D11 device on '{name}'"
                 ));
-                Some(crate::capture::create_graphics_device(&id)
-                    .map_err(|e| anyhow!("create encoder-adapter D3D11 device for '{friendly_name}': {e:#}"))?)
+                Some(crate::capture::create_graphics_device(&id).map_err(|e| {
+                    anyhow!("create encoder-adapter D3D11 device for '{friendly_name}': {e:#}")
+                })?)
             }
             None => {
                 crate::log::warn(format!(
