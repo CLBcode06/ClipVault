@@ -1112,36 +1112,33 @@ fn decode_frame(
     }
 }
 
-/// Convert top-down RGB32/BGRX to tightly packed BGRA (alpha forced opaque).
+/// Copy RGB32/BGRX into a tightly packed top-down buffer for GDI presentation.
+///
+/// BI_RGB rendering ignores the fourth byte, so preserve the decoder's X/alpha byte instead
+/// of rewriting it for every pixel. The common tightly-packed case is a single bulk copy.
 fn bgra_from_rgb32(src: &[u8], width: u32, height: u32, stride: i32) -> Option<Vec<u8>> {
-    let row_bytes = (width * 4) as usize;
+    let row_bytes = (width as usize).checked_mul(4)?;
     let total = row_bytes.checked_mul(height as usize)?;
     let src_stride = stride.unsigned_abs() as usize;
-    if stride != 0 && src_stride >= row_bytes && src.len() >= src_stride * height as usize {
-        let mut out = vec![0u8; total];
-        let bottom_up = stride < 0;
-        for y in 0..height as usize {
-            let sy = if bottom_up {
-                height as usize - 1 - y
-            } else {
-                y
-            };
-            let start = sy * src_stride;
-            out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(&src[start..start + row_bytes]);
-        }
-        for px in out.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-        Some(out)
-    } else if stride == 0 && src.len() >= total {
-        let mut out = src[..total].to_vec();
-        for px in out.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-        Some(out)
-    } else {
-        None
+    if stride == 0 {
+        return (src.len() >= total).then(|| src[..total].to_vec());
     }
+    if src_stride < row_bytes || src.len() < src_stride.checked_mul(height as usize)? {
+        return None;
+    }
+    if stride > 0 && src_stride == row_bytes {
+        return Some(src[..total].to_vec());
+    }
+
+    let mut out = vec![0u8; total];
+    let bottom_up = stride < 0;
+    for y in 0..height as usize {
+        let sy = if bottom_up { height as usize - 1 - y } else { y };
+        let start = sy.checked_mul(src_stride)?;
+        let dst = y * row_bytes;
+        out[dst..dst + row_bytes].copy_from_slice(&src[start..start + row_bytes]);
+    }
+    Some(out)
 }
 
 /// Convert an NV12 sample (Y plane + interleaved UV plane, stride-aligned) to BGRA.
