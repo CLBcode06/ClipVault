@@ -966,7 +966,9 @@ impl ReplayCapture {
                     Some(capture)
                 }
                 Err(error) => {
-                    crate::log::error(format!("Capture init: DXGI Desktop Duplication failed: {error:#}"));
+                    crate::log::error(format!(
+                        "Capture init: DXGI Desktop Duplication failed: {error:#}"
+                    ));
                     None
                 }
             }
@@ -992,11 +994,17 @@ impl ReplayCapture {
         if self.wgc.is_some() || self.dup.is_some() {
             crate::log::info(format!(
                 "Capture init: selected backend={}",
-                if self.wgc.is_some() { "WGC" } else { "DXGI Desktop Duplication" }
+                if self.wgc.is_some() {
+                    "WGC"
+                } else {
+                    "DXGI Desktop Duplication"
+                }
             ));
             return Ok(());
         }
-        crate::log::warn("Capture init: hardware capture backends unavailable; selecting GDI fallback");
+        crate::log::warn(
+            "Capture init: hardware capture backends unavailable; selecting GDI fallback",
+        );
         self.use_gdi = true;
         Ok(())
     }
