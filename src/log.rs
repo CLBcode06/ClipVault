@@ -37,9 +37,10 @@ pub fn init(dir: &Path) -> Option<PathBuf> {
     // File I/O, rotation and metadata checks must never run on the UI/capture caller.
     // A bounded queue keeps logging from becoming an unbounded memory sink if the disk stalls.
     let (sender, receiver) = sync_channel(4096);
+    let writer_path = path.clone();
     if std::thread::Builder::new()
         .name("clipvault-log-writer".into())
-        .spawn(move || writer_loop(path.clone(), receiver))
+        .spawn(move || writer_loop(writer_path, receiver))
         .is_ok()
     {
         let slot = LOG_SENDER.get_or_init(|| Mutex::new(None));
@@ -122,12 +123,14 @@ fn writer_loop(path: PathBuf, receiver: Receiver<String>) {
         if file.is_none() {
             file = OpenOptions::new().create(true).append(true).open(&path).ok();
         }
-        if let Some(current) = file.as_mut() {
-            if current.write_all(line.as_bytes()).is_ok() {
-                bytes = bytes.saturating_add(line.len() as u64);
-            } else {
-                file = None;
-            }
+        let wrote = file
+            .as_mut()
+            .map(|current| current.write_all(line.as_bytes()).is_ok())
+            .unwrap_or(false);
+        if wrote {
+            bytes = bytes.saturating_add(line.len() as u64);
+        } else {
+            file = None;
         }
     }
     if let Some(mut current) = file {
