@@ -7272,11 +7272,9 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
         // Copy out the display state we need; keep the player borrowed only briefly.
         let (frame_opt, playing, ended, muted, has_audio, duration, current_time, player_error) = {
             let (_, ps) = st.player.as_mut().unwrap();
-            let f = ps
-                .player
-                .frame
-                .as_ref()
-                .map(|f| (f.width, f.height, f.bgra.clone()));
+            // Clone only the Arc: copying the full BGRA frame on every paint caused
+            // unnecessary multi-megabyte memory traffic at playback frame rate.
+            let f = ps.player.frame.clone();
             (
                 f,
                 ps.player.playing,
@@ -7297,16 +7295,25 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
             d.sc(68),
             d.sc(68),
         );
-        if let Some((fw, fh, bgra)) = frame_opt {
+        if let Some(frame) = frame_opt {
             let (iw, ih) = fit_size(
-                fw,
-                fh,
+                frame.width,
+                frame.height,
                 (vw - d.sc(8)).max(1) as u32,
                 (stage_h - d.sc(8)).max(1) as u32,
             );
             let ix = vx + (vw - iw as i32) / 2;
             let iy = vy + (stage_h - ih as i32) / 2;
-            draw_bgra_frame(hdc, ix, iy, iw as i32, ih as i32, &bgra, fw, fh);
+            draw_bgra_frame(
+                hdc,
+                ix,
+                iy,
+                iw as i32,
+                ih as i32,
+                &frame.bgra,
+                frame.width,
+                frame.height,
+            );
             if !playing && !ended {
                 let px = vx + vw / 2;
                 let py = vy + stage_h / 2;
