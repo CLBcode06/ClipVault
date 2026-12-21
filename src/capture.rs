@@ -422,8 +422,18 @@ impl WgcCapture {
                 Width: raw.Width,
                 Height: raw.Height,
             };
-            let w = size.Width.max(width as i32).max(2) as u32;
-            let h = size.Height.max(height as i32).max(2) as u32;
+            // GraphicsCaptureItem.Size is the actual client content size. Do not
+            // enlarge the WGC pool to the outer DWM window rect: that creates a padded
+            // first surface and forces an avoidable pool recreation on the first frame.
+            let (w, h) = if size.Width > 0 && size.Height > 0 {
+                pool_size_for(size.Width as u32, size.Height as u32)
+            } else {
+                pool_size_for(width, height)
+            };
+            crate::log::info(format!(
+                "WGC init: item content={}x{}, requested rect={}x{}, initial frame pool={}x{}",
+                size.Width, size.Height, width, height, w, h
+            ));
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &device.winrt,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
