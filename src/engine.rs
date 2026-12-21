@@ -1869,8 +1869,7 @@ impl Engine {
         if crate::sync::lock(&self.replay_buffer).is_none() {
             let target = crate::sync::lock(&self.target).clone();
             let settings = self.active_settings();
-            if let Some(reason) =
-                replay_target_rejection_reason(&target, settings.clip_any_target)
+            if let Some(reason) = replay_target_rejection_reason(&target, settings.clip_any_target)
             {
                 crate::log::warn(format!(
                     "F8 rejected: {reason} (title='{}', process='{}', is_game={}, clip_any_target={})",
