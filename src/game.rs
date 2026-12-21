@@ -8,7 +8,8 @@ use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::MonitorFromWindow;
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
@@ -373,8 +374,11 @@ pub fn foreground_is_self() -> bool {
     if hwnd.0.is_null() {
         return false;
     }
-    let (_, exe, _) = window_process(hwnd);
-    exe.eq_ignore_ascii_case("clipvault.exe")
+    let mut foreground_pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut foreground_pid));
+    }
+    foreground_pid != 0 && foreground_pid == unsafe { GetCurrentProcessId() }
 }
 
 pub fn current_target() -> CaptureTarget {
