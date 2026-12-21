@@ -63,6 +63,8 @@ pub struct Engine {
     pub replay_started_ms: AtomicU64,
     /// Start time of the short grace window after focus leaves an eligible game.
     pub replay_disallowed_since_ms: AtomicU64,
+    /// Foreground target identity and first-seen time used to debounce launch/focus churn.
+    pub replay_candidate: Mutex<Option<(isize, String, u64)>>,
     /// Backoff after a capture backend fails to deliver its initial frame; prevents an
     /// automatic encoder/capture restart loop on a broken target or driver.
     pub replay_retry_after_ms: AtomicU64,
@@ -121,6 +123,7 @@ impl Engine {
             replay_memory: ReplayMemory::new(crate::replay_memory::recommended_budget_bytes()),
             replay_started_ms: AtomicU64::new(0),
             replay_disallowed_since_ms: AtomicU64::new(0),
+            replay_candidate: Mutex::new(None),
             replay_retry_after_ms: AtomicU64::new(0),
             replay_fps: AtomicU64::new(30),
             replay_audio: Mutex::new(None),
@@ -257,11 +260,36 @@ impl Engine {
         if allowed {
             self.replay_disallowed_since_ms.store(0, Ordering::Release);
             if !running {
+                const STABLE_FOREGROUND_MS: u64 = 5_000;
                 let now = now_millis().max(0) as u64;
                 let retry_after = self.replay_retry_after_ms.load(Ordering::Acquire);
                 if now < retry_after {
                     return;
                 }
+                let identity = (target.hwnd, target.process.to_ascii_lowercase());
+                let stable_since = {
+                    let mut candidate = crate::sync::lock(&self.replay_candidate);
+                    match candidate.as_ref() {
+                        Some((hwnd, process, since))
+                            if *hwnd == identity.0 && *process == identity.1 => *since,
+                        _ => {
+                            *candidate = Some((identity.0, identity.1.clone(), now));
+                            crate::log::info(format!(
+                                "Replay startup debounce: target '{}' ({}) became eligible; waiting {}s of stable foreground",
+                                target.title, target.process, STABLE_FOREGROUND_MS / 1000
+                            ));
+                            return;
+                        }
+                    }
+                };
+                if now.saturating_sub(stable_since) < STABLE_FOREGROUND_MS {
+                    return;
+                }
+                *crate::sync::lock(&self.replay_candidate) = None;
+                crate::log::info(format!(
+                    "Replay startup debounce: target '{}' ({}) remained stable; starting capture",
+                    target.title, target.process
+                ));
                 self.start_replay_buffer();
             }
         } else if running {
@@ -279,6 +307,7 @@ impl Engine {
             }
         } else {
             self.replay_disallowed_since_ms.store(0, Ordering::Release);
+            *crate::sync::lock(&self.replay_candidate) = None;
         }
     }
 
@@ -638,6 +667,48 @@ impl Engine {
             mode.resolution, s.mode_bitrate_bps(&mode), s.encoder, s.gpu,
             s.direct_capture, s.clip_any_target, s.capture_cursor, s.microphone, s.system_audio
         ));
+        // Prove that the target can actually deliver a frame before starting audio,
+        // enumerating Media Foundation encoders, or running the synthetic encoder probe.
+        // Use the real WGC ContentSize (or actual fallback frame size), not DWM's
+        // potentially border-inclusive GetWindowRect dimensions.
+        crate::log::info("Replay startup: opening capture backend before audio/encoder initialisation");
+        let mut preflight_capture = Self::open_replay_capture(&target, &s, &mode);
+        crate::log::info("Replay startup: first frame acquisition begin");
+        let preflight_started = std::time::Instant::now();
+        let preflight_frame = match preflight_capture.grab() {
+            Ok(frame) => {
+                crate::log::info(format!(
+                    "Replay startup: first frame acquired {}x{} stride={} bytes={} in {:.1} ms",
+                    frame.width, frame.height, frame.stride, frame.bgra.len(),
+                    preflight_started.elapsed().as_secs_f64() * 1000.0
+                ));
+                frame
+            }
+            Err(error) => {
+                let detail = format!("{error:#}");
+                crate::log::error(format!(
+                    "Replay startup: initial frame acquisition failed after {:.1} ms: {detail}",
+                    preflight_started.elapsed().as_secs_f64() * 1000.0
+                ));
+                self.replay_retry_after_ms.store(
+                    now_millis().max(0) as u64 + 5_000,
+                    Ordering::Release,
+                );
+                self.set_status(format!("Replay waiting for capture to become ready: {detail}"));
+                return;
+            }
+        };
+        let (out_w, out_h) =
+            crate::encoder::enc_size(preflight_frame.width, preflight_frame.height, 0, 0);
+        crate::log::info(format!(
+            "Replay startup: encoder dimensions derived from first captured frame: {out_w}x{out_h}"
+        ));
+        drop(preflight_frame);
+        drop(preflight_capture);
+        if !self.replay_allowed_for(&self.active_target()) {
+            crate::log::info("Replay startup cancelled: foreground target changed during capture preflight");
+            return;
+        }
         crate::log::info("Replay startup: creating audio capture pipeline");
         let mut audio_pipe =
             crate::audio::AudioPipe::new(s.microphone, &s.microphone_device, s.system_audio);
@@ -650,7 +721,7 @@ impl Engine {
         }
         let audio = Arc::new(Mutex::new(audio_pipe));
         // One shared replay memory account across the live buffer and any in-flight save jobs.
-        let (out_w, out_h) = crate::capture_mode::output_size(w, h, &mode);
+        // out_w/out_h came from the first real captured frame above, not the DWM window rect.
         let prefer_h264 = s.encoder != "H.265";
         let bitrate = s.mode_bitrate_bps(&mode);
         let audio_bitrate = 24_000u32 * 8;
