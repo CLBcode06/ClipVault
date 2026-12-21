@@ -98,10 +98,9 @@ impl BitrateMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scaling {
-    /// Keep the native capture size (the chosen resolution is ignored for the output size).
+    /// Legacy setting value retained for backward-compatible settings deserialization.
     Native,
-    /// Scale/fit the captured frame into the chosen resolution, preserving aspect ratio with
-    /// black bars (letterbox / pillarbox); never stretch or crop.
+    /// Legacy setting value retained for backward-compatible settings deserialization.
     Fit,
 }
 
@@ -303,34 +302,33 @@ pub fn custom_bitrate_warnings(res: Resolution, fps: FpsSetting, mbps: u32) -> V
     out
 }
 
-/// Output video size (multiples of 16 for the H.264/HEVC encoder) for a mode. With the default
-/// `Scaling::Native` the captured frame size is kept (the resolution preset is ignored, as the
-/// Settings note says). With `Scaling::Fit` a resolution preset gives the preset's frame size
-/// and the captured picture is fitted inside it preserving aspect ratio (black bars); a preset
-/// is always even and 16-aligned except 1080p, which the encoder aligns to 1920x1072.
+/// Output video size for a mode. A resolution preset always selects that exact output
+/// size and fits the source into it with letterboxing; Native preserves the source dimensions.
+/// NV12/H.264 require even dimensions, so odd native sizes are padded up by one pixel rather
+/// than cropped. H.264 frame cropping is represented in the bitstream/container.
 pub fn output_size(source_w: u32, source_h: u32, mode: &ModeConfig) -> (u32, u32) {
-    let scaling = mode.scaling;
-    let resolution = mode.resolution;
-    let (w, h) = match (scaling, resolution) {
-        (Scaling::Fit, Resolution::Preset(p)) => p.dimensions(),
-        _ => (source_w, source_h),
+    let (w, h) = match mode.resolution {
+        Resolution::Preset(p) => p.dimensions(),
+        Resolution::Native => (source_w, source_h),
     };
-    align16(w, h)
+    align_even(w, h)
 }
 
-/// The scaling a capture should apply, if any: only when the user chose Fit *and* a resolution
-/// preset. Keep native size (the default) never scales, so the capture path is untouched.
+/// A preset always applies, independent of the legacy scaling preference. Native does not scale.
 pub fn frame_output(source_w: u32, source_h: u32, mode: &ModeConfig) -> Option<(u32, u32)> {
-    if matches!(mode.scaling, Scaling::Fit) && mode.resolution != Resolution::Native {
+    if mode.resolution != Resolution::Native {
         Some(output_size(source_w, source_h, mode))
     } else {
-        None
+        let (w, h) = output_size(source_w, source_h, mode);
+        ((w, h) != (source_w, source_h)).then_some((w, h))
     }
 }
 
-/// The largest multiple-of-16 frame not exceeding the source, at least 16x16.
-pub fn align16(w: u32, h: u32) -> (u32, u32) {
-    ((w & !15).max(16), (h & !15).max(16))
+/// NV12 encoders require even dimensions. Pad odd dimensions instead of cropping image pixels.
+pub fn align_even(w: u32, h: u32) -> (u32, u32) {
+    let w = w.max(2);
+    let h = h.max(2);
+    (w.saturating_add(w % 2), h.saturating_add(h % 2))
 }
 
 /// Where the source frame is placed inside the output frame, in output pixels: the scaled
@@ -348,20 +346,18 @@ pub fn fit_rect(src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> (u32, u32, u3
 }
 
 /// Convert a BGRA frame (any size, any stride) into a tightly packed BGRA frame of exactly
-/// `out_w x out_h` using the chosen scaling mode. Native keeps the captured pixels 1:1 (crops
-/// to the aligned top-left output size when the frame is larger, or pads with black when it is
-/// smaller - no interpolation). Fit scales the frame into the output frame preserving aspect
-/// ratio with black bars on the other sides. Pure so the scaling/aspect logic can be
-/// unit-tested on any machine.
+/// `out_w x out_h`. Native copies pixels 1:1 and pads with black; a resolution preset fits the
+/// source into the output frame preserving aspect ratio with black bars. Pure so the
+/// scaling/aspect logic can be unit-tested on any machine.
 pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> Frame {
     let (ow, oh) = (out_w.max(2) & !1, out_h.max(2) & !1);
     let mut out = vec![0u8; ow as usize * oh as usize * 4];
-    let (dx, dy, dw, dh) = if matches!(cfg.scaling, Scaling::Fit) {
+    let (dx, dy, dw, dh) = if cfg.resolution != Resolution::Native {
         fit_rect(frame.width, frame.height, ow, oh)
     } else {
         (0, 0, frame.width.min(ow), frame.height.min(oh))
     };
-    if matches!(cfg.scaling, Scaling::Native) {
+    if cfg.resolution == Resolution::Native {
         // Native copy (crop/pad when the sizes differ): row by row, no interpolation.
         for y in 0..dh as usize {
             let src = &frame.bgra[y * frame.stride..y * frame.stride + dw as usize * 4];
@@ -405,9 +401,9 @@ pub fn render_frame(frame: &Frame, cfg: &ModeConfig, out_w: u32, out_h: u32) -> 
     }
 }
 
-/// Duration the replay buffer actually holds given the 96 MiB payload budget and the mode's
-/// resolution and frame rate. Used for the warning shown in Settings. Returns the number of
-/// seconds that are expected to fit (never more than the configured clip length).
+/// Duration the replay buffer actually holds given the adaptive/selected payload budget and the
+/// mode's resolution and frame rate. Used for the warning shown in Settings. Returns the number
+/// of seconds that are expected to fit (never more than the configured clip length).
 pub fn expected_replay_seconds(
     configured_seconds: f64,
     mode: &ModeConfig,
@@ -448,8 +444,16 @@ pub fn replay_budget_warning(
         Resolution::Native => "native resolution".to_string(),
         Resolution::Preset(p) => format!("{} ({}x{})", p.key(), p.dimensions().0, p.dimensions().1),
     };
+    let budget_label = if budget_bytes >= 1024 * 1024 * 1024 {
+        format!(
+            "{:.1} GiB",
+            budget_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        )
+    } else {
+        format!("{} MiB", (budget_bytes / (1024 * 1024)).max(1))
+    };
     Some(format!(
-        "At {res} and {what}, the 96 MiB replay buffer budget holds roughly {:.0}s of high-detail footage, shorter than the {}s clip length - the oldest footage is dropped first, so F8 may save less than {}s. Lower the resolution or frame rate for F8 to keep the full length.",
+        "At {res} and {what}, the {budget_label} replay buffer budget holds roughly {:.0}s of high-detail footage, shorter than the {}s clip length - the oldest footage is dropped first, so F8 may save less than {}s. Lower the resolution or frame rate for F8 to keep the full length.",
         est, configured_seconds as u32, configured_seconds as u32
     ))
 }
@@ -546,41 +550,38 @@ mod tests {
     }
 
     #[test]
-    fn output_size_native_and_presets_are_16_aligned() {
-        // Keep native size: the preset is ignored, the aligned source size is used.
+    fn output_size_preserves_exact_presets_and_native_dimensions() {
         let m = mode("30", "native", "native");
-        assert_eq!(output_size(1921, 1081, &m), (1920, 1072));
-        assert_eq!(output_size(1366, 768, &m), (1360, 768));
+        assert_eq!(output_size(1921, 1081, &m), (1922, 1082));
+        assert_eq!(output_size(1366, 768, &m), (1366, 768));
         let m = mode("30", "1080p", "native");
-        assert_eq!(output_size(3000, 2000, &m), (2992, 2000));
-        // Fit: the preset's frame size (16-aligned; 1080 is aligned to 1072 by the encoder).
+        assert_eq!(output_size(3000, 2000, &m), (1920, 1080));
         let m = mode("30", "720p", "fit");
         assert_eq!(output_size(3000, 2000, &m), (1280, 720));
         let m = mode("30", "1080p", "fit");
-        assert_eq!(output_size(3000, 2000, &m), (1920, 1072));
-        let m = mode("30", "1440p", "fit");
+        assert_eq!(output_size(3000, 2000, &m), (1920, 1080));
+        let m = mode("30", "1440p", "native");
         assert_eq!(output_size(640, 480, &m), (2560, 1440));
-        let m = mode("30", "4K", "fit");
+        let m = mode("30", "4K", "native");
         assert_eq!(output_size(640, 480, &m), (3840, 2160));
-        // Fit with Native resolution: keeps the source size.
         let m = mode("30", "native", "fit");
-        assert_eq!(output_size(1920, 1080, &m), (1920, 1072));
+        assert_eq!(output_size(1920, 1080, &m), (1920, 1080));
     }
 
     #[test]
-    fn frame_output_scales_only_with_fit_and_a_preset() {
+    fn frame_output_applies_presets_independent_of_legacy_scaling_setting() {
         assert_eq!(
             frame_output(1920, 1080, &mode("30", "1080p", "native")),
-            None
+            Some((1920, 1080))
         );
         assert_eq!(frame_output(1920, 1080, &mode("30", "native", "fit")), None);
         assert_eq!(
-            frame_output(1920, 1080, &mode("30", "720p", "fit")),
+            frame_output(1920, 1080, &mode("30", "720p", "native")),
             Some((1280, 720))
         );
         assert_eq!(
             frame_output(2560, 1440, &mode("30", "1080p", "fit")),
-            Some((1920, 1072))
+            Some((1920, 1080))
         );
     }
 
@@ -633,9 +634,9 @@ mod tests {
             bgra: vec![255u8; 4 * 2 * 4],
             stride: 16,
         };
-        let cfg = mode("30", "1080p", "native");
-        let out = render_frame(&src, &cfg, 1920, 1072);
-        assert_eq!((out.width, out.height), (1920, 1072));
+        let cfg = mode("30", "native", "native");
+        let out = render_frame(&src, &cfg, 1920, 1080);
+        assert_eq!((out.width, out.height), (1920, 1080));
         assert_eq!(&out.bgra[..4], &[255, 255, 255, 255]);
         // Row 0 pixel 4 is black (no scaling), row 1 starts at 1920*4 bytes and is copied too.
         assert_eq!(&out.bgra[16..20], &[0, 0, 0, 0]);
@@ -768,6 +769,9 @@ mod tests {
         let high = mode("144", "4K", "fit");
         let w = replay_budget_warning(30.0, &high, (1920, 1080), budget).expect("warning");
         assert!(w.contains("4K") && w.contains("144 fps") && w.contains("96 MiB"));
+        let w512 =
+            replay_budget_warning(30.0, &high, (1920, 1080), 512 * 1024 * 1024).expect("warning");
+        assert!(w512.contains("512 MiB"));
     }
 
     #[test]

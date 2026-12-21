@@ -18,9 +18,9 @@ mod png;
 mod replay;
 mod replay_encoded;
 mod replay_memory;
-mod sync;
 mod startup;
 mod storage;
+mod sync;
 mod ui;
 mod winrt;
 
@@ -288,7 +288,7 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
         while fill_start.elapsed() < std::time::Duration::from_secs(12) {
             engine.tick();
             let snap = engine.snapshot();
-            if snap.replay_elapsed >= 2.5 {
+            if snap.replay_elapsed >= 4.5 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -326,6 +326,9 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
         lines.push(format!(
             "replay_encoded_buffer(frames,audio,seconds,bytes,key)={enc_info:?}"
         ));
+        // Compare the saved F8 duration with the real wall-clock fill interval (capped
+        // at the configured 5-second replay window) to catch accelerated replay timelines.
+        let expected_replay_duration = fill_start.elapsed().as_secs_f64().min(5.0);
         let started = engine.capture_replay_clip();
         lines.push(format!("replay_buffer_started={started} replay_elapsed={:.1} buffer(frames,seconds,fps,bytes)={:?} shared_accounted={} budget={}", engine.snapshot().replay_elapsed, buf_info, engine.replay_memory.accounted(), engine.replay_memory.budget()));
         if !started {
@@ -375,9 +378,20 @@ fn run_self_test_inner(root_arg: Option<String>) -> Result<String> {
                 .max_by_key(|i| i.created_at)
             {
                 lines.push(format!(
-                    "replay_clip={} duration={:.1}s {}x{} {} bytes",
-                    item.file, item.duration_seconds, item.width, item.height, item.size_bytes
+                    "replay_clip={} duration={:.1}s expected_wall_clock={:.1}s {}x{} {} bytes",
+                    item.file,
+                    item.duration_seconds,
+                    expected_replay_duration,
+                    item.width,
+                    item.height,
+                    item.size_bytes
                 ));
+                if (item.duration_seconds - expected_replay_duration).abs() > 1.0 {
+                    failures.push(format!(
+                        "F8 replay duration {:.2}s differs from wall-clock fill {:.2}s by more than 1s",
+                        item.duration_seconds, expected_replay_duration
+                    ));
+                }
                 // Verify the clip is playable through the in-app player's decoder (first frame).
                 let path = {
                     let lib = engine.lib.lock().unwrap();

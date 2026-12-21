@@ -5,19 +5,46 @@ use anyhow::{anyhow, Context, Result};
 use std::path::Path;
 use std::time::Instant;
 use windows::core::{GUID, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Media::Audio::{
     waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutWrite, HWAVEOUT,
     MIDI_WAVE_OPEN_TYPE, WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MFAudioFormat_PCM, MFCreateMediaType,
-    MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFStartup,
-    MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+    IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader, MFAudioFormat_PCM,
+    MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio,
+    MFMediaType_Video, MFStartup, MFVideoFormat_RGB32, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_VERSION,
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn timeBeginPeriod(period: u32) -> u32;
+    fn timeEndPeriod(period: u32) -> u32;
+}
+
+/// Requests 1 ms Windows timer resolution only while audible playback is active.
+/// Without this, default ~15.6 ms timer granularity throttles both the decode
+/// worker's short waits and the UI's 16 ms WM_TIMER presentation cadence.
+struct PlaybackTimerResolution;
+
+impl PlaybackTimerResolution {
+    fn begin() -> Option<Self> {
+        unsafe { (timeBeginPeriod(1) == 0).then_some(Self) }
+    }
+}
+
+impl Drop for PlaybackTimerResolution {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = timeEndPeriod(1);
+        }
+    }
+}
 
 static MF_INIT: std::sync::Once = std::sync::Once::new();
 
@@ -67,6 +94,7 @@ const AUDIO_STREAM: u32 = -3i32 as u32; // MF_SOURCE_READER_FIRST_AUDIO_STREAM
 const MEDIASOURCE_ATTR: u32 = -1i32 as u32; // MF_SOURCE_READER_MEDIASOURCE
 
 /// Video frame decoded for display (BGRA, tightly packed top-down).
+#[derive(Clone)]
 pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
@@ -75,7 +103,12 @@ pub struct VideoFrame {
 
 struct WaveOut {
     handle: HWAVEOUT,
-    format: WAVEFORMATEX,
+}
+
+/// Owns both the PCM allocation and its stable waveOut header until playback completes.
+struct QueuedWaveBuffer {
+    _data: Vec<u8>,
+    header: Box<WAVEHDR>,
 }
 
 unsafe impl Send for WaveOut {}
@@ -103,10 +136,7 @@ impl WaveOut {
             if r != 0 {
                 return Err(anyhow!("waveOutOpen failed ({r})"));
             }
-            Ok(Self {
-                handle,
-                format: fmt,
-            })
+            Ok(Self { handle })
         }
     }
     fn reset(&self) {
@@ -114,39 +144,61 @@ impl WaveOut {
             let _ = waveOutReset(self.handle);
         }
     }
-    /// Write one block of PCM16 bytes and wait for the device to finish consuming it. The buffer
-    /// is kept alive on the stack until waveOutReset/write completes (short chunks only).
-    fn write_and_wait(&self, bytes: &[u8]) {
+    /// Submit a PCM block immediately. The returned storage must remain alive until
+    /// WHDR_DONE is set and the header has been unprepared.
+    fn queue(&self, bytes: Vec<u8>) -> Option<QueuedWaveBuffer> {
         if bytes.is_empty() {
-            return;
+            return None;
         }
         unsafe {
-            let mut copy = bytes.to_vec();
-            let mut hdr = WAVEHDR {
-                lpData: windows::core::PSTR(copy.as_mut_ptr()),
-                dwBufferLength: copy.len() as u32,
+            let mut data = bytes;
+            let mut header = Box::new(WAVEHDR {
+                lpData: windows::core::PSTR(data.as_mut_ptr()),
+                dwBufferLength: data.len() as u32,
                 ..Default::default()
-            };
-            if waveOutPrepareHeader(self.handle, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32)
-                != 0
+            });
+            if waveOutPrepareHeader(
+                self.handle,
+                &mut *header,
+                std::mem::size_of::<WAVEHDR>() as u32,
+            ) != 0
             {
-                return;
+                return None;
             }
-            if waveOutWrite(self.handle, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32) != 0 {
-                return;
+            if waveOutWrite(
+                self.handle,
+                &mut *header,
+                std::mem::size_of::<WAVEHDR>() as u32,
+            ) != 0
+            {
+                let _ = windows::Win32::Media::Audio::waveOutUnprepareHeader(
+                    self.handle,
+                    &mut *header,
+                    std::mem::size_of::<WAVEHDR>() as u32,
+                );
+                return None;
             }
-            let start = Instant::now();
-            // Bound the wait so the UI loop never stalls forever if the device disappears.
-            let limit = (copy.len() as f64 / self.format.nAvgBytesPerSec.max(1) as f64) + 0.5;
-            while hdr.dwFlags & WHDR_DONE == 0 && start.elapsed().as_secs_f64() < limit.min(1.5) {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            Some(QueuedWaveBuffer {
+                _data: data,
+                header,
+            })
+        }
+    }
+
+    fn finished(&self, buffer: &QueuedWaveBuffer) -> bool {
+        buffer.header.dwFlags & WHDR_DONE != 0
+    }
+
+    fn unprepare(&self, mut buffer: QueuedWaveBuffer) {
+        unsafe {
             let _ = windows::Win32::Media::Audio::waveOutUnprepareHeader(
                 self.handle,
-                &mut hdr,
+                &mut *buffer.header,
                 std::mem::size_of::<WAVEHDR>() as u32,
             );
         }
+        // Keep the PCM allocation alive through waveOutUnprepareHeader.
+        drop(buffer);
     }
 }
 
@@ -162,8 +214,11 @@ impl Drop for WaveOut {
 /// Dedicated audio playback thread: receives PCM16 blocks and plays them through WinMM waveOut
 /// so the UI thread never blocks on device writes.
 struct AudioThread {
-    tx: std::sync::mpsc::Sender<AudioCmd>,
+    tx: std::sync::mpsc::SyncSender<AudioCmd>,
     handle: Option<std::thread::JoinHandle<()>>,
+    outstanding: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    outstanding_bytes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    backpressure: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 enum AudioCmd {
@@ -174,48 +229,136 @@ enum AudioCmd {
 
 impl AudioThread {
     fn spawn(rate: u32, channels: u16) -> Option<Self> {
-        let (tx, rx) = std::sync::mpsc::channel::<AudioCmd>();
+        // Bound queued PCM so decode cannot run ahead of real-time playback and build latency.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<AudioCmd>(8);
+        let outstanding = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_outstanding = outstanding.clone();
+        let outstanding_bytes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_bytes = outstanding_bytes.clone();
+        let backpressure = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
         let handle = std::thread::Builder::new()
             .name("clipvault-audio-play".into())
             .stack_size(4 * 1024 * 1024)
             .spawn(move || {
-                let mut wo: Option<WaveOut> = None;
-                while let Ok(cmd) = rx.recv() {
-                    match cmd {
-                        AudioCmd::Play(bytes) => {
+                // Open the output device before reporting ready, not on the first PCM block.
+                let opened = WaveOut::open(rate, channels).ok();
+                let _ = ready_tx.send(opened.is_some());
+                let Some(wo) = opened else {
+                    return;
+                };
+                let mut queued: std::collections::VecDeque<QueuedWaveBuffer> =
+                    std::collections::VecDeque::new();
+                loop {
+                    // Retire completed headers, then immediately submit waiting PCM. Keeping
+                    // several waveOut buffers queued avoids a gap at every ~100 ms boundary.
+                    {
+                        while queued.front().is_some_and(|b| wo.finished(b)) {
+                            if let Some(done) = queued.pop_front() {
+                                let completed_bytes = done.header.dwBufferLength as usize;
+                                wo.unprepare(done);
+                                worker_outstanding
+                                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                                worker_bytes.fetch_sub(
+                                    completed_bytes,
+                                    std::sync::atomic::Ordering::AcqRel,
+                                );
+                            }
+                        }
+                    }
+                    match rx.recv_timeout(std::time::Duration::from_millis(2)) {
+                        Ok(AudioCmd::Play(bytes)) => {
                             if bytes.is_empty() {
                                 continue;
                             }
-                            if wo.is_none() {
-                                wo = WaveOut::open(rate, channels).ok();
-                            }
-                            if let Some(w) = wo.as_ref() {
-                                w.write_and_wait(&bytes);
-                            }
-                        }
-                        AudioCmd::Stop => {
-                            if let Some(w) = wo.as_ref() {
-                                w.reset();
+                            let byte_count = bytes.len();
+                            if let Some(buffer) = wo.queue(bytes) {
+                                queued.push_back(buffer);
+                            } else {
+                                worker_outstanding
+                                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                                worker_bytes
+                                    .fetch_sub(byte_count, std::sync::atomic::Ordering::AcqRel);
                             }
                         }
-                        AudioCmd::Shutdown => {
-                            if let Some(w) = wo.take() {
-                                w.reset();
-                                drop(w);
+                        Ok(AudioCmd::Stop) => {
+                            wo.reset();
+                            while let Some(buffer) = queued.pop_front() {
+                                wo.unprepare(buffer);
                             }
+                            worker_outstanding.store(0, std::sync::atomic::Ordering::Release);
+                            worker_bytes.store(0, std::sync::atomic::Ordering::Release);
+                        }
+                        Ok(AudioCmd::Shutdown)
+                        | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            wo.reset();
+                            while let Some(buffer) = queued.pop_front() {
+                                wo.unprepare(buffer);
+                            }
+                            drop(wo);
+                            worker_outstanding.store(0, std::sync::atomic::Ordering::Release);
+                            worker_bytes.store(0, std::sync::atomic::Ordering::Release);
                             break;
                         }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     }
                 }
             })
             .ok()?;
+        if !ready_rx.recv().unwrap_or(false) {
+            let _ = handle.join();
+            return None;
+        }
         Some(Self {
             tx,
             handle: Some(handle),
+            outstanding,
+            outstanding_bytes,
+            backpressure,
         })
     }
-    fn play(&self, bytes: Vec<u8>) {
-        let _ = self.tx.send(AudioCmd::Play(bytes));
+    /// Queue audio without blocking the video decoder when the device is behind.
+    fn try_play(&self, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
+        use std::sync::atomic::Ordering;
+        // Four ~20 ms blocks cap application-side audio buffering near 80 ms
+        // while leaving enough runway for brief video decode/conversion stalls.
+        let mut count = self.outstanding.load(Ordering::Acquire);
+        loop {
+            if count >= 4 {
+                self.backpressure.fetch_add(1, Ordering::Relaxed);
+                return Err(bytes);
+            }
+            match self.outstanding.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => count = actual,
+            }
+        }
+        self.outstanding_bytes
+            .fetch_add(bytes.len(), Ordering::AcqRel);
+        match self.tx.try_send(AudioCmd::Play(bytes)) {
+            Ok(()) => Ok(()),
+            Err(std::sync::mpsc::TrySendError::Full(AudioCmd::Play(bytes))) => {
+                self.outstanding.fetch_sub(1, Ordering::AcqRel);
+                self.outstanding_bytes
+                    .fetch_sub(bytes.len(), Ordering::AcqRel);
+                self.backpressure.fetch_add(1, Ordering::Relaxed);
+                Err(bytes)
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                self.outstanding.fetch_sub(1, Ordering::AcqRel);
+                self.outstanding_bytes.store(0, Ordering::Release);
+                Ok(())
+            }
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                self.outstanding.fetch_sub(1, Ordering::AcqRel);
+                Ok(())
+            }
+        }
     }
     fn stop(&self) {
         let _ = self.tx.send(AudioCmd::Stop);
@@ -231,7 +374,7 @@ impl Drop for AudioThread {
     }
 }
 
-pub struct ClipPlayer {
+pub struct PlayerCore {
     /// Keeps this thread's COM apartment initialised while SourceReaders are alive.
     _com: ComApartment,
     /// Primary source reader: video stream only (RGB32/NV12).
@@ -240,13 +383,15 @@ pub struct ClipPlayer {
     audio: Option<IMFSourceReader>,
     audio_rate: u32,
     audio_channels: u16,
+    pub nominal_fps: f64,
     pub duration: f64,
     pub current_time: f64,
     pub width: u32,
     pub height: u32,
     pub playing: bool,
     pub ended: bool,
-    pub frame: Option<VideoFrame>,
+    pub frame: Option<std::sync::Arc<VideoFrame>>,
+    frame_generation: usize,
     pub muted: bool,
     pub has_audio: bool,
     pub audio_error: Option<String>,
@@ -260,17 +405,30 @@ pub struct ClipPlayer {
     /// Short PCM16 playback queue (decoded ahead of the clock by a small margin).
     pcm: Vec<i16>,
     pcm_pos: usize,
+    /// One decoded audio block retained when the bounded output queue is temporarily full.
+    pending_audio: Option<Vec<u8>>,
     audio_thread: Option<AudioThread>,
     audio_eof: bool,
     diag: String,
     /// Real display size from the container (crop target for NV12's padded height).
     display_size: (u32, u32),
+    /// Rolling performance counters, emitted every five seconds while playing.
+    diag_window_started: Instant,
+    diag_ticks: u64,
+    diag_samples: u64,
+    diag_frames: u64,
+    diag_read_total: std::time::Duration,
+    diag_read_max: std::time::Duration,
+    diag_convert_total: std::time::Duration,
+    diag_convert_max: std::time::Duration,
+    diag_audio_total: std::time::Duration,
+    diag_audio_max: std::time::Duration,
 }
 
-unsafe impl Send for ClipPlayer {}
+unsafe impl Send for PlayerCore {}
 
-impl ClipPlayer {
-    pub fn open(path: &Path) -> Result<Self> {
+impl PlayerCore {
+    fn open_with_audio(path: &Path, audio_enabled: bool) -> Result<Self> {
         use std::os::windows::ffi::OsStrExt;
 
         let com = init_player()?;
@@ -291,7 +449,14 @@ impl ClipPlayer {
         }
         wide.push(0);
         let video: IMFSourceReader = unsafe {
-            MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None).with_context(|| {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 1)
+                .context("Create Media Foundation video reader attributes")?;
+            let attrs = attrs.expect("MFCreateAttributes succeeded");
+            attrs
+                .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
+                .context("Enable Media Foundation video processing")?;
+            MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), Some(&attrs)).with_context(|| {
                 format!("Open clip with Media Foundation at {}", resolved.display())
             })?
         };
@@ -307,8 +472,16 @@ impl ClipPlayer {
         // Capture the source's native coded/display frame size before switching output types; the
         // decoder pads NV12 heights to multiples of 16, so we crop to the real size when presenting.
         let mut display_size: (u32, u32) = (0, 0);
+        let mut nominal_fps = 0.0f64;
         unsafe {
             if let Ok(native) = video.GetNativeMediaType(VIDEO_STREAM, 0) {
+                if let Ok(rate) = native.GetUINT64(&MF_MT_FRAME_RATE) {
+                    let numerator = (rate >> 32) as u32;
+                    let denominator = rate as u32;
+                    if numerator > 0 && denominator > 0 {
+                        nominal_fps = numerator as f64 / denominator as f64;
+                    }
+                }
                 if let Ok(fs) = native.GetUINT64(&MF_MT_FRAME_SIZE) {
                     display_size = ((fs >> 32) as u32, fs as u32);
                 }
@@ -326,49 +499,59 @@ impl ClipPlayer {
                     &MF_MT_SUBTYPE,
                     &windows::Win32::Media::MediaFoundation::MFVideoFormat_NV12,
                 )?;
-                let _ = video.SetCurrentMediaType(VIDEO_STREAM, None, Some(&out2));
+                video
+                    .SetCurrentMediaType(VIDEO_STREAM, None, Some(&out2))
+                    .context("Configure NV12 fallback output for Media Foundation video reader")?;
             }
             let _ = video.SetStreamSelection(VIDEO_STREAM, true);
             let _ = video.SetStreamSelection(AUDIO_STREAM, false);
         }
-        let _ = video_mt_err;
         // Audio reader (optional: a silent clip still plays video).
         let mut audio: Option<IMFSourceReader> = None;
         let mut audio_rate = 48_000u32;
         let mut audio_channels = 2u16;
         let mut audio_error = None;
         let mut has_audio = false;
-        unsafe {
-            match MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None) {
-                Ok(a) => {
-                    let pcm_format = MFCreateMediaType().ok();
-                    let mut configured = false;
-                    if let Some(mt) = pcm_format {
-                        let _ = mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
-                        let _ = mt.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM);
-                        let _ = mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-                        if a.SetCurrentMediaType(AUDIO_STREAM, None, Some(&mt)).is_ok()
-                            && a.SetStreamSelection(AUDIO_STREAM, true).is_ok()
-                        {
-                            let _ = a.SetStreamSelection(VIDEO_STREAM, false);
-                            if let Ok(cur) = a.GetCurrentMediaType(AUDIO_STREAM) {
-                                if let Ok(r) = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) {
-                                    audio_rate = r.max(8000);
+        if audio_enabled {
+            unsafe {
+                let reader_result = (|| {
+                    let mut attrs: Option<IMFAttributes> = None;
+                    MFCreateAttributes(&mut attrs, 1)?;
+                    let attrs = attrs.expect("MFCreateAttributes succeeded");
+                    attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+                    MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), Some(&attrs))
+                })();
+                match reader_result {
+                    Ok(a) => {
+                        let pcm_format = MFCreateMediaType().ok();
+                        let mut configured = false;
+                        if let Some(mt) = pcm_format {
+                            let _ = mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+                            let _ = mt.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+                            let _ = mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+                            if a.SetCurrentMediaType(AUDIO_STREAM, None, Some(&mt)).is_ok()
+                                && a.SetStreamSelection(AUDIO_STREAM, true).is_ok()
+                            {
+                                let _ = a.SetStreamSelection(VIDEO_STREAM, false);
+                                if let Ok(cur) = a.GetCurrentMediaType(AUDIO_STREAM) {
+                                    if let Ok(r) = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) {
+                                        audio_rate = r.max(8000);
+                                    }
+                                    if let Ok(c) = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) {
+                                        audio_channels = c.clamp(1, 2) as u16;
+                                    }
                                 }
-                                if let Ok(c) = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) {
-                                    audio_channels = c.clamp(1, 2) as u16;
-                                }
+                                configured = true;
+                                has_audio = true;
                             }
-                            configured = true;
-                            has_audio = true;
+                        }
+                        if configured {
+                            audio = Some(a);
                         }
                     }
-                    if configured {
-                        audio = Some(a);
+                    Err(_) => {
+                        audio_error = Some("Audio stream could not be opened".into());
                     }
-                }
-                Err(_) => {
-                    audio_error = Some("Audio stream could not be opened".into());
                 }
             }
         }
@@ -378,6 +561,7 @@ impl ClipPlayer {
             audio,
             audio_rate,
             audio_channels,
+            nominal_fps,
             duration,
             current_time: 0.0,
             width: 0,
@@ -385,6 +569,7 @@ impl ClipPlayer {
             playing: false,
             ended: false,
             frame: None,
+            frame_generation: 0,
             muted: false,
             has_audio,
             audio_error,
@@ -394,6 +579,7 @@ impl ClipPlayer {
             pending_video_sample: None,
             pcm: Vec::new(),
             pcm_pos: 0,
+            pending_audio: None,
             audio_thread: None,
             audio_eof: false,
             diag: format!(
@@ -401,6 +587,16 @@ impl ClipPlayer {
                 video_mt_err, display_size.0, display_size.1
             ),
             display_size,
+            diag_window_started: Instant::now(),
+            diag_ticks: 0,
+            diag_samples: 0,
+            diag_frames: 0,
+            diag_read_total: std::time::Duration::ZERO,
+            diag_read_max: std::time::Duration::ZERO,
+            diag_convert_total: std::time::Duration::ZERO,
+            diag_convert_max: std::time::Duration::ZERO,
+            diag_audio_total: std::time::Duration::ZERO,
+            diag_audio_max: std::time::Duration::ZERO,
         };
         player.decode_until(0.0, true)?;
         if player.frame.is_none() {
@@ -440,7 +636,9 @@ impl ClipPlayer {
                         {
                             self.width = frame.width;
                             self.height = frame.height;
-                            self.frame = Some(frame);
+                            self.frame = Some(std::sync::Arc::new(frame));
+
+                            self.frame_generation = self.frame_generation.wrapping_add(1);
                             self.current_time = self.current_time.max(fts);
                         } else {
                             let mt = self.video.GetCurrentMediaType(VIDEO_STREAM);
@@ -484,9 +682,16 @@ impl ClipPlayer {
             }
             self.playing = true;
             self.ended = false;
-            self.clock_started = Some(Instant::now());
+            // Freeze video while the audio reader is repositioned and the first
+            // PCM block is submitted to an already-open output device.
+            self.clock_started = None;
             self.clock_offset = self.current_time;
+            self.resync_audio();
             self.open_audio();
+            if !self.muted && self.has_audio {
+                self.queue_audio_blocks(1);
+            }
+            self.clock_started = Some(Instant::now());
         } else {
             if self.playing {
                 self.current_time = self.compute_time();
@@ -506,11 +711,41 @@ impl ClipPlayer {
     }
 
     pub fn toggle_mute(&mut self) {
-        self.muted = !self.muted;
-        if self.muted {
+        self.set_muted(!self.muted);
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        if muted {
             if let Some(a) = self.audio_thread.as_ref() {
                 a.stop();
             }
+        } else if self.playing {
+            // Freeze at the current position while audio is repositioned and primed.
+            self.current_time = self.compute_time();
+            self.clock_offset = self.current_time;
+            self.clock_started = None;
+            self.resync_audio();
+            self.open_audio();
+            if self.has_audio {
+                self.queue_audio_blocks(1);
+            }
+            self.clock_started = Some(Instant::now());
+        }
+    }
+
+    /// Re-align the audio reader with the master playback clock after pause or mute.
+    fn resync_audio(&mut self) {
+        let target = self.compute_time();
+        if let Some(audio) = self.audio.as_ref() {
+            Self::seek_reader(audio, AUDIO_STREAM, target);
+        }
+        self.pcm.clear();
+        self.pcm_pos = 0;
+        self.pending_audio = None;
+        self.audio_eof = false;
+        if let Some(output) = self.audio_thread.as_ref() {
+            output.stop();
         }
     }
 
@@ -542,6 +777,8 @@ impl ClipPlayer {
     }
 
     pub fn seek_to(&mut self, seconds: f64) {
+        // Stop advancing the wall clock before either SourceReader is repositioned.
+        self.clock_started = None;
         let target = seconds.clamp(
             0.0,
             if self.duration > 0.0 {
@@ -561,11 +798,8 @@ impl ClipPlayer {
             self.current_time = target;
             self.clock_offset = target;
         }
-        self.clock_started = if self.playing {
-            Some(Instant::now())
-        } else {
-            None
-        };
+        // Keep the clock frozen until video is decoded and audio is repositioned.
+        self.clock_offset = self.current_time;
         self.ended = false;
         self.pending_video_sample = None;
         // A decode failure after seeking leaves the frame at the old position: keep the error
@@ -579,9 +813,18 @@ impl ClipPlayer {
         }
         self.pcm.clear();
         self.pcm_pos = 0;
+        self.pending_audio = None;
         if let Some(a) = self.audio.as_ref() {
             Self::seek_reader(a, AUDIO_STREAM, self.current_time);
             self.audio_eof = false;
+        }
+        if self.playing {
+            if !self.muted && self.has_audio {
+                self.open_audio();
+                self.queue_audio_blocks(1);
+            }
+            self.clock_offset = self.current_time;
+            self.clock_started = Some(Instant::now());
         }
     }
 
@@ -592,13 +835,23 @@ impl ClipPlayer {
         }
         let now = self.compute_time();
         let mut reached_end = false;
-        // Decode only samples whose presentation timestamps are due. Media Foundation's
-        // synchronous SourceReader can return a future sample; retain it for the next tick rather
-        // than dropping it (the old code silently discarded one frame on almost every tick).
+        let mut samples_this_tick = 0u64;
+        let mut published_frame = false;
+        let read_elapsed;
+        let mut convert_elapsed = std::time::Duration::ZERO;
+        // Read ahead to the playback clock, but convert only the newest due sample.
+        // This catches up after a slow tick without wasting CPU converting superseded frames.
+        let read_started = Instant::now();
         unsafe {
-            let mut decoded = 0u32;
+            let mut newest_due: Option<IMFSample> = None;
             let mut empty_reads = 0u32;
-            while decoded < 4 && empty_reads < 4 {
+            let mut reads = 0u32;
+            let frame_duration = if self.nominal_fps > 0.0 {
+                1.0 / self.nominal_fps
+            } else {
+                1.0 / 30.0
+            };
+            while reads < 8 && empty_reads < 4 {
                 let (flags, ts, sample) =
                     if let Some((sample, ts)) = self.pending_video_sample.take() {
                         (0u32, ts, Some(sample))
@@ -627,24 +880,36 @@ impl ClipPlayer {
                     break;
                 }
                 if let Some(sample) = sample {
+                    reads += 1;
+                    samples_this_tick += 1;
                     let sample_time = sample.GetSampleTime().ok().unwrap_or(ts);
                     let sample_seconds = sample_time as f64 / 10_000_000.0;
                     if sample_seconds > now + 0.002 {
                         self.pending_video_sample = Some((sample, sample_time));
                         break;
                     }
-                    if let Some((frame, fts)) =
-                        decode_frame(&self.video, VIDEO_STREAM, &sample, self.display_size)
-                    {
-                        self.width = frame.width;
-                        self.height = frame.height;
-                        self.frame = Some(frame);
-                        self.current_time = self.current_time.max(fts);
+                    newest_due = Some(sample);
+                    if now - sample_seconds <= frame_duration {
+                        break;
                     }
-                    decoded += 1;
                 } else {
                     empty_reads += 1;
                 }
+            }
+            read_elapsed = read_started.elapsed();
+            if let Some(sample) = newest_due {
+                let convert_started = Instant::now();
+                if let Some((frame, fts)) =
+                    decode_frame(&self.video, VIDEO_STREAM, &sample, self.display_size)
+                {
+                    self.width = frame.width;
+                    self.height = frame.height;
+                    self.frame = Some(std::sync::Arc::new(frame));
+                    self.frame_generation = self.frame_generation.wrapping_add(1);
+                    self.current_time = self.current_time.max(fts);
+                    published_frame = true;
+                }
+                convert_elapsed = convert_started.elapsed();
             }
         }
         self.current_time = self.current_time.max(now.min(if self.duration > 0.0 {
@@ -653,8 +918,61 @@ impl ClipPlayer {
             now
         }));
         // Audio: decode a chunk, then play if the device is free.
+        let audio_started = Instant::now();
         if !self.muted && self.has_audio && !self.audio_eof {
             self.play_audio_tick();
+        }
+        let audio_elapsed = audio_started.elapsed();
+        self.diag_ticks += 1;
+        self.diag_samples += samples_this_tick;
+        self.diag_frames += if published_frame { 1 } else { 0 };
+        self.diag_read_total += read_elapsed;
+        self.diag_read_max = self.diag_read_max.max(read_elapsed);
+        self.diag_convert_total += convert_elapsed;
+        self.diag_convert_max = self.diag_convert_max.max(convert_elapsed);
+        self.diag_audio_total += audio_elapsed;
+        self.diag_audio_max = self.diag_audio_max.max(audio_elapsed);
+        if self.diag_window_started.elapsed() >= std::time::Duration::from_secs(5) {
+            let seconds = self.diag_window_started.elapsed().as_secs_f64().max(0.001);
+            let ticks = self.diag_ticks as f64;
+            let frames = self.diag_frames as f64;
+            crate::log::info(format!(
+                "Player decode diagnostics: target={:.2} FPS, {:.1} ticks/s, {:.1} decoded/displayed frames/s, {:.1} source samples/s; read avg/max {:.2}/{:.2} ms, BGRA conversion avg/max {:.2}/{:.2} ms, audio work avg/max {:.2}/{:.2} ms",
+                self.nominal_fps,
+                ticks / seconds,
+                frames / seconds,
+                self.diag_samples as f64 / seconds,
+                self.diag_read_total.as_secs_f64() * 1000.0 / ticks.max(1.0),
+                self.diag_read_max.as_secs_f64() * 1000.0,
+                self.diag_convert_total.as_secs_f64() * 1000.0 / frames.max(1.0),
+                self.diag_convert_max.as_secs_f64() * 1000.0,
+                self.diag_audio_total.as_secs_f64() * 1000.0 / ticks.max(1.0),
+                self.diag_audio_max.as_secs_f64() * 1000.0,
+            ));
+            if let Some(audio) = self.audio_thread.as_ref() {
+                let blocks = audio.outstanding.load(std::sync::atomic::Ordering::Acquire);
+                let bytes = audio
+                    .outstanding_bytes
+                    .load(std::sync::atomic::Ordering::Acquire);
+                let queued_ms = bytes as f64 * 1000.0
+                    / (self.audio_rate.max(1) as f64 * self.audio_channels.max(1) as f64 * 2.0);
+                let backpressure = audio
+                    .backpressure
+                    .swap(0, std::sync::atomic::Ordering::AcqRel);
+                crate::log::info(format!("Player audio diagnostics: queued_blocks={}, queued_audio={:.0} ms, backpressure_events/5s={}, output_rate={} Hz, channels={}", blocks, queued_ms, backpressure, self.audio_rate, self.audio_channels));
+            } else if self.has_audio && !self.muted {
+                crate::log::info("Player audio diagnostics: output thread not running");
+            }
+            self.diag_window_started = Instant::now();
+            self.diag_ticks = 0;
+            self.diag_samples = 0;
+            self.diag_frames = 0;
+            self.diag_read_total = std::time::Duration::ZERO;
+            self.diag_read_max = std::time::Duration::ZERO;
+            self.diag_convert_total = std::time::Duration::ZERO;
+            self.diag_convert_max = std::time::Duration::ZERO;
+            self.diag_audio_total = std::time::Duration::ZERO;
+            self.diag_audio_max = std::time::Duration::ZERO;
         }
         if reached_end || (self.duration > 0.0 && now >= self.duration) {
             self.playing = false;
@@ -671,21 +989,46 @@ impl ClipPlayer {
     }
 
     fn play_audio_tick(&mut self) {
-        if self.pcm_pos >= self.pcm.len() {
-            self.pcm.clear();
-            self.pcm_pos = 0;
-            self.decode_audio_chunk();
-        }
-        if self.pcm_pos < self.pcm.len() {
-            self.open_audio();
-            if let Some(at) = self.audio_thread.as_ref() {
-                let slice = &self.pcm[self.pcm_pos..];
-                let bytes: Vec<u8> = unsafe {
-                    std::slice::from_raw_parts(slice.as_ptr() as *const u8, slice.len() * 2)
-                        .to_vec()
-                };
-                self.pcm_pos = self.pcm.len();
-                at.play(bytes);
+        // Fill the independent waveOut queue in one pass rather than coupling one
+        // ~20 ms audio block to each video worker tick.
+        self.open_audio();
+        self.queue_audio_blocks(8);
+    }
+
+    /// Decode and queue PCM. Playback start/seek primes one block before the
+    /// media clock starts; normal ticks keep the queue replenished.
+    fn queue_audio_blocks(&mut self, max_blocks: usize) {
+        for _ in 0..max_blocks {
+            if let Some(bytes) = self.pending_audio.take() {
+                if let Some(output) = self.audio_thread.as_ref() {
+                    if let Err(bytes) = output.try_play(bytes) {
+                        self.pending_audio = Some(bytes);
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if self.pcm_pos >= self.pcm.len() {
+                self.pcm.clear();
+                self.pcm_pos = 0;
+                self.decode_audio_chunk();
+            }
+            if self.pcm_pos >= self.pcm.len() {
+                break;
+            }
+            let slice = &self.pcm[self.pcm_pos..];
+            let bytes: Vec<u8> = unsafe {
+                std::slice::from_raw_parts(slice.as_ptr() as *const u8, slice.len() * 2).to_vec()
+            };
+            self.pcm_pos = self.pcm.len();
+            if let Some(output) = self.audio_thread.as_ref() {
+                if let Err(bytes) = output.try_play(bytes) {
+                    self.pending_audio = Some(bytes);
+                    break;
+                }
+            } else {
+                break;
             }
         }
     }
@@ -694,45 +1037,307 @@ impl ClipPlayer {
         let Some(audio) = self.audio.as_ref() else {
             return;
         };
+        // Aggregate AAC output into ~20 ms blocks. AudioThread permits up to
+        // four outstanding blocks, keeping application-side buffering near 80 ms.
+        let target_samples = (self.audio_rate as usize * self.audio_channels as usize / 50).max(1);
         unsafe {
-            let mut flags = 0u32;
-            let mut sample: Option<IMFSample> = None;
-            if audio
-                .ReadSample(
-                    AUDIO_STREAM,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    None,
-                    Some(&mut sample),
-                )
-                .is_err()
-            {
-                self.audio_eof = true;
-                return;
-            }
-            if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                self.audio_eof = true;
-                return;
-            }
-            if let Some(s) = sample {
-                if let Ok(buffer) = s.ConvertToContiguousBuffer() {
-                    let mut ptr: *mut u8 = std::ptr::null_mut();
-                    let mut max_len = 0u32;
-                    let mut cur_len = 0u32;
-                    if buffer
-                        .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
-                        .is_ok()
-                    {
-                        let byte_len = cur_len as usize;
-                        let count = byte_len / 2;
-                        let src = std::slice::from_raw_parts(ptr as *const i16, count);
-                        self.pcm.extend_from_slice(src);
-                        let _ = buffer.Unlock();
+            for _ in 0..16 {
+                if self.pcm.len() >= target_samples || self.audio_eof {
+                    break;
+                }
+                let mut flags = 0u32;
+                let mut sample: Option<IMFSample> = None;
+                if audio
+                    .ReadSample(
+                        AUDIO_STREAM,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        None,
+                        Some(&mut sample),
+                    )
+                    .is_err()
+                {
+                    self.audio_eof = true;
+                    break;
+                }
+                if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                    self.audio_eof = true;
+                    break;
+                }
+                if let Some(s) = sample {
+                    if let Ok(buffer) = s.ConvertToContiguousBuffer() {
+                        let mut ptr: *mut u8 = std::ptr::null_mut();
+                        let mut max_len = 0u32;
+                        let mut cur_len = 0u32;
+                        if buffer
+                            .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
+                            .is_ok()
+                        {
+                            if !ptr.is_null() {
+                                let count = cur_len as usize / 2;
+                                let src = if count == 0 {
+                                    &[][..]
+                                } else {
+                                    std::slice::from_raw_parts(ptr as *const i16, count)
+                                };
+                                self.pcm.extend_from_slice(src);
+                            }
+                            let _ = buffer.Unlock();
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/// UI-facing player handle. Media Foundation readers and all decode work live on
+/// a dedicated worker; the window thread only reads a small snapshot and sends commands.
+#[derive(Clone)]
+struct PlayerSnapshot {
+    duration: f64,
+    nominal_fps: f64,
+    current_time: f64,
+    width: u32,
+    height: u32,
+    playing: bool,
+    ended: bool,
+    frame: Option<std::sync::Arc<VideoFrame>>,
+    muted: bool,
+    has_audio: bool,
+    audio_error: Option<String>,
+    last_error: Option<String>,
+}
+
+enum PlayerCommand {
+    SetPlaying(bool),
+    Toggle,
+    Seek(f64),
+    ToggleMute,
+    SetNotifyWindow(isize),
+    Shutdown,
+}
+
+pub struct ClipPlayer {
+    pub duration: f64,
+    pub nominal_fps: f64,
+    pub current_time: f64,
+    pub width: u32,
+    pub height: u32,
+    pub playing: bool,
+    pub ended: bool,
+    pub frame: Option<std::sync::Arc<VideoFrame>>,
+    pub muted: bool,
+    pub has_audio: bool,
+    pub audio_error: Option<String>,
+    pub last_error: Option<String>,
+    snapshot: std::sync::Arc<std::sync::Mutex<PlayerSnapshot>>,
+    tx: std::sync::mpsc::Sender<PlayerCommand>,
+}
+
+impl ClipPlayer {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::open_internal(path, false, 8)
+    }
+
+    /// Open a video-only player used for hover previews and thumbnails. Audio is not
+    /// opened at all, so a preview can never briefly leak sound before a mute command.
+    pub fn open_silent(path: &Path, preview_fps: u32) -> Result<Self> {
+        let interval_ms = (1000 / preview_fps.clamp(10, 30)).max(1) as u64;
+        Self::open_internal(path, true, interval_ms)
+    }
+
+    /// Open the main player and notify the UI thread as soon as each new frame is published.
+    pub fn open_for_window(path: &Path, hwnd: HWND) -> Result<Self> {
+        let mut player = Self::open_internal(path, false, 1)?;
+        player.set_frame_notify_window(hwnd);
+        Ok(player)
+    }
+
+    pub fn set_frame_notify_window(&mut self, hwnd: HWND) {
+        let _ = self
+            .tx
+            .send(PlayerCommand::SetNotifyWindow(hwnd.0 as isize));
+    }
+
+    fn open_internal(path: &Path, silent: bool, worker_interval_ms: u64) -> Result<Self> {
+        let path = path.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel::<PlayerCommand>();
+        let (ready_tx, ready_rx) =
+            std::sync::mpsc::sync_channel::<Result<PlayerSnapshot, String>>(1);
+        let snapshot = std::sync::Arc::new(std::sync::Mutex::new(PlayerSnapshot {
+            duration: 0.0,
+            nominal_fps: 0.0,
+            current_time: 0.0,
+            width: 0,
+            height: 0,
+            playing: false,
+            ended: false,
+            frame: None,
+            muted: false,
+            has_audio: false,
+            audio_error: None,
+            last_error: None,
+        }));
+        let worker_snapshot = snapshot.clone();
+        std::thread::Builder::new()
+            .name("clipvault-player-decode".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                // COM and Media Foundation are initialized on the thread that owns the readers.
+                let mut core = match PlayerCore::open_with_audio(&path, !silent) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(format!("{e:#}")));
+                        return;
+                    }
+                };
+                // Keep the wait between decode attempts very short: each audible
+                // tick now consumes only one source frame, so a 60 FPS clip must not pay
+                // an extra 4 ms sleep after every ~15 ms decode/conversion operation.
+                let tick_interval_ms = if silent { worker_interval_ms } else { 1 };
+                let mut timer_resolution: Option<PlaybackTimerResolution> = None;
+                let mut published_frame: Option<std::sync::Arc<VideoFrame>> = None;
+                let mut published_ptr = 0usize;
+                let mut notify_hwnd = 0isize;
+                let make_snapshot = |core: &PlayerCore,
+                                     frame: &mut Option<std::sync::Arc<VideoFrame>>,
+                                     frame_ptr: &mut usize| {
+                    if let Some(current) = core.frame.as_ref() {
+                        let ptr = core.frame_generation;
+                        if ptr != *frame_ptr {
+                            *frame = Some(current.clone());
+                            *frame_ptr = ptr;
+                        }
+                    }
+                    PlayerSnapshot {
+                        duration: core.duration,
+                        nominal_fps: core.nominal_fps,
+                        current_time: core.current_time,
+                        width: core.width,
+                        height: core.height,
+                        playing: core.playing,
+                        ended: core.ended,
+                        frame: frame.clone(),
+                        muted: core.muted,
+                        has_audio: core.has_audio,
+                        audio_error: core.audio_error.clone(),
+                        last_error: core.last_error.clone(),
+                    }
+                };
+                let initial = make_snapshot(&core, &mut published_frame, &mut published_ptr);
+                {
+                    if let Ok(mut state) = worker_snapshot.lock() {
+                        *state = initial.clone();
+                    }
+                }
+                let _ = ready_tx.send(Ok(initial));
+                loop {
+                    match rx.recv_timeout(std::time::Duration::from_millis(tick_interval_ms)) {
+                        Ok(PlayerCommand::SetPlaying(play)) => core.set_playing(play),
+                        Ok(PlayerCommand::Toggle) => core.toggle(),
+                        Ok(PlayerCommand::Seek(t)) => core.seek_to(t),
+                        Ok(PlayerCommand::ToggleMute) => core.toggle_mute(),
+                        Ok(PlayerCommand::SetNotifyWindow(hwnd)) => notify_hwnd = hwnd,
+                        Ok(PlayerCommand::Shutdown)
+                        | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if core.playing {
+                                core.tick();
+                            }
+                        }
+                    }
+                    // timeBeginPeriod is process-wide on supported Windows versions, so this
+                    // also lets the UI's 16 ms WM_TIMER present frames at the intended cadence.
+                    if !silent && core.playing && timer_resolution.is_none() {
+                        timer_resolution = PlaybackTimerResolution::begin();
+                    } else if (!core.playing || silent) && timer_resolution.is_some() {
+                        timer_resolution.take();
+                    }
+                    let previous_frame_generation = published_ptr;
+                    let state = make_snapshot(&core, &mut published_frame, &mut published_ptr);
+                    if let Ok(mut current) = worker_snapshot.lock() {
+                        *current = state;
+                    }
+                    if published_ptr != previous_frame_generation && notify_hwnd != 0 {
+                        // Wake the UI for each newly decoded frame instead of waiting for its
+                        // coalesced WM_TIMER. The UI reads the newest snapshot, so stale frames
+                        // are naturally skipped if it is briefly busy.
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(notify_hwnd as _)),
+                                0x8000 + 5,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+                // PlayerCore and its audio output thread are dropped here, away from the UI.
+                drop(core);
+            })
+            .context("Start background clip playback worker")?;
+
+        let initial = ready_rx
+            .recv()
+            .map_err(|_| anyhow!("Clip playback worker exited before opening the clip"))?
+            .map_err(|e| anyhow!(e))?;
+        Ok(Self {
+            duration: initial.duration,
+            nominal_fps: initial.nominal_fps,
+            current_time: initial.current_time,
+            width: initial.width,
+            height: initial.height,
+            playing: initial.playing,
+            ended: initial.ended,
+            frame: initial.frame,
+            muted: initial.muted,
+            has_audio: initial.has_audio,
+            audio_error: initial.audio_error,
+            last_error: initial.last_error,
+            snapshot,
+            tx,
+        })
+    }
+
+    /// Refresh UI-visible state without performing any decoding or waiting on Media Foundation.
+    pub fn tick(&mut self) {
+        let state = match self.snapshot.lock() {
+            Ok(s) => s.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        self.duration = state.duration;
+        self.nominal_fps = state.nominal_fps;
+        self.current_time = state.current_time;
+        self.width = state.width;
+        self.height = state.height;
+        self.playing = state.playing;
+        self.ended = state.ended;
+        self.frame = state.frame;
+        self.muted = state.muted;
+        self.has_audio = state.has_audio;
+        self.audio_error = state.audio_error;
+        self.last_error = state.last_error;
+    }
+
+    pub fn set_playing(&mut self, play: bool) {
+        let _ = self.tx.send(PlayerCommand::SetPlaying(play));
+    }
+    pub fn toggle(&mut self) {
+        let _ = self.tx.send(PlayerCommand::Toggle);
+    }
+    pub fn toggle_mute(&mut self) {
+        let _ = self.tx.send(PlayerCommand::ToggleMute);
+    }
+    pub fn seek_to(&mut self, seconds: f64) {
+        let _ = self.tx.send(PlayerCommand::Seek(seconds));
+    }
+}
+
+impl Drop for ClipPlayer {
+    fn drop(&mut self) {
+        let _ = self.tx.send(PlayerCommand::Shutdown);
     }
 }
 
@@ -783,11 +1388,15 @@ fn decode_frame(
                 };
             }
         }
-        if width == 0 || height == 0 {
+        if width == 0 || height == 0 || ptr.is_null() {
             let _ = buffer.Unlock();
             return None;
         }
-        let src = std::slice::from_raw_parts(ptr, cur_len as usize);
+        let src = if cur_len == 0 {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(ptr, cur_len as usize)
+        };
         let frame = if is_nv12 {
             nv12_to_bgra(src, width, height, stride.max(0) as usize)
         } else {
@@ -827,36 +1436,37 @@ fn decode_frame(
     }
 }
 
-/// Convert top-down RGB32/BGRX to tightly packed BGRA (alpha forced opaque).
+/// Copy RGB32/BGRX into a tightly packed top-down buffer for GDI presentation.
+///
+/// BI_RGB rendering ignores the fourth byte, so preserve the decoder's X/alpha byte instead
+/// of rewriting it for every pixel. The common tightly-packed case is a single bulk copy.
 fn bgra_from_rgb32(src: &[u8], width: u32, height: u32, stride: i32) -> Option<Vec<u8>> {
-    let row_bytes = (width * 4) as usize;
+    let row_bytes = (width as usize).checked_mul(4)?;
     let total = row_bytes.checked_mul(height as usize)?;
     let src_stride = stride.unsigned_abs() as usize;
-    if stride != 0 && src_stride >= row_bytes && src.len() >= src_stride * height as usize {
-        let mut out = vec![0u8; total];
-        let bottom_up = stride < 0;
-        for y in 0..height as usize {
-            let sy = if bottom_up {
-                height as usize - 1 - y
-            } else {
-                y
-            };
-            let start = sy * src_stride;
-            out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(&src[start..start + row_bytes]);
-        }
-        for px in out.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-        Some(out)
-    } else if stride == 0 && src.len() >= total {
-        let mut out = src[..total].to_vec();
-        for px in out.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-        Some(out)
-    } else {
-        None
+    if stride == 0 {
+        return (src.len() >= total).then(|| src[..total].to_vec());
     }
+    if src_stride < row_bytes || src.len() < src_stride.checked_mul(height as usize)? {
+        return None;
+    }
+    if stride > 0 && src_stride == row_bytes {
+        return Some(src[..total].to_vec());
+    }
+
+    let mut out = vec![0u8; total];
+    let bottom_up = stride < 0;
+    for y in 0..height as usize {
+        let sy = if bottom_up {
+            height as usize - 1 - y
+        } else {
+            y
+        };
+        let start = sy.checked_mul(src_stride)?;
+        let dst = y * row_bytes;
+        out[dst..dst + row_bytes].copy_from_slice(&src[start..start + row_bytes]);
+    }
+    Some(out)
 }
 
 /// Convert an NV12 sample (Y plane + interleaved UV plane, stride-aligned) to BGRA.

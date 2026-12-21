@@ -57,11 +57,9 @@ pub struct FrameOutput {
 
 impl FrameOutput {
     pub fn apply(&self, frame: Frame) -> Frame {
-        if matches!(self.mode.scaling, crate::capture_mode::Scaling::Native)
-            && self.mode.resolution == crate::capture_mode::Resolution::Native
-        {
-            return frame;
-        }
+        // This output is only attached when the caller needs a preset render or even-dimension
+        // padding for a native frame; always render so odd native sizes are padded, not returned
+        // unchanged (which would mismatch the encoder dimensions).
         crate::capture_mode::render_frame(&frame, &self.mode, self.width, self.height)
     }
 }
@@ -1242,7 +1240,36 @@ pub fn write_gdi_screenshot(out_path: &Path, w: i32, h: i32, x: i32, y: i32) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_acquire_error, crop_bounds, ProbeAction};
+    use super::{classify_acquire_error, crop_bounds, Frame, FrameOutput, ProbeAction};
+
+    #[test]
+    fn frame_output_pads_odd_native_dimensions_to_even() {
+        let mode = crate::capture_mode::ModeConfig {
+            fps: crate::capture_mode::FpsSetting::Fixed(15),
+            resolution: crate::capture_mode::Resolution::Native,
+            scaling: crate::capture_mode::Scaling::Native,
+            bitrate_mode: crate::capture_mode::BitrateMode::Recommended,
+            custom_bitrate_mbps: 12,
+        };
+        let src = Frame {
+            width: 321,
+            height: 241,
+            bgra: vec![7u8; 321 * 241 * 4],
+            stride: 321 * 4,
+        };
+        let out = FrameOutput {
+            width: 322,
+            height: 242,
+            mode,
+        }
+        .apply(src);
+        assert_eq!((out.width, out.height), (322, 242));
+        assert_eq!(out.stride, 322 * 4);
+        assert_eq!(&out.bgra[..4], &[7, 7, 7, 7]);
+        // Right/bottom padding is black and the output buffer matches the aligned size.
+        assert_eq!(&out.bgra[321 * 4..322 * 4], &[0, 0, 0, 0]);
+        assert_eq!(out.bgra.len(), 322 * 242 * 4);
+    }
 
     #[test]
     fn crop_bounds_rounds_to_even_and_clamps() {

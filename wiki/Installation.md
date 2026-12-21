@@ -2,14 +2,15 @@
 
 ## From a release (recommended)
 
-Download the v0.5.0 release from [GitHub Releases](https://github.com/CLBcode06/ClipVault/releases/tag/v0.5.0).
+Download the v0.5.1 release from [GitHub Releases](https://github.com/CLBcode06/ClipVault/releases/tag/v0.5.1).
 
 ### Windows installer
 
-1. Download `ClipVault-0.5.0-Setup-x64.exe`.
-2. Verify the download's SHA-256 against the value on the release page:
+1. Download `ClipVault-0.5.1-Setup-x64.exe` and `ClipVault-0.5.1-Setup-x64.exe.sha256` from the release page.
+2. Verify the installer SHA-256 against the published `.exe.sha256` file:
    ```powershell
-   Get-FileHash .\ClipVault-0.5.0-Setup-x64.exe -Algorithm SHA256
+   Get-FileHash .\ClipVault-0.5.1-Setup-x64.exe -Algorithm SHA256
+   Get-Content .\ClipVault-0.5.1-Setup-x64.exe.sha256
    ```
 3. Run the installer. It is Windows x64, per-user, and does **not** require administrator
    privileges. It installs to `%LOCALAPPDATA%\Programs\ClipVault`, creates a Start Menu shortcut,
@@ -24,10 +25,10 @@ that per-user registration.
 
 ### Portable ZIP
 
-1. Download `ClipVault-0.5.0-win64.zip` and `ClipVault-0.5.0-win64.zip.sha256`.
+1. Download `ClipVault-0.5.1-win64.zip` and `ClipVault-0.5.1-win64.zip.sha256`.
 2. Verify the ZIP and executable checksums before running:
    ```powershell
-   Get-FileHash .\ClipVault-0.5.0-win64.zip -Algorithm SHA256
+   Get-FileHash .\ClipVault-0.5.1-win64.zip -Algorithm SHA256
    Get-FileHash .\ClipVault.exe -Algorithm SHA256
    ```
    Compare the ZIP hash with the `.sha256` file, and the executable hash with `SHA256SUMS.txt`
@@ -68,11 +69,11 @@ installer and portable executables are expected to be **unsigned**. Even when th
 workflow. Check Properties > Digital Signatures, or run:
 
 ```powershell
-Get-AuthenticodeSignature .\ClipVault-0.5.0-Setup-x64.exe
+Get-AuthenticodeSignature .\ClipVault-0.5.1-Setup-x64.exe
 Get-AuthenticodeSignature .\ClipVault.exe
 ```
 
-Unsigned builds can trigger SmartScreen or Microsoft Defender warnings. Verify checksums, and
+Unsigned builds can trigger SmartScreen or Microsoft Defender warnings. Verify both published `.sha256` sidecars (and `SHA256SUMS.txt` inside the portable ZIP), and
 see [Windows release trust](https://github.com/CLBcode06/ClipVault/blob/main/docs/WINDOWS_RELEASE_TRUST.md)
 in the source repository for false-positive submission guidance. Do not disable Defender as a
 workaround.

@@ -15,7 +15,9 @@ pub fn apply(enabled: bool) -> Result<()> {
             .status()
             .context("run reg.exe to enable startup")?;
         if !status.success() {
-            return Err(anyhow!("Windows refused to register ClipVault in the current user's startup"));
+            return Err(anyhow!(
+                "Windows refused to register ClipVault in the current user's startup"
+            ));
         }
     } else {
         // Query first so an absent value is a successful no-op on every Windows locale.

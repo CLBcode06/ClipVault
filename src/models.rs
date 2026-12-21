@@ -26,9 +26,8 @@ pub struct Settings {
     pub record_resolution: String,
     /// F8 replay-clip output resolution, same format as `record_resolution`.
     pub replay_resolution: String,
-    /// "native" (default): a resolution preset never changes the captured size - the native
-    /// size is kept. "fit": scale the frame into the chosen resolution with black bars,
-    /// preserving the aspect ratio.
+    /// Legacy v0.2-v0.5 scaling preference retained for settings-file compatibility.
+    /// Resolution presets now always fit/letterbox; Native preserves the source dimensions.
     pub resolution_scaling: String,
     /// "recommended" (default) or "custom" (use `bitrate_mbps` for both modes).
     pub bitrate_mode: String,
@@ -190,6 +189,25 @@ impl Settings {
         self
     }
 
+    /// Whether settings that configure the running F8 replay pipeline changed.
+    /// These require the rolling buffer to be rebuilt; preview and F9 settings do not.
+    pub fn replay_pipeline_changed(&self, other: &Self) -> bool {
+        self.max_clip_seconds != other.max_clip_seconds
+            || self.replay_fps != other.replay_fps
+            || self.replay_resolution != other.replay_resolution
+            || self.bitrate_mode != other.bitrate_mode
+            || self.bitrate_mbps != other.bitrate_mbps
+            || self.quality != other.quality
+            || self.encoder != other.encoder
+            || self.gpu != other.gpu
+            || self.direct_capture != other.direct_capture
+            || self.capture_cursor != other.capture_cursor
+            || self.microphone != other.microphone
+            || self.microphone_device != other.microphone_device
+            || self.system_audio != other.system_audio
+            || self.clip_any_target != other.clip_any_target
+    }
+
     /// Whether F8 replay clipping is allowed for a foreground target: always for a game,
     /// otherwise only when the user enabled `clip_any_target`. Live recording (F9) is never
     /// gated by this.
@@ -306,7 +324,9 @@ mod tests {
 
     #[test]
     fn schema_three_migrates_close_to_tray_and_exit_confirmation() {
-        let old: Settings = serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#).unwrap();
+        let old: Settings =
+            serde_json::from_str(r#"{ "schema_version": 3, "start_with_windows": false }"#)
+                .unwrap();
         let migrated = old.sanitized();
         assert_eq!(migrated.schema_version, 4);
         // v0.4.x always hid the window in the tray when its close button was pressed.
@@ -322,6 +342,26 @@ mod tests {
         let configured = configured.sanitized();
         assert!(!configured.close_to_tray);
         assert!(!configured.confirm_exit_while_recording);
+    }
+
+    #[test]
+    fn replay_pipeline_change_detection_covers_runtime_inputs() {
+        let base = Settings::default().sanitized();
+        let mut changed = base.clone();
+        changed.replay_fps = "30".into();
+        assert!(base.replay_pipeline_changed(&changed));
+
+        let mut changed = base.clone();
+        changed.microphone = !changed.microphone;
+        assert!(base.replay_pipeline_changed(&changed));
+
+        let mut changed = base.clone();
+        changed.preview_fps = 30;
+        assert!(!base.replay_pipeline_changed(&changed));
+
+        let mut changed = base.clone();
+        changed.record_fps = "30".into();
+        assert!(!base.replay_pipeline_changed(&changed));
     }
 
     #[test]

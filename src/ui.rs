@@ -20,11 +20,12 @@ use windows::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
     GetTextExtentPoint32W, InvalidateRect, ReleaseDC, ScreenToClient, SelectObject, SetBkMode,
     SetStretchBltMode, SetTextColor, StretchDIBits, ANTIALIASED_QUALITY, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, COLORONCOLOR, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT,
+    HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
@@ -78,6 +79,8 @@ impl RectExt for RECT {
 pub const WM_CLIPVAULT_REFRESH: u32 = WM_APP + 1;
 const WM_REPAINT_LATER: u32 = WM_APP + 2;
 const WM_COPYDATA_LITE: u32 = WM_APP + 3;
+const WM_CLIPVAULT_FOLDER_PICKED: u32 = WM_APP + 4;
+const WM_CLIPVAULT_PLAYER_FRAME: u32 = WM_APP + 5;
 const TIMER_TICK: usize = 1;
 const HOTKEY_CLIP: i32 = 1;
 const HOTKEY_RECORD: i32 = 2;
@@ -130,6 +133,10 @@ struct PlayerState {
     player: crate::player::ClipPlayer,
     last_render: std::time::Instant,
     error: Option<String>,
+    paint_window_started: std::time::Instant,
+    paint_frames: u64,
+    paint_total: std::time::Duration,
+    paint_max: std::time::Duration,
 }
 
 #[derive(Clone)]
@@ -160,8 +167,6 @@ enum Action {
     SetModeFps(bool, crate::capture_mode::FpsSetting),
     /// Resolution for F8 (false) or F9 (true): "native", "720p", "1080p", "1440p", "4K".
     SetModeResolution(bool, crate::capture_mode::Resolution),
-    /// Scaling choice for resolution presets: "native" (keep native size) or "fit".
-    SetScaling(crate::capture_mode::Scaling),
     /// Bitrate choice: "recommended" or "custom".
     SetBitrateMode(crate::capture_mode::BitrateMode),
     SetQuality(String),
@@ -180,6 +185,7 @@ enum Action {
     ExportSettings,
     ImportSettings,
     GameFolder(String),
+    MarkTargetAsGame,
     RevealFolder(PathBuf),
     ClearFilter,
     DiscardSettings,
@@ -273,6 +279,7 @@ pub struct AppState {
     clip_top: i32,
     clip_bottom: i32,
     content_y_end: i32,
+    folder_picker_open: bool,
 }
 
 // ---------- small helpers ----------
@@ -357,8 +364,8 @@ fn format_clock(s: f64) -> String {
     let total = s.max(0.0).floor() as u32;
     format!("{:02}:{:02}", total / 60, total % 60)
 }
-/// Draws a decoded BGRA frame into the window DC with nearest-neighbour stretch. The frame pixels
-/// are top-down 0RGB (BGRX) coming from Media Foundation's RGB32 converter.
+/// Draws a decoded BGRA frame into the window DC. COLORONCOLOR avoids GDI's expensive
+/// halftone resampling on every playback repaint; the frame pixels are top-down BGRX.
 #[allow(clippy::too_many_arguments)]
 // Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
 fn draw_bgra_frame(hdc: HDC, x: i32, y: i32, w: i32, h: i32, bgra: &[u8], src_w: u32, src_h: u32) {
@@ -379,7 +386,7 @@ fn draw_bgra_frame(hdc: HDC, x: i32, y: i32, w: i32, h: i32, bgra: &[u8], src_w:
             },
             ..Default::default()
         };
-        let _ = SetStretchBltMode(hdc, HALFTONE);
+        let _ = SetStretchBltMode(hdc, COLORONCOLOR);
         let _ = StretchDIBits(
             hdc,
             x,
@@ -397,6 +404,82 @@ fn draw_bgra_frame(hdc: HDC, x: i32, y: i32, w: i32, h: i32, bgra: &[u8], src_w:
         );
     }
 }
+
+/// Present only the newest player frame directly to the window. The dashboard is retained
+/// between frames; rebuilding its cards, text, hit targets and rounded shapes at video rate
+/// was starving presentation even though StretchDIBits itself was fast.
+fn present_player_frame(st: &mut AppState, hwnd: HWND) {
+    let Some((id, ps)) = st.player.as_mut() else {
+        return;
+    };
+    if st.selected.as_deref() != Some(id.as_str()) {
+        return;
+    }
+    let Some(frame) = ps.player.frame.clone() else {
+        return;
+    };
+    unsafe {
+        let mut client = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_err() {
+            return;
+        }
+        let (w, h) = (client.width_r(), client.height_r());
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let scale = (w as f32 / 1320.0).min(h as f32 / 860.0).clamp(0.70, 1.30);
+        let sc = |v: i32| (v as f32 * scale).round() as i32;
+        let modal_w = (w - sc(80)).min(sc(1080));
+        let modal_h = (h - sc(70)).min(sc(780));
+        let viewer_h = modal_h - sc(142);
+        let controls_h = sc(78);
+        let stage_h = (viewer_h - controls_h).max(sc(80));
+        let vx = (w - modal_w) / 2 + sc(12);
+        let vy = (h - modal_h) / 2 + sc(12);
+        let vw = modal_w - sc(24);
+        let (iw, ih) = fit_size(
+            frame.width,
+            frame.height,
+            (vw - sc(8)).max(1) as u32,
+            (stage_h - sc(8)).max(1) as u32,
+        );
+        let ix = vx + (vw - iw as i32) / 2;
+        let iy = vy + (stage_h - ih as i32) / 2;
+        let hdc = GetDC(Some(hwnd));
+        if !hdc.is_invalid() {
+            let started = std::time::Instant::now();
+            draw_bgra_frame(
+                hdc,
+                ix,
+                iy,
+                iw as i32,
+                ih as i32,
+                &frame.bgra,
+                frame.width,
+                frame.height,
+            );
+            let elapsed = started.elapsed();
+            ps.paint_frames += 1;
+            ps.paint_total += elapsed;
+            ps.paint_max = ps.paint_max.max(elapsed);
+            if ps.paint_window_started.elapsed() >= std::time::Duration::from_secs(5) {
+                let seconds = ps.paint_window_started.elapsed().as_secs_f64().max(0.001);
+                crate::log::info(format!(
+                    "Player GDI diagnostics: {:.1} direct frame presents/s, avg/max StretchDIBits {:.2}/{:.2} ms",
+                    ps.paint_frames as f64 / seconds,
+                    ps.paint_total.as_secs_f64() * 1000.0 / ps.paint_frames.max(1) as f64,
+                    ps.paint_max.as_secs_f64() * 1000.0,
+                ));
+                ps.paint_window_started = std::time::Instant::now();
+                ps.paint_frames = 0;
+                ps.paint_total = std::time::Duration::ZERO;
+                ps.paint_max = std::time::Duration::ZERO;
+            }
+            let _ = ReleaseDC(Some(hwnd), hdc);
+        }
+    }
+}
+
 fn short_date(label: &str) -> String {
     let mut it = label.split_whitespace();
     let date = it.next().unwrap_or("");
@@ -816,6 +899,7 @@ impl AppState {
             clip_top: 0,
             clip_bottom: 0,
             content_y_end: 0,
+            folder_picker_open: false,
         };
         st.engine
             .ui_hwnd
@@ -1016,15 +1100,10 @@ impl SnapshotDefault for Snapshot {
 // ---------- actions ----------
 
 fn pick_folder(owner: HWND) -> Option<PathBuf> {
-    // Classic shell folder browser (works without COM apartment surprises even though it is
-    // older-looking than the Common Item Dialog).
+    // The caller runs this classic Shell browser on a dedicated COM STA thread.
     unsafe {
         let mut display = [0u16; 800];
         let mut title = ui_text("Choose the ClipVault library folder");
-        let mut init = std::iter::once(0u16)
-            .chain(ui_text(&std::env::var("USERPROFILE").unwrap_or_default()))
-            .chain(std::iter::once(0u16))
-            .collect::<Vec<u16>>();
         let bi = windows::Win32::UI::Shell::BROWSEINFOW {
             hwndOwner: owner,
             lpszTitle: PCWSTR(title.as_mut_ptr()),
@@ -1032,7 +1111,6 @@ fn pick_folder(owner: HWND) -> Option<PathBuf> {
             pszDisplayName: windows::core::PWSTR(display.as_mut_ptr()),
             ..Default::default()
         };
-        let _ = &mut init;
         let pidl = windows::Win32::UI::Shell::SHBrowseForFolderW(&bi);
         if pidl.is_null() {
             return None;
@@ -1055,6 +1133,91 @@ fn pick_folder(owner: HWND) -> Option<PathBuf> {
             Some(PathBuf::from(text.trim()))
         }
     }
+}
+
+struct FolderPickerResult {
+    path: Option<PathBuf>,
+    error: Option<String>,
+}
+
+fn start_folder_picker(st: &mut AppState) {
+    if st.folder_picker_open {
+        return;
+    }
+    st.folder_picker_open = true;
+    st.toast("Opening folder picker…");
+    st.invalidate();
+    // HWND wraps a raw pointer and is not Send; pass its integer handle across threads.
+    let hwnd_value = st.hwnd.0 as usize;
+    let spawn = std::thread::Builder::new()
+        .name("clipvault-folder-picker".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let hwnd = HWND(hwnd_value as *mut std::ffi::c_void);
+            crate::log::info("Library folder picker: initialising COM STA");
+            let com_result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let result = if com_result.is_ok() {
+                crate::log::info("Library folder picker: COM STA ready; entering Shell dialog");
+                let path = pick_folder(hwnd);
+                crate::log::info("Library folder picker: Shell dialog returned");
+                FolderPickerResult { path, error: None }
+            } else {
+                let error =
+                    format!("Could not initialise the folder picker COM apartment: {com_result:?}");
+                crate::log::error(error.clone());
+                FolderPickerResult {
+                    path: None,
+                    error: Some(error),
+                }
+            };
+            if com_result.is_ok() {
+                unsafe { CoUninitialize() };
+            }
+            let payload = Box::into_raw(Box::new(result));
+            let posted = unsafe {
+                PostMessageW(
+                    Some(hwnd),
+                    WM_CLIPVAULT_FOLDER_PICKED,
+                    WPARAM(0),
+                    LPARAM(payload as isize),
+                )
+            };
+            if posted.is_err() {
+                unsafe {
+                    drop(Box::from_raw(payload));
+                }
+                crate::log::warn(
+                    "Library folder picker: could not post result to the UI (window closed)",
+                );
+            }
+        });
+    if let Err(error) = spawn {
+        st.folder_picker_open = false;
+        crate::log::error(format!("Could not start folder picker thread: {error}"));
+        st.error("Could not start the folder picker. Check the log for details.");
+    }
+}
+
+fn apply_folder_picker_result(st: &mut AppState, result: FolderPickerResult) {
+    st.folder_picker_open = false;
+    if let Some(error) = result.error {
+        st.error(error);
+        return;
+    }
+    let Some(path) = result.path else {
+        st.toast("Folder selection cancelled");
+        st.invalidate();
+        return;
+    };
+    crate::log::info("Library folder picker: applying selected folder");
+    if let Some(field) = st.fields.get_mut(&FieldKey::LibraryRoot) {
+        field.buffer = path.to_string_lossy().to_string();
+    }
+    let editing = st.editing_key;
+    st.editing_key = Some(FieldKey::LibraryRoot);
+    commit_field(st, false);
+    st.editing_key = editing;
+    st.invalidate();
 }
 
 fn open_path(path: &Path) {
@@ -1694,12 +1857,15 @@ fn save_settings(st: &mut AppState) {
         Ok(_) => {
             st.settings_draft = None;
             st.settings_dirty = false;
+            // A hover player captures its worker cadence at open time. Drop it so the next
+            // hover opens with the newly saved preview_fps instead of retaining the old rate.
+            st.hover_player = None;
+            st.hover_preview_last_tick = std::time::Instant::now();
             st.reset_editable_fields();
             st.refresh();
             register_hotkeys(st);
-            if !st.snapshot.recording {
-                st.engine.start_replay_buffer();
-            }
+            // Replay initialisation is scheduled by the background UI tick; never open
+            // audio devices or create Media Foundation encoders inside the Save click handler.
             let fallback = !st.hotkeys.iter().all(|x| *x);
             let named = hotkey_failure_summary(
                 [
@@ -1774,14 +1940,8 @@ fn toggle_record(st: &mut AppState) {
         st.error("Save or discard your unsaved settings before capturing");
         return;
     }
-    st.engine.start_or_stop_recording(None);
-    st.refresh();
-    if st.snapshot.recording {
-        st.toast(format!(
-            "Recording started - max {} - coordinates are locked to {}",
-            format_duration(st.snapshot.settings.max_clip_seconds as f64),
-            st.snapshot.target.title
-        ));
+    if st.engine.start_recording_async() {
+        st.toast("Starting recording…");
     } else {
         st.error(st.snapshot.status.clone());
     }
@@ -1919,7 +2079,7 @@ fn run_action(st: &mut AppState, action: Action) {
             if let Some(item) = item.filter(|i| i.kind == "clip") {
                 let path = st.item_path(&item);
                 if path.exists() {
-                    match crate::player::ClipPlayer::open(&path) {
+                    match crate::player::ClipPlayer::open_for_window(&path, st.hwnd) {
                         Ok(p) => {
                             st.selected = Some(id.clone());
                             st.player = Some((
@@ -1928,6 +2088,10 @@ fn run_action(st: &mut AppState, action: Action) {
                                     player: p,
                                     last_render: std::time::Instant::now(),
                                     error: None,
+                                    paint_window_started: std::time::Instant::now(),
+                                    paint_frames: 0,
+                                    paint_total: std::time::Duration::ZERO,
+                                    paint_max: std::time::Duration::ZERO,
                                 },
                             ));
                         }
@@ -2009,20 +2173,20 @@ fn run_action(st: &mut AppState, action: Action) {
             }
         }
         Action::PickRoot => {
+            // Browse replaces the path being edited. Do not commit it first: committing a
+            // LibraryRoot field can synchronously move/re-index the library before the dialog.
             if st.editing_key.is_some() {
-                commit_field(st, false);
+                discard_edit(st);
             }
-            if let Some(path) = pick_folder(st.hwnd) {
-                if let Some(f) = st.fields.get_mut(&FieldKey::LibraryRoot) {
-                    f.buffer = path.to_string_lossy().to_string();
-                }
-                let editing = st.editing_key;
-                st.editing_key = Some(FieldKey::LibraryRoot);
-                commit_field(st, false);
-                st.editing_key = editing;
-                st.invalidate();
-            }
+            start_folder_picker(st);
         }
+        Action::MarkTargetAsGame => match st.engine.mark_target_as_game() {
+            Ok(name) => {
+                st.refresh();
+                st.toast(format!("Added {name} to the game catalog"));
+            }
+            Err(e) => st.error(format!("Could not add this app as a game: {e}")),
+        },
         Action::ResetGames => match st.engine.reset_catalog() {
             Ok(()) => {
                 st.refresh();
@@ -2093,13 +2257,6 @@ fn run_action(st: &mut AppState, action: Action) {
                 } else {
                     d.replay_resolution = s;
                 }
-                st.settings_dirty = true;
-            }
-        }
-        Action::SetScaling(scaling) => {
-            let d = st.draft();
-            if d.resolution_scaling != scaling.key() {
-                st.draft_mut().resolution_scaling = scaling.key().into();
                 st.settings_dirty = true;
             }
         }
@@ -2481,7 +2638,7 @@ fn draw_thumb(hdc: HDC, x: i32, y: i32, w: i32, h: i32, t: &Thumb) {
             },
             ..Default::default()
         };
-        let _ = SetStretchBltMode(hdc, HALFTONE);
+        let _ = SetStretchBltMode(hdc, COLORONCOLOR);
         let _ = StretchDIBits(
             hdc,
             x,
@@ -2566,12 +2723,12 @@ fn spawn_thumbs(st: &mut AppState) {
     });
 }
 fn load_video_thumb(path: &Path) -> Option<Thumb> {
-    let mut player = crate::player::ClipPlayer::open(path).ok()?;
+    let mut player = crate::player::ClipPlayer::open_silent(path, 10).ok()?;
     let frame = player.frame.take()?;
     Some(Thumb {
         width: frame.width,
         height: frame.height,
-        pixels: frame.bgra,
+        pixels: frame.bgra.clone(),
     })
 }
 static THUMB_QUEUE: std::sync::Mutex<Vec<(String, Option<Thumb>)>> =
@@ -2619,7 +2776,7 @@ fn tray_command(hwnd: HWND, id: u32) {
             6 => {
                 st.tab = Tab::Settings;
                 show_main_window(st, hwnd);
-            },
+            }
             2 => {
                 let was_recording = st.snapshot.recording;
                 toggle_record(st);
@@ -2666,7 +2823,12 @@ fn handle_tray_message(hwnd: HWND) {
             &windows::core::HSTRING::from("Open ClipVault"),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, 6, &windows::core::HSTRING::from("Settings"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            6,
+            &windows::core::HSTRING::from("Settings"),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
@@ -2861,7 +3023,8 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
         let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-        // A 16 ms UI cadence keeps video presentation close to 60 Hz.
+        // This timer handles controls, library state and background work. Video frames
+        // arrive independently through WM_CLIPVAULT_PLAYER_FRAME.
         let _ = SetTimer(Some(hwnd), TIMER_TICK, 16, None);
         *TRAY_ICON.lock().unwrap() = icon.0 as isize;
         *TRAY_HWND.lock().unwrap() = hwnd.0 as usize as u64;
@@ -2936,6 +3099,15 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_CLIPVAULT_PLAYER_FRAME => {
+            with_state(|st| {
+                if let Some((_, ps)) = st.player.as_mut() {
+                    ps.player.tick();
+                }
+                present_player_frame(st, hwnd);
+            });
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_TICK => {
             let refresh_needed = with_state(|st| {
                 let mut changed = drain_thumbs(st);
@@ -3009,10 +3181,14 @@ unsafe extern "system" fn wnd_proc(
                 }
                 if let Some((_, ps)) = st.player.as_mut() {
                     ps.player.tick();
-                    if ps.player.playing || ps.last_render.elapsed().as_millis() < 500 {
-                        if ps.player.playing {
-                            ps.last_render = std::time::Instant::now();
-                        }
+                    // Playback controls and timestamps need only a modest refresh cadence.
+                    // Video pixels are presented by WM_CLIPVAULT_PLAYER_FRAME on frame arrival.
+                    if ps.player.playing
+                        && ps.last_render.elapsed() >= std::time::Duration::from_millis(250)
+                    {
+                        ps.last_render = std::time::Instant::now();
+                        changed = true;
+                    } else if !ps.player.playing && ps.last_render.elapsed().as_millis() < 500 {
                         changed = true;
                     }
                 }
@@ -3065,6 +3241,14 @@ unsafe extern "system" fn wnd_proc(
                     st.invalidate();
                 }
             });
+            LRESULT(0)
+        }
+        WM_CLIPVAULT_FOLDER_PICKED => {
+            let payload = lparam.0 as *mut FolderPickerResult;
+            if !payload.is_null() {
+                let result = unsafe { *Box::from_raw(payload) };
+                with_state(|st| apply_folder_picker_result(st, result));
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
@@ -3151,8 +3335,14 @@ unsafe extern "system" fn wnd_proc(
                             .find(|i| i.id == id && i.kind == "clip" && i.exists)
                         {
                             let path = st.item_path(item);
-                            if let Ok(mut preview) = crate::player::ClipPlayer::open(&path) {
-                                preview.muted = true;
+                            if let Ok(mut preview) = crate::player::ClipPlayer::open_silent(
+                                &path,
+                                st.snapshot.settings.preview_fps,
+                            ) {
+                                crate::log::info(format!(
+                                    "Hover preview opened at {} FPS for {}",
+                                    st.snapshot.settings.preview_fps, id
+                                ));
                                 preview.set_playing(true);
                                 st.hover_preview_last_tick = std::time::Instant::now();
                                 st.hover_player = Some((id, preview));
@@ -3280,9 +3470,8 @@ unsafe extern "system" fn wnd_proc(
         WM_CLOSE => {
             // The close button follows the user's close-to-tray preference. Explicit tray Exit
             // always exits, even when close-to-tray is enabled.
-            let exiting = with_state(|st| {
-                st.exit_requested || !st.snapshot.settings.close_to_tray
-            }).unwrap_or(true);
+            let exiting = with_state(|st| st.exit_requested || !st.snapshot.settings.close_to_tray)
+                .unwrap_or(true);
             if exiting {
                 let was_recording = with_state(|st| {
                     if st.snapshot.recording {
@@ -3299,9 +3488,9 @@ unsafe extern "system" fn wnd_proc(
                     // has been finalized.
                     let wait = std::time::Instant::now();
                     while wait.elapsed() < std::time::Duration::from_secs(30) {
-                        let finished = with_state(|st| {
-                            st.engine.snapshot().status != "Finishing clip…"
-                        }).unwrap_or(true);
+                        let finished =
+                            with_state(|st| st.engine.snapshot().status != "Finishing clip…")
+                                .unwrap_or(true);
                         if finished {
                             break;
                         }
@@ -4930,6 +5119,21 @@ fn draw_hero(
             MUTED_2
         },
     );
+    // Allow users to mark an uncatalogued executable as a game without editing files.
+    if !target.is_game && !target.process.is_empty() {
+        let mark = rect(tx, y + d.sc(82), d.sc(124), d.sc(18));
+        let hov = st.hovered(&mark);
+        d.text_center(
+            "Mark as game",
+            mark.left,
+            mark.top,
+            mark.width_r(),
+            mark.height_r(),
+            &d.fonts.small_bold,
+            if hov { ACCENT_LIGHT } else { ACCENT },
+        );
+        st.hit(mark, Action::MarkTargetAsGame);
+    }
     // Quick open of this space's folder
     if !target.category.is_empty() {
         let link = rect(x + w - d.sc(138), y + d.sc(14), d.sc(124), d.sc(24));
@@ -5831,9 +6035,8 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         sy += d.sc(50);
         sy = res_mode_row(st, d, cx, sy, label_w, control_x, false, rep.resolution);
         sy = res_mode_row(st, d, cx, sy, label_w, control_x, true, rec.resolution);
-        let scaling = crate::capture_mode::parse_scaling(&draft.resolution_scaling);
         d.text(
-            "When a preset is chosen",
+            "Preset scaling",
             cx,
             sy,
             label_w,
@@ -5842,7 +6045,7 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             TEXT,
         );
         d.text(
-            "Keep native size ignores the preset and captures at native size; Fit scales and letterboxes (no stretch, no crop)",
+            "Resolution presets always fit and letterbox the source to the exact preset size. Native keeps the source size.",
             cx,
             sy + d.sc(19),
             label_w,
@@ -5850,35 +6053,14 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             &d.fonts.tiny,
             MUTED,
         );
-        let keep = scaling == crate::capture_mode::Scaling::Native;
-        chips(
-            st,
-            d,
-            control_x,
-            sy - d.sc(2),
-            &["Keep native size", "Fit with letterbox"],
-            &[keep, !keep],
-            |i| {
-                Action::SetScaling(if i == 0 {
-                    crate::capture_mode::Scaling::Native
-                } else {
-                    crate::capture_mode::Scaling::Fit
-                })
-            },
-            |_| false,
-        );
-        // Explain what the current choice does when the source is smaller than the preset.
-        let note = if keep {
-            "Keep native size (default): the capture is not scaled; a preset only applies when Fit is selected."
-        } else {
-            "Fit: scales the captured frame into the chosen resolution, preserving aspect ratio with black bars; a smaller source is scaled up."
-        };
+        // The old scaling preference is retained in settings.json for backwards compatibility,
+        // but presets now always apply consistently and Native is the explicit no-scale option.
         d.text(
-            note,
+            "No additional scaling setting is needed. Existing settings are migrated without changing the selected resolution.",
             control_x,
-            sy + d.sc(30),
+            sy + d.sc(4),
             control_w - d.sc(12),
-            d.sc(18),
+            d.sc(36),
             &d.fonts.tiny,
             MUTED_2,
         );
@@ -6173,17 +6355,20 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             ly,
             col_w - d.sc(10),
             "Clip on any target",
-            "Allow F8 replay clipping on desktop, apps and browsers (default: games only)",
+            "Allow F8 on any app; otherwise only recognized games. Mark this app as a game from Home.",
             draft.clip_any_target,
             6,
         );
         let _ = ly;
+        let f8_encoder_status = if draft.encoder == "H.265" {
+            "F8 buffering: JPEG; HEVC is preferred when saving"
+        } else if crate::encoder::hardware_h264_encoder_available() {
+            "F8 encoding: continuous H.264 (hardware encoder available)"
+        } else {
+            "F8 encoding: JPEG replay buffer (no hardware H.264 encoder found)"
+        };
         d.text(
-            if crate::encoder::hardware_h264_encoder_available() {
-                "F8 encoding: continuous H.264 (hardware encoder available)"
-            } else {
-                "F8 encoding: JPEG replay buffer (no hardware H.264 encoder found)"
-            },
+            f8_encoder_status,
             cx,
             ly,
             col_w - d.sc(10),
@@ -6231,7 +6416,15 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
     if y + sec2_h > body_top && y < body_top + body_h {
         d.card(x, y, w, sec2_h, PANEL, BORDER, 13);
         let mut sy = y + d.sc(16);
-        d.text("Storage and Application Behaviour", cx, sy, cw, d.sc(24), &d.fonts.h3, TEXT);
+        d.text(
+            "Storage and Application Behaviour",
+            cx,
+            sy,
+            cw,
+            d.sc(24),
+            &d.fonts.h3,
+            TEXT,
+        );
         d.text("Keep the library inside a size budget - the oldest unstarred captures are cleared first.", cx, sy + d.sc(23), cw, d.sc(18), &d.fonts.tiny, MUTED);
         sy += d.sc(52);
         d.text(
@@ -6315,12 +6508,28 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
             false,
         );
         button(
-            st, d, control_x + field_w + d.sc(8), sy - d.sc(4),
-            browse_w, d.sc(36), "Browse.", Action::PickRoot, BtnStyle::Ghost, true,
+            st,
+            d,
+            control_x + field_w + d.sc(8),
+            sy - d.sc(4),
+            browse_w,
+            d.sc(36),
+            "Browse.",
+            Action::PickRoot,
+            BtnStyle::Ghost,
+            true,
         );
         button(
-            st, d, control_x + field_w + browse_w + d.sc(16), sy - d.sc(4),
-            reset_w, d.sc(36), "Restore", Action::ResetRoot, BtnStyle::Ghost, true,
+            st,
+            d,
+            control_x + field_w + browse_w + d.sc(16),
+            sy - d.sc(4),
+            reset_w,
+            d.sc(36),
+            "Restore",
+            Action::ResetRoot,
+            BtnStyle::Ghost,
+            true,
         );
         sy += d.sc(52);
         let mut ty = toggle_row(
@@ -6336,30 +6545,63 @@ fn draw_settings(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, 
         );
         ty += d.sc(6);
         ty = toggle_row(
-            st, d, cx, ty, cw,
+            st,
+            d,
+            cx,
+            ty,
+            cw,
             "Start ClipVault with Windows",
             "Register this app for the current Windows user only",
-            draft.start_with_windows, 5,
+            draft.start_with_windows,
+            5,
         );
         ty = toggle_row(
-            st, d, cx, ty, cw,
+            st,
+            d,
+            cx,
+            ty,
+            cw,
             "Close to system tray",
             "Keep recording and replay capture running when the window is closed",
-            draft.close_to_tray, 7,
+            draft.close_to_tray,
+            7,
         );
         ty = toggle_row(
-            st, d, cx, ty, cw,
+            st,
+            d,
+            cx,
+            ty,
+            cw,
             "Confirm exit while recording",
             "Ask before stopping an active recording and exiting",
-            draft.confirm_exit_while_recording, 8,
+            draft.confirm_exit_while_recording,
+            8,
         );
         d.text(
-            &format!("Videos: {}", PathBuf::from(&st.snapshot.root).join("Videos").display()),
-            cx, ty + d.sc(2), cw, d.sc(18), &d.fonts.tiny, MUTED_2,
+            &format!(
+                "Videos: {}",
+                PathBuf::from(&st.snapshot.root).join("Videos").display()
+            ),
+            cx,
+            ty + d.sc(2),
+            cw,
+            d.sc(18),
+            &d.fonts.tiny,
+            MUTED_2,
         );
         d.text(
-            &format!("Screenshots: {}", PathBuf::from(&st.snapshot.root).join("Screenshots").display()),
-            cx, ty + d.sc(20), cw, d.sc(18), &d.fonts.tiny, MUTED_2,
+            &format!(
+                "Screenshots: {}",
+                PathBuf::from(&st.snapshot.root)
+                    .join("Screenshots")
+                    .display()
+            ),
+            cx,
+            ty + d.sc(20),
+            cw,
+            d.sc(18),
+            &d.fonts.tiny,
+            MUTED_2,
         );
     }
     y += sec2_h + d.sc(14);
@@ -7206,11 +7448,9 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
         // Copy out the display state we need; keep the player borrowed only briefly.
         let (frame_opt, playing, ended, muted, has_audio, duration, current_time, player_error) = {
             let (_, ps) = st.player.as_mut().unwrap();
-            let f = ps
-                .player
-                .frame
-                .as_ref()
-                .map(|f| (f.width, f.height, f.bgra.clone()));
+            // Clone only the Arc: copying the full BGRA frame on every paint caused
+            // unnecessary multi-megabyte memory traffic at playback frame rate.
+            let f = ps.player.frame.clone();
             (
                 f,
                 ps.player.playing,
@@ -7231,16 +7471,45 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
             d.sc(68),
             d.sc(68),
         );
-        if let Some((fw, fh, bgra)) = frame_opt {
+        if let Some(frame) = frame_opt {
             let (iw, ih) = fit_size(
-                fw,
-                fh,
+                frame.width,
+                frame.height,
                 (vw - d.sc(8)).max(1) as u32,
                 (stage_h - d.sc(8)).max(1) as u32,
             );
             let ix = vx + (vw - iw as i32) / 2;
             let iy = vy + (stage_h - ih as i32) / 2;
-            draw_bgra_frame(hdc, ix, iy, iw as i32, ih as i32, &bgra, fw, fh);
+            let paint_started = std::time::Instant::now();
+            draw_bgra_frame(
+                hdc,
+                ix,
+                iy,
+                iw as i32,
+                ih as i32,
+                &frame.bgra,
+                frame.width,
+                frame.height,
+            );
+            let paint_elapsed = paint_started.elapsed();
+            if let Some((_, ps)) = st.player.as_mut() {
+                ps.paint_frames += 1;
+                ps.paint_total += paint_elapsed;
+                ps.paint_max = ps.paint_max.max(paint_elapsed);
+                if ps.paint_window_started.elapsed() >= std::time::Duration::from_secs(5) {
+                    let seconds = ps.paint_window_started.elapsed().as_secs_f64().max(0.001);
+                    crate::log::info(format!(
+                        "Player GDI diagnostics: {:.1} frame paints/s, avg/max StretchDIBits {:.2}/{:.2} ms",
+                        ps.paint_frames as f64 / seconds,
+                        ps.paint_total.as_secs_f64() * 1000.0 / ps.paint_frames.max(1) as f64,
+                        ps.paint_max.as_secs_f64() * 1000.0,
+                    ));
+                    ps.paint_window_started = std::time::Instant::now();
+                    ps.paint_frames = 0;
+                    ps.paint_total = std::time::Duration::ZERO;
+                    ps.paint_max = std::time::Duration::ZERO;
+                }
+            }
             if !playing && !ended {
                 let px = vx + vw / 2;
                 let py = vy + stage_h / 2;
@@ -7472,11 +7741,19 @@ fn draw_preview(st: &mut AppState, d: &Draw, w: i32, h: i32, id: &str, hdc: HDC)
     } else {
         format_duration(item.duration_seconds)
     };
+    let clip_fps = st
+        .player
+        .as_ref()
+        .map(|(_, ps)| ps.player.nominal_fps)
+        .filter(|fps| *fps > 0.0)
+        .map(|fps| format!("{fps:.2} FPS"))
+        .unwrap_or_else(|| "FPS unavailable".to_string());
     let info = format!(
-        "{} | {} | {} | {} | {}",
+        "{} | {} | {} | {} | {} | {}",
         kind,
         duration_text,
         dims,
+        clip_fps,
         format_bytes(item.size_bytes),
         short_date(&item.created_label)
     );

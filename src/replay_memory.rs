@@ -44,7 +44,9 @@ pub fn recommended_budget_bytes() -> usize {
     }
     let total_limit = (status.ullTotalPhys / 8) as usize;
     let available_limit = (status.ullAvailPhys / 2) as usize;
-    total_limit.min(available_limit).clamp(64 * 1024 * 1024, 1024 * 1024 * 1024)
+    total_limit
+        .min(available_limit)
+        .clamp(64 * 1024 * 1024, 1024 * 1024 * 1024)
 }
 
 #[cfg(test)]
