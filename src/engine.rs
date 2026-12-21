@@ -1498,10 +1498,6 @@ impl Engine {
     /// capture worker while it appends frames, so even draining the ring must never block
     /// the native message pump.
     pub fn capture_replay_clip_async(self: &Arc<Self>) -> bool {
-        if self.replay_save_gate.is_busy() {
-            self.set_status("A clip is already being saved - please wait for it to finish");
-            return false;
-        }
         self.set_status("Preparing replay clip…");
         let engine = Arc::clone(self);
         match std::thread::Builder::new()
