@@ -35,6 +35,15 @@ impl Drop for ReplayWorkerGuard {
     }
 }
 
+#[derive(Clone, Debug)]
+struct ReplayCandidate {
+    hwnd: isize,
+    process: String,
+    width: u32,
+    height: u32,
+    since_ms: u64,
+}
+
 pub struct Engine {
     pub lib: Mutex<Library>,
     pub target: Mutex<CaptureTarget>,
@@ -64,7 +73,7 @@ pub struct Engine {
     /// Start time of the short grace window after focus leaves an eligible game.
     pub replay_disallowed_since_ms: AtomicU64,
     /// Foreground target identity and first-seen time used to debounce launch/focus churn.
-    pub replay_candidate: Mutex<Option<(isize, String, u32, u32, u64)>>,
+    replay_candidate: Mutex<Option<ReplayCandidate>>,
     /// Backoff after a capture backend fails to deliver its initial frame; prevents an
     /// automatic encoder/capture restart loop on a broken target or driver.
     pub replay_retry_after_ms: AtomicU64,
@@ -278,19 +287,24 @@ impl Engine {
                     (rect.bottom - rect.top).max(2) as u32,
                 );
                 let stable_since = {
-                    let mut candidate = crate::sync::lock(&self.replay_candidate);
-                    match candidate.as_ref() {
-                        Some((hwnd, process, width, height, since))
-                            if *hwnd == identity.0
-                                && *process == identity.1
-                                && *width == identity.2
-                                && *height == identity.3 =>
+                    let mut candidate_state = crate::sync::lock(&self.replay_candidate);
+                    match candidate_state.as_ref() {
+                        Some(candidate)
+                            if candidate.hwnd == identity.0
+                                && candidate.process == identity.1
+                                && candidate.width == identity.2
+                                && candidate.height == identity.3 =>
                         {
-                            *since
+                            candidate.since_ms
                         }
                         _ => {
-                            *candidate =
-                                Some((identity.0, identity.1.clone(), identity.2, identity.3, now));
+                            *candidate_state = Some(ReplayCandidate {
+                                hwnd: identity.0,
+                                process: identity.1.clone(),
+                                width: identity.2,
+                                height: identity.3,
+                                since_ms: now,
+                            });
                             crate::log::info(format!(
                                 "Replay startup debounce: target '{}' ({}) at {}x{} became eligible; waiting {}s of stable foreground and size",
                                 target.title, target.process, identity.2, identity.3,
