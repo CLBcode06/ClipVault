@@ -1852,6 +1852,8 @@ fn commit_field(st: &mut AppState, keep_focus: bool) {
                     if let Some(f) = st.fields.get_mut(&key) {
                         f.buffer = target;
                     }
+                } else if let Some(f) = st.fields.get_mut(&key) {
+                    f.buffer = current;
                 }
             }
         }
@@ -3473,6 +3475,7 @@ unsafe extern "system" fn wnd_proc(
                             st.hover_preview_last_tick = std::time::Instant::now();
                             st.reset_editable_fields();
                             register_hotkeys(st);
+                            st.refresh();
                             st.toast(message);
                         }
                         (EngineAction::SaveSettings(_), Err(error)) => {
