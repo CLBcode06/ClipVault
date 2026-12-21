@@ -43,10 +43,9 @@ For **v0.6.0** the Windows CI `rust-tests` workflow runs:
 - the CPU scaler benchmark (`cargo bench --locked --bench scaler`) at 1080p, 1440p and 4K,
 - `cargo audit` against the RustSec advisory database,
 - an optimized release build,
-- portable ZIP/checksum packaging and separate Inno Setup installer/checksum packaging,
-- `--version` smoke test.
+- portable ZIP/checksum packaging and separate Inno Setup installer/checksum packaging.
 
-The workflow runs on `push`, `pull_request` and manual `workflow_dispatch`, and uploads the portable ZIP + checksum and installer EXE + checksum as separate workflow artifacts with 14-day retention. The advisory coverage job remains optional.
+The workflow runs on `push`, `pull_request` and manual `workflow_dispatch`, and uploads the portable ZIP + checksum and installer EXE + checksum as separate workflow artifacts with 14-day retention. The coverage job is advisory (non-blocking). The separate **Release build (tag)** workflow (which also runs on pull requests) performs the `--version` smoke test; see [Packaging a release](#packaging-a-release).
 
 The expanded unit suite covers native MP4 writing and library MP4 parsing, MP4 box/sample tables, AVCC and AAC configuration, edit lists/timestamps/offsets, replay memory/pairing and adaptive budget logic, bounded encoded replay snapshots/keyframe/audio-leading-packet/low-memory drains, encoded ring timestamps and H.264 SPS/PPS recovery, exact 1920x1080 encode dimensions and odd-native padding, audio conversion/bounds/elapsed-time chunking/storage reuse/FIFO bounds, replay target gating (games/browsers/system surfaces/ClipVault self), settings migrations to schema v7, storage roots, capture crop/error/pool/readback handling, JPEG scratch/recycling, logging (including async writer), locking, hotkeys, PNG/JPEG, and live encode/MF mux checks available on the machine.
 
