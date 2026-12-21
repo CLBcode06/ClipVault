@@ -81,6 +81,9 @@ const WM_REPAINT_LATER: u32 = WM_APP + 2;
 const WM_COPYDATA_LITE: u32 = WM_APP + 3;
 const WM_CLIPVAULT_FOLDER_PICKED: u32 = WM_APP + 4;
 const WM_CLIPVAULT_PLAYER_FRAME: u32 = WM_APP + 5;
+const WM_BACKGROUND_POLL_DONE: u32 = WM_APP + 6;
+static BACKGROUND_POLL_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 const TIMER_TICK: usize = 1;
 const HOTKEY_CLIP: i32 = 1;
 const HOTKEY_RECORD: i32 = 2;
@@ -3120,36 +3123,69 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER if wparam.0 == TIMER_TICK => {
             let refresh_needed = with_state(|st| {
                 let mut changed = drain_thumbs(st);
-                // Keep slower capture/library polling off the video presentation cadence.
+                // Capture-target discovery and replay-buffer synchronisation can enter
+                // Win32, audio and Media Foundation code. Never run them on the window
+                // thread: a slow driver/COM call must not stop the message pump.
                 if st.last_background_tick.elapsed() >= std::time::Duration::from_millis(250) {
                     st.last_background_tick = std::time::Instant::now();
-                    st.engine.tick();
-                    let before = st.snapshot.clone();
-                    st.engine.refresh_target();
-                    st.engine.sync_replay_buffer_with_target();
-                    if st.shot_mode_none() {
-                        let snap = st.engine.snapshot();
-                        let cols = (
-                            snap.target.title.clone(),
-                            snap.target.process.clone(),
-                            snap.target.category.clone(),
-                            snap.library.items.len(),
-                            snap.recording,
-                            snap.hotkeys_ok,
-                            snap.status.clone(),
-                        );
-                        let old_cols = (
-                            before.target.title.clone(),
-                            before.target.process.clone(),
-                            before.target.category.clone(),
-                            before.library.items.len(),
-                            before.recording,
-                            before.hotkeys_ok,
-                            before.status.clone(),
-                        );
-                        if cols != old_cols {
-                            st.refresh();
-                            changed = true;
+                    if !BACKGROUND_POLL_RUNNING.swap(
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                    ) {
+                        let engine = Arc::clone(&st.engine);
+                        let hwnd = st.hwnd;
+                        let before = st.snapshot.clone();
+                        let spawned = std::thread::Builder::new()
+                            .name("clipvault-ui-background-poll".into())
+                            .spawn(move || {
+                                struct PollReset;
+                                impl Drop for PollReset {
+                                    fn drop(&mut self) {
+                                        BACKGROUND_POLL_RUNNING.store(
+                                            false,
+                                            std::sync::atomic::Ordering::Release,
+                                        );
+                                    }
+                                }
+                                let _reset = PollReset;
+                                engine.tick();
+                                engine.refresh_target();
+                                engine.sync_replay_buffer_with_target();
+                                let snap = engine.snapshot();
+                                let changed = (
+                                    snap.target.title,
+                                    snap.target.process,
+                                    snap.target.category,
+                                    snap.library.items.len(),
+                                    snap.recording,
+                                    snap.hotkeys_ok,
+                                    snap.status,
+                                ) != (
+                                    before.target.title,
+                                    before.target.process,
+                                    before.target.category,
+                                    before.library.items.len(),
+                                    before.recording,
+                                    before.hotkeys_ok,
+                                    before.status,
+                                );
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        Some(hwnd),
+                                        WM_BACKGROUND_POLL_DONE,
+                                        WPARAM(changed as usize),
+                                        LPARAM(0),
+                                    );
+                                }
+                            });
+                        if let Err(e) = spawned {
+                            BACKGROUND_POLL_RUNNING.store(
+                                false,
+                                std::sync::atomic::Ordering::Release,
+                            );
+                            crate::log::error(format!(
+                                "Could not start background UI poll: {e}"
+                            ));
                         }
                     }
                 }
@@ -3242,6 +3278,17 @@ unsafe extern "system" fn wnd_proc(
         WM_COPYDATA_LITE => {
             with_state(|st| {
                 if drain_thumbs(st) {
+                    st.invalidate();
+                }
+            });
+            LRESULT(0)
+        }
+        WM_BACKGROUND_POLL_DONE => {
+            with_state(|st| {
+                if wparam.0 != 0 {
+                    st.refresh();
+                    st.invalidate();
+                } else if st.snapshot.recording {
                     st.invalidate();
                 }
             });
