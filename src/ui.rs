@@ -3220,7 +3220,9 @@ unsafe extern "system" fn wnd_proc(
                         {
                             let path = st.item_path(item);
                             if let Ok(mut preview) = crate::player::ClipPlayer::open(&path) {
-                                preview.muted = true;
+                                // Mute the decoder worker itself; changing the UI facade field
+                                // alone does not affect the Media Foundation audio pipeline.
+                                preview.set_muted(true);
                                 preview.set_playing(true);
                                 st.hover_preview_last_tick = std::time::Instant::now();
                                 st.hover_player = Some((id, preview));
