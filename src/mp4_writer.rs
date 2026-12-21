@@ -405,6 +405,33 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    #[test]
+    fn audio_samples_create_a_second_mp4_track() {
+        let drain = crate::replay_encoded::test_encoded_drain_with_audio();
+        let path = std::env::temp_dir().join(format!(
+            "clipvault-mp4-audio-writer-{}.mp4",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        write_encoded_drain(&path, &drain, |_| {}).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut pos = 0usize;
+        let mut track_count = 0usize;
+        while pos + 8 <= bytes.len() {
+            let size = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+            assert!(size >= 8 && pos + size <= bytes.len());
+            if &bytes[pos + 4..pos + 8] == b"moov" {
+                track_count = child_boxes(&bytes[pos + 8..pos + size])
+                    .filter(|(kind, _)| kind == b"trak")
+                    .count();
+                break;
+            }
+            pos += size;
+        }
+        assert_eq!(track_count, 2);
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test] fn sample_offsets_follow_interleaved_mdat_layout(){
         let samples=vec![
             Sample{data:vec![1,2,3],pts:0,duration:1,sync:true,track:Track::Video},
