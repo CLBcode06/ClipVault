@@ -233,21 +233,25 @@ impl AudioThread {
         let outstanding_bytes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let worker_bytes = outstanding_bytes.clone();
         let backpressure = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
         let handle = std::thread::Builder::new()
             .name("clipvault-audio-play".into())
             .stack_size(4 * 1024 * 1024)
             .spawn(move || {
-                let mut wo: Option<WaveOut> = None;
+                // Open the output device before reporting ready, not on the first PCM block.
+                let opened = WaveOut::open(rate, channels).ok();
+                let _ = ready_tx.send(opened.is_some());
+                let Some(mut wo) = opened else { return; };
                 let mut queued: std::collections::VecDeque<QueuedWaveBuffer> =
                     std::collections::VecDeque::new();
                 loop {
                     // Retire completed headers, then immediately submit waiting PCM. Keeping
                     // several waveOut buffers queued avoids a gap at every ~100 ms boundary.
-                    if let Some(w) = wo.as_ref() {
-                        while queued.front().is_some_and(|b| w.finished(b)) {
+                    {
+                        while queued.front().is_some_and(|b| wo.finished(b)) {
                             if let Some(done) = queued.pop_front() {
                                 let completed_bytes = done.header.dwBufferLength as usize;
-                                w.unprepare(done);
+                                wo.unprepare(done);
                                 worker_outstanding.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                                 worker_bytes.fetch_sub(completed_bytes, std::sync::atomic::Ordering::AcqRel);
                             }
@@ -259,39 +263,27 @@ impl AudioThread {
                                 continue;
                             }
                             let byte_count = bytes.len();
-                            if wo.is_none() {
-                                wo = WaveOut::open(rate, channels).ok();
-                            }
-                            if let Some(w) = wo.as_ref() {
-                                if let Some(buffer) = w.queue(bytes) {
-                                    queued.push_back(buffer);
-                                } else {
-                                    worker_outstanding.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-                                    worker_bytes.fetch_sub(byte_count, std::sync::atomic::Ordering::AcqRel);
-                                }
+                            if let Some(buffer) = wo.queue(bytes) {
+                                queued.push_back(buffer);
                             } else {
                                 worker_outstanding.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                                 worker_bytes.fetch_sub(byte_count, std::sync::atomic::Ordering::AcqRel);
                             }
                         }
                         Ok(AudioCmd::Stop) => {
-                            if let Some(w) = wo.as_ref() {
-                                w.reset();
-                                while let Some(buffer) = queued.pop_front() {
-                                    w.unprepare(buffer);
-                                }
+                            wo.reset();
+                            while let Some(buffer) = queued.pop_front() {
+                                wo.unprepare(buffer);
                             }
                             worker_outstanding.store(0, std::sync::atomic::Ordering::Release);
                             worker_bytes.store(0, std::sync::atomic::Ordering::Release);
                         }
                         Ok(AudioCmd::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            if let Some(w) = wo.take() {
-                                w.reset();
-                                while let Some(buffer) = queued.pop_front() {
-                                    w.unprepare(buffer);
-                                }
-                                drop(w);
+                            wo.reset();
+                            while let Some(buffer) = queued.pop_front() {
+                                wo.unprepare(buffer);
                             }
+                            drop(wo);
                             worker_outstanding.store(0, std::sync::atomic::Ordering::Release);
                             worker_bytes.store(0, std::sync::atomic::Ordering::Release);
                             break;
@@ -301,6 +293,10 @@ impl AudioThread {
                 }
             })
             .ok()?;
+        if !ready_rx.recv().unwrap_or(false) {
+            let _ = handle.join();
+            return None;
+        }
         Some(Self {
             tx,
             handle: Some(handle),
@@ -670,10 +666,16 @@ impl PlayerCore {
             }
             self.playing = true;
             self.ended = false;
-            self.clock_started = Some(Instant::now());
+            // Freeze video while the audio reader is repositioned and the first
+            // PCM block is submitted to an already-open output device.
+            self.clock_started = None;
             self.clock_offset = self.current_time;
             self.resync_audio();
             self.open_audio();
+            if !self.muted && self.has_audio {
+                self.queue_audio_blocks(1);
+            }
+            self.clock_started = Some(Instant::now());
         } else {
             if self.playing {
                 self.current_time = self.compute_time();
@@ -703,8 +705,16 @@ impl PlayerCore {
                 a.stop();
             }
         } else if self.playing {
+            // Freeze at the current position while audio is repositioned and primed.
+            self.current_time = self.compute_time();
+            self.clock_offset = self.current_time;
+            self.clock_started = None;
             self.resync_audio();
             self.open_audio();
+            if self.has_audio {
+                self.queue_audio_blocks(1);
+            }
+            self.clock_started = Some(Instant::now());
         }
     }
 
@@ -770,11 +780,9 @@ impl PlayerCore {
             self.current_time = target;
             self.clock_offset = target;
         }
-        self.clock_started = if self.playing {
-            Some(Instant::now())
-        } else {
-            None
-        };
+        // Freeze the clock until video is decoded and audio is repositioned.
+        self.clock_started = None;
+        self.clock_offset = self.current_time;
         self.ended = false;
         self.pending_video_sample = None;
         // A decode failure after seeking leaves the frame at the old position: keep the error
@@ -792,6 +800,14 @@ impl PlayerCore {
         if let Some(a) = self.audio.as_ref() {
             Self::seek_reader(a, AUDIO_STREAM, self.current_time);
             self.audio_eof = false;
+        }
+        if self.playing {
+            if !self.muted && self.has_audio {
+                self.open_audio();
+                self.queue_audio_blocks(1);
+            }
+            self.clock_offset = self.current_time;
+            self.clock_started = Some(Instant::now());
         }
     }
 
@@ -954,7 +970,13 @@ impl PlayerCore {
         // Fill the independent waveOut queue in one pass rather than coupling one
         // ~20 ms audio block to each video worker tick.
         self.open_audio();
-        for _ in 0..8 {
+        self.queue_audio_blocks(8);
+    }
+
+    /// Decode and queue PCM. Playback start/seek primes one block before the
+    /// media clock starts; normal ticks keep the queue replenished.
+    fn queue_audio_blocks(&mut self, max_blocks: usize) {
+        for _ in 0..max_blocks {
             if let Some(bytes) = self.pending_audio.take() {
                 if let Some(output) = self.audio_thread.as_ref() {
                     if let Err(bytes) = output.try_play(bytes) {
