@@ -326,7 +326,9 @@ pub fn frame_output(source_w: u32, source_h: u32, mode: &ModeConfig) -> Option<(
 
 /// NV12 encoders require even dimensions. Pad odd dimensions instead of cropping image pixels.
 pub fn align_even(w: u32, h: u32) -> (u32, u32) {
-    (w.max(2).saturating_add(w % 2), h.max(2).saturating_add(h % 2))
+    let w = w.max(2);
+    let h = h.max(2);
+    (w.saturating_add(w % 2), h.saturating_add(h % 2))
 }
 
 /// Where the source frame is placed inside the output frame, in output pixels: the scaled
