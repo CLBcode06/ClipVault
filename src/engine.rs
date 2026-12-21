@@ -1494,6 +1494,37 @@ impl Engine {
         cap
     }
 
+    /// Queue all F8 work away from the window thread. Buffer locks can be held by the
+    /// capture worker while it appends frames, so even draining the ring must never block
+    /// the native message pump.
+    pub fn capture_replay_clip_async(self: &Arc<Self>) -> bool {
+        if self.replay_save_gate.is_busy() {
+            self.set_status("A clip is already being saved - please wait for it to finish");
+            return false;
+        }
+        self.set_status("Preparing replay clip…");
+        let engine = Arc::clone(self);
+        match std::thread::Builder::new()
+            .name("clipvault-replay-request".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                crate::log::info("F8: replay clip preparation started on background thread");
+                let started = engine.capture_replay_clip();
+                crate::log::info(format!(
+                    "F8: replay clip preparation finished (save_started={started})"
+                ));
+                engine.post_refresh();
+            })
+        {
+            Ok(_) => true,
+            Err(e) => {
+                crate::log::error(format!("Could not start F8 replay request thread: {e}"));
+                self.set_status(format!("Could not start clip capture: {e}"));
+                false
+            }
+        }
+    }
+
     /// F8 "Capture clip": encode the previous N seconds from the rolling replay buffer into an MP4.
     pub fn capture_replay_clip(self: &Arc<Self>) -> bool {
         if crate::sync::lock(&self.recording).is_some() {
