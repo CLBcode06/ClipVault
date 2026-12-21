@@ -1155,6 +1155,20 @@ impl ReplayCapture {
         }
     }
 
+    /// Return the D3D11 device used by the active capture backend. Replay's hardware encoder
+    /// uses this exact device through MF's DXGI device manager to keep capture and encode on
+    /// the same adapter on hybrid-GPU systems.
+    pub fn d3d_device(&self) -> Option<ID3D11Device> {
+        self.wgc
+            .as_ref()
+            .map(|capture| capture.device.device.clone())
+            .or_else(|| {
+                self.dup
+                    .as_ref()
+                    .map(|capture| capture.device.device.clone())
+            })
+    }
+
     pub fn grab(&mut self) -> Result<Frame> {
         // WGC applies the output scaling itself (set_output was forwarded above).
         if let Some(c) = self.wgc.as_mut() {
