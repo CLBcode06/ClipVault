@@ -1369,7 +1369,7 @@ where
                 .unwrap_or(frame_dur);
             write_encoded_sample(&writer, video_stream, &s.data, s.pts_100ns, dur)?;
             written += 1;
-            if written % 16 == 0 || written == total_samples {
+            if written.is_multiple_of(16) || written == total_samples {
                 progress(1 + (written * 89 / total_samples) as u32);
             }
         }
@@ -1382,7 +1382,7 @@ where
                     .unwrap_or(1024 * 10_000_000 / crate::audio::SAMPLE_RATE as i64);
                 write_encoded_sample(&writer, stream, &a.data, a.pts_100ns, dur)?;
                 written += 1;
-                if written % 16 == 0 || written == total_samples {
+                if written.is_multiple_of(16) || written == total_samples {
                     progress(1 + (written * 89 / total_samples) as u32);
                 }
             }
