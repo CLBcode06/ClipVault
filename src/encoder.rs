@@ -780,6 +780,14 @@ mod tests {
     }
 
     #[test]
+    fn encoder_size_pads_to_even_instead_of_cropping_to_sixteen() {
+        assert_eq!(enc_size(1920, 1080, 0, 0), (1920, 1080));
+        assert_eq!(enc_size(1366, 768, 0, 0), (1366, 768));
+        assert_eq!(enc_size(1921, 1081, 0, 0), (1922, 1082));
+        assert_eq!(enc_size(3840, 2160, 1920, 1080), (1920, 1080));
+    }
+
+    #[test]
     fn replay_encode_keeps_timeline_and_audio_paired_when_frames_are_bad() {
         let fps = 15u32;
         let n = 10usize;
