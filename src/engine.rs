@@ -1337,25 +1337,6 @@ impl Engine {
             .clone()
             .unwrap_or_else(|| self.active_target());
         let _fps = drain.fps.max(1);
-        // The rolling replay worker owns its own Media Foundation encoder. Stop it and wait
-        // for the worker to release that encoder before opening the F9 recording pipeline.
-        crate::log::info("F9: stopping replay buffer before live recording");
-        self.stop_replay_buffer();
-        let replay_shutdown_started = std::time::Instant::now();
-        while self.replay_starting.load(Ordering::Acquire)
-            || self.replay_workers.load(Ordering::Acquire) != 0
-        {
-            if replay_shutdown_started.elapsed() >= Duration::from_secs(5) {
-                let message = "Could not start recording because the replay encoder did not shut down in time. Try again after restarting ClipVault.";
-                crate::log::error(message);
-                self.set_status(message);
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // Clear once more in case replay initialisation completed just before the first stop.
-        self.stop_replay_buffer();
-        crate::log::info("F9: replay buffer stopped; opening live recording pipeline");
         let tmp_dir = crate::sync::lock(&self.lib).temp_dir();
         let _ = std::fs::create_dir_all(&tmp_dir);
         // Unique temporary file per save: saves can take tens of seconds and the replay buffer
@@ -1546,6 +1527,25 @@ impl Engine {
         } else {
             game::highlighted_rect(0)
         };
+        // The rolling replay worker owns its own Media Foundation encoder. Stop it and wait
+        // for the worker to release that encoder before opening the F9 recording pipeline.
+        crate::log::info("F9: stopping replay buffer before live recording");
+        self.stop_replay_buffer();
+        let replay_shutdown_started = std::time::Instant::now();
+        while self.replay_starting.load(Ordering::Acquire)
+            || self.replay_workers.load(Ordering::Acquire) != 0
+        {
+            if replay_shutdown_started.elapsed() >= Duration::from_secs(5) {
+                let message = "Could not start recording because the replay encoder did not shut down in time. Try again after restarting ClipVault.";
+                crate::log::error(message);
+                self.set_status(message);
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Clear once more in case replay initialisation completed just before the first stop.
+        self.stop_replay_buffer();
+        crate::log::info("F9: replay buffer stopped; opening live recording pipeline");
         let tmp_dir = crate::sync::lock(&self.lib).temp_dir();
         // Disk-space guard: refuse to start a recording when the library volume is nearly full.
         if let Err(reason) = crate::disk::can_start(crate::disk::free_bytes(&tmp_dir)) {
