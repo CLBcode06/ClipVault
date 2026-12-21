@@ -1013,9 +1013,18 @@ pub fn mux_drain_to_mp4(
         MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
         MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_USER_DATA,
     };
-    if drain.sequence_header.is_empty() {
-        return Err(anyhow!("Replay buffer has no H.264 sequence header"));
-    }
+    // Some hardware MFTs publish SPS/PPS only in-band with their first IDR
+    // sample rather than through MF_MT_MPEG_SEQUENCE_HEADER.
+    let sequence_header = if drain.sequence_header.is_empty() {
+        drain
+            .video
+            .iter()
+            .find(|sample| sample.keyframe)
+            .and_then(|sample| extract_h264_sequence_header(&sample.data))
+            .ok_or_else(|| anyhow!("Replay buffer has no H.264 sequence header (encoder type and first keyframe both lacked SPS/PPS)"))?
+    } else {
+        drain.sequence_header.clone()
+    };
     let fps = fps.max(1);
     unsafe {
         let video: IMFMediaType = MFCreateMediaType()?;
@@ -1028,7 +1037,7 @@ pub fn mux_drain_to_mp4(
         video.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32_pair(1, 1))?;
         let _ = video.SetUINT32(&MF_MT_MPEG2_PROFILE, 77);
         let _ = video.SetUINT32(&MF_MT_MPEG2_LEVEL, 42);
-        video.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &drain.sequence_header)?;
+        video.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &sequence_header)?;
 
         let audio: Option<IMFMediaType> =
             if !drain.audio.is_empty() && !drain.audio_user_data.is_empty() {
@@ -1048,6 +1057,69 @@ pub fn mux_drain_to_mp4(
         mux_encoded_to_mp4(out_path, drain, &video, audio.as_ref(), fps)?;
     }
     Ok(())
+}
+
+/// Build an AVCDecoderConfigurationRecord from SPS/PPS NAL units carried in a sample.
+fn extract_h264_sequence_header(data: &[u8]) -> Option<Vec<u8>> {
+    let mut nals: Vec<&[u8]> = Vec::new();
+    let mut i = 0usize;
+    let mut annex_b = false;
+    while i + 3 < data.len() {
+        let start_len = if data[i..].starts_with(&[0, 0, 0, 1]) {
+            Some(4)
+        } else if data[i..].starts_with(&[0, 0, 1]) {
+            Some(3)
+        } else {
+            None
+        };
+        if let Some(prefix) = start_len {
+            annex_b = true;
+            let start = i + prefix;
+            let mut end = start;
+            while end + 3 < data.len()
+                && !data[end..].starts_with(&[0, 0, 1])
+                && !data[end..].starts_with(&[0, 0, 0, 1])
+            {
+                end += 1;
+            }
+            let nal_end = if end + 3 >= data.len() { data.len() } else { end };
+            if nal_end > start {
+                nals.push(&data[start..nal_end]);
+            }
+            i = nal_end;
+        } else {
+            i += 1;
+        }
+    }
+    if !annex_b {
+        // Media Foundation H.264 samples may use four-byte AVCC length prefixes.
+        let mut offset = 0usize;
+        while offset + 4 <= data.len() {
+            let len = u32::from_be_bytes(data[offset..offset + 4].try_into().ok()?) as usize;
+            offset += 4;
+            if len == 0 || offset.checked_add(len)? > data.len() {
+                return None;
+            }
+            nals.push(&data[offset..offset + len]);
+            offset += len;
+        }
+        if offset != data.len() {
+            return None;
+        }
+    }
+    let sps = nals.iter().copied().find(|nal| nal.first().map(|b| b & 0x1f) == Some(7))?;
+    let pps = nals.iter().copied().find(|nal| nal.first().map(|b| b & 0x1f) == Some(8))?;
+    if sps.len() < 4 || sps.len() > u16::MAX as usize || pps.len() > u16::MAX as usize {
+        return None;
+    }
+    let mut header = Vec::with_capacity(11 + sps.len() + pps.len());
+    header.extend_from_slice(&[1, sps[1], sps[2], sps[3], 0xff, 0xe1]);
+    header.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+    header.extend_from_slice(sps);
+    header.push(1);
+    header.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+    header.extend_from_slice(pps);
+    Some(header)
 }
 
 /// Remux a drained encoded ring into an MP4 without re-encoding: the MPEG-4 sink accepts the
