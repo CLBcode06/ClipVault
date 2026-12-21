@@ -949,7 +949,9 @@ impl ReplayCapture {
                         Some(capture)
                     }
                     Err(error) => {
-                        crate::log::info(format!("Capture init: WGC backend unavailable; trying fallback: {error:#}"));
+                        crate::log::info(format!(
+                            "Capture init: WGC backend unavailable; trying fallback: {error:#}"
+                        ));
                         None
                     }
                 },
