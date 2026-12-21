@@ -281,10 +281,6 @@ pub struct PlayerCore {
 unsafe impl Send for PlayerCore {}
 
 impl PlayerCore {
-    pub fn open(path: &Path) -> Result<Self> {
-        Self::open_with_audio(path, true)
-    }
-
     fn open_with_audio(path: &Path, audio_enabled: bool) -> Result<Self> {
         use std::os::windows::ffi::OsStrExt;
 
@@ -809,7 +805,6 @@ enum PlayerCommand {
     Toggle,
     Seek(f64),
     ToggleMute,
-    SetMuted(bool),
     Shutdown,
 }
 
@@ -900,7 +895,6 @@ impl ClipPlayer {
                         Ok(PlayerCommand::Toggle) => core.toggle(),
                         Ok(PlayerCommand::Seek(t)) => core.seek_to(t),
                         Ok(PlayerCommand::ToggleMute) => core.toggle_mute(),
-                        Ok(PlayerCommand::SetMuted(muted)) => core.set_muted(muted),
                         Ok(PlayerCommand::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             if core.playing { core.tick(); }
@@ -961,11 +955,6 @@ impl ClipPlayer {
     }
     pub fn toggle_mute(&mut self) {
         let _ = self.tx.send(PlayerCommand::ToggleMute);
-    }
-    /// Set mute state on the decoder thread (updating this facade alone does not mute audio).
-    pub fn set_muted(&mut self, muted: bool) {
-        self.muted = muted;
-        let _ = self.tx.send(PlayerCommand::SetMuted(muted));
     }
     pub fn seek_to(&mut self, seconds: f64) {
         let _ = self.tx.send(PlayerCommand::Seek(seconds));
