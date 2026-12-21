@@ -693,7 +693,7 @@ impl PlayerCore {
         let mut reached_end = false;
         let mut samples_this_tick = 0u64;
         let mut published_frame = false;
-        let mut read_elapsed = std::time::Duration::ZERO;
+        let read_elapsed;
         let mut convert_elapsed = std::time::Duration::ZERO;
         // Read ahead through due samples, but convert only the newest one for display.
         // Converting every overdue sample to BGRA wastes substantial memory bandwidth at
