@@ -39,6 +39,21 @@ pub fn encode_jpeg_with_scratch(
     stride: usize,
     rgb: &mut Vec<u8>,
 ) -> Result<Vec<u8>> {
+    let mut output = Vec::new();
+    encode_jpeg_with_scratch_into(width, height, bgra, stride, rgb, &mut output)?;
+    Ok(output)
+}
+
+/// Encode into caller-owned RGB and JPEG buffers. ReplayBuffer recycles the compressed output
+/// vector after evicting old frames, avoiding a fresh compressed-frame allocation every tick.
+pub fn encode_jpeg_with_scratch_into(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    stride: usize,
+    rgb: &mut Vec<u8>,
+    bytes: &mut Vec<u8>,
+) -> Result<()> {
     let min_stride = (width as usize)
         .checked_mul(4)
         .ok_or_else(|| anyhow!("JPEG frame dimensions overflow"))?;
@@ -86,7 +101,11 @@ pub fn encode_jpeg_with_scratch(
         encoder.Commit()?;
         // Read the in-memory JPEG stream back out from position 0.
         let _ = stream.Seek(0, STREAM_SEEK_SET, None);
-        let mut bytes = Vec::with_capacity(width as usize * height as usize / 8 + 1024);
+        bytes.clear();
+        let estimate = width as usize * height as usize / 8 + 1024;
+        if bytes.capacity() < estimate {
+            bytes.reserve(estimate);
+        }
         let mut buf = [0u8; 64 * 1024];
         loop {
             let mut read = 0u32;
@@ -109,7 +128,7 @@ pub fn encode_jpeg_with_scratch(
         if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
             return Err(anyhow!("WIC JPEG data has no SOI marker"));
         }
-        Ok(bytes)
+        Ok(())
     }
 }
 
