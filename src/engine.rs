@@ -1346,18 +1346,34 @@ impl Engine {
                         || !fresh.process.eq_ignore_ascii_case(&current_target.process))
                 {
                     current_target = fresh;
-                    // Reset encoders + buffer on target/size change.
-                    let rect: RECT = if current_target.hwnd != 0 {
-                        game::target_rect(&current_target)
-                    } else {
-                        game::highlighted_rect(0)
-                    };
-                    let w = (rect.right - rect.left).max(2) as u32;
-                    let h = (rect.bottom - rect.top).max(2) as u32;
-                    let (nw, nh) = crate::capture_mode::output_size(w, h, &mode);
-                    // Rebuild capture first so the replacement encoder receives the new
-                    // target's D3D11 device manager, not the previous game's adapter.
+                    // Start the new capture session and acquire its real first frame before
+                    // enumerating/probing a replacement encoder. DWM window bounds can include
+                    // invisible borders and are not a reliable encoder size.
                     capture = Self::open_replay_capture(&current_target, &s, &mode);
+                    let target_first_frame = match capture.grab() {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            crate::log::error(format!(
+                                "Replay target changed but its first capture frame failed: {error:#}"
+                            ));
+                            crate::sync::lock(&buffer).clear();
+                            self.stop_replay_buffer();
+                            self.set_status(
+                                "Replay stopped because the new target did not provide a capture frame",
+                            );
+                            return;
+                        }
+                    };
+                    let (nw, nh) = crate::encoder::enc_size(
+                        target_first_frame.width,
+                        target_first_frame.height,
+                        0,
+                        0,
+                    );
+                    crate::log::info(format!(
+                        "Replay target changed: first real frame is {}x{}; rebuilding encoder at {}x{}",
+                        target_first_frame.width, target_first_frame.height, nw, nh
+                    ));
                     let target_d3d_device = capture.d3d_device();
                     // A target switch is a new media timeline even when the new target has
                     // identical dimensions. Recreate BOTH encoders unconditionally so delayed
@@ -1411,6 +1427,9 @@ impl Engine {
                         );
                         return;
                     }
+                    // Reuse the frame acquired before encoder creation; do not capture a
+                    // second frame or recreate the WGC pool for the same target.
+                    pending_initial_frame = Some(target_first_frame);
                     // A changed target gets a fresh first-frame deadline.
                     first_capture = true;
                     *crate::sync::lock(&self.replay_target) = Some(current_target.clone());
