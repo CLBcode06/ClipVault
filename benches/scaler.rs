@@ -13,7 +13,7 @@ mod capture {
 #[allow(dead_code, clippy::all)]
 #[path = "../src/capture_mode.rs"]
 mod capture_mode;
-#[allow(dead_code, clippy::all)]
+#[allow(dead_code, unused_imports, clippy::all)]
 #[path = "../src/models.rs"]
 mod models;
 
