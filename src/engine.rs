@@ -462,13 +462,18 @@ impl Engine {
         let prefer_h264 = s.encoder != "H.265";
         let bitrate = s.mode_bitrate_bps(&mode);
         let audio_bitrate = 24_000u32 * 8;
-        // Try the v0.3.0 continuous-encoding path first: it needs a working encoder up front.
-        // Any failure falls back to the proven JPEG replay buffer so F8 keeps working.
-        let encoded = (|| -> Result<(VideoEncoder, AudioEncoder)> {
-            let ve = VideoEncoder::new(out_w, out_h, nominal_fps, bitrate, prefer_h264)?;
-            let ae = AudioEncoder::new(audio_bitrate)?;
-            Ok((ve, ae))
-        })();
+        // The continuous replay ring currently stores H.264 access units only. When the
+        // user selects H.265, use the JPEG ring so the F8 save encoder can honor that choice
+        // instead of silently writing H.264.
+        let encoded = if prefer_h264 {
+            (|| -> Result<(VideoEncoder, AudioEncoder)> {
+                let ve = VideoEncoder::new(out_w, out_h, nominal_fps, bitrate, true)?;
+                let ae = AudioEncoder::new(audio_bitrate)?;
+                Ok((ve, ae))
+            })()
+        } else {
+            Err(anyhow!("H.265 replay uses the JPEG buffer so F8 can encode HEVC"))
+        };
         match encoded {
             Ok((video_enc, audio_enc)) if video_enc.is_hardware() => {
                 crate::log::info(format!(
