@@ -2631,7 +2631,7 @@ fn load_video_thumb(path: &Path) -> Option<Thumb> {
     Some(Thumb {
         width: frame.width,
         height: frame.height,
-        pixels: frame.bgra,
+        pixels: frame.bgra.clone(),
     })
 }
 static THUMB_QUEUE: std::sync::Mutex<Vec<(String, Option<Thumb>)>> =
