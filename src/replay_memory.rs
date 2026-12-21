@@ -15,7 +15,7 @@
 //!   JPEG quality and the configured replay duration are unchanged; only the oldest pairs are
 //!   evicted early when the budget is reached.
 //! - NOT counted: container/vector spare capacity, the replay buffer's reusable JPEG RGB
-//!   conversion scratch capacity, one decoded BGRA frame and other Media Foundation encoder
+//!   conversion scratch and one recycled JPEG output vector capacity, one decoded BGRA frame and other Media Foundation encoder
 //!   buffers while a clip is saved, capture-side CPU/GPU buffers, and the rest of the process.
 //!   The budget is a replay payload budget, not a process RAM cap.
 //! - The accounting is lock-free (atomics) so the capture worker and the save thread never block
