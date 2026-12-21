@@ -271,6 +271,10 @@ impl Engine {
                 self.replay_disallowed_since_ms
                     .store(now.max(1), Ordering::Release);
             } else if now.saturating_sub(since) >= 15_000 {
+                crate::log::warn(format!(
+                    "Replay buffer stopped after 15s without an eligible foreground target (title='{}', process='{}', hwnd={:#x})",
+                    target.title, target.process, target.hwnd
+                ));
                 self.stop_replay_buffer();
             }
         } else {
@@ -1091,7 +1095,8 @@ impl Engine {
                 let fresh = crate::sync::lock(&self.target).clone();
                 if self.replay_allowed_for(&fresh)
                     && !fresh.title.is_empty()
-                    && (fresh.hwnd != current_target.hwnd || fresh.title != current_target.title)
+                    && (fresh.hwnd != current_target.hwnd
+                        || !fresh.process.eq_ignore_ascii_case(&current_target.process))
                 {
                     current_target = fresh;
                     // Reset encoders + buffer on target/size change.
@@ -1686,9 +1691,20 @@ impl Engine {
                     let has_key = buf.has_keyframe();
                     let secs = buf.current_seconds();
                     if frames < 2 || !has_key {
+                        crate::log::warn(format!(
+                            "F8 rejected: encoded replay not ready (video_samples={frames}, keyframes={}, buffered={secs:.2}s)",
+                            buf.keyframe_count()
+                        ));
                         Err(secs)
                     } else {
-                        Ok(buf.drain())
+                        let drain = buf.drain();
+                        if drain.video.is_empty() {
+                            crate::log::error(format!(
+                                "F8 drain failed: replay ring could not reserve its copy (video_samples={frames}, keyframes={}, buffered={secs:.2}s)",
+                                buf.keyframe_count()
+                            ));
+                        }
+                        Ok(drain)
                     }
                 }
                 None => {
