@@ -248,6 +248,7 @@ pub struct PlayerCore {
     pub playing: bool,
     pub ended: bool,
     pub frame: Option<VideoFrame>,
+    frame_generation: usize,
     pub muted: bool,
     pub has_audio: bool,
     pub audio_error: Option<String>,
@@ -386,6 +387,7 @@ impl PlayerCore {
             playing: false,
             ended: false,
             frame: None,
+            frame_generation: 0,
             muted: false,
             has_audio,
             audio_error,
@@ -442,6 +444,8 @@ impl PlayerCore {
                             self.width = frame.width;
                             self.height = frame.height;
                             self.frame = Some(frame);
+                        self.frame_generation = self.frame_generation.wrapping_add(1);
+                            self.frame_generation = self.frame_generation.wrapping_add(1);
                             self.current_time = self.current_time.max(fts);
                         } else {
                             let mt = self.video.GetCurrentMediaType(VIDEO_STREAM);
@@ -806,7 +810,7 @@ impl ClipPlayer {
                                      frame: &mut Option<std::sync::Arc<VideoFrame>>,
                                      frame_ptr: &mut usize| {
                     if let Some(current) = core.frame.as_ref() {
-                        let ptr = current.bgra.as_ptr() as usize;
+                        let ptr = core.frame_generation;
                         if ptr != *frame_ptr {
                             *frame = Some(std::sync::Arc::new(current.clone()));
                             *frame_ptr = ptr;
