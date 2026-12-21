@@ -1294,7 +1294,7 @@ pub fn mux_encoded_to_mp4(
     audio_type: Option<&IMFMediaType>,
     fps: u32,
 ) -> Result<()> {
-    mux_encoded_to_mp4_with_progress(out_path, drain, video_type, audio_type, fps, |_| {})
+    mux_encoded_to_mp4_with_progress(out_path, drain, video_type, audio_type, fps, &mut |_| {})
 }
 
 fn mux_encoded_to_mp4_with_progress<F>(
