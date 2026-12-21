@@ -2129,58 +2129,32 @@ impl Engine {
                     drain.accounted_bytes()
                 ));
                 let save_started = std::time::Instant::now();
-                crate::log::info("F8 save: direct MP4 writer started");
-                let direct_progress_engine = engine.clone();
-                let direct_result = crate::mp4_writer::write_encoded_drain(
+                // Use the Media Foundation sink-writer path for replay clips. The custom
+                // sample-table writer can produce files that Windows Media Player accepts
+                // but Media Foundation's SourceReader renders with corrupted scanlines.
+                // Keep the encoded samples (no frame re-encode), but let MF author the MP4.
+                crate::log::info("F8 save: Media Foundation MP4 mux started");
+                let mux_progress_engine = engine.clone();
+                let result = crate::live_encode::mux_drain_to_mp4_with_progress(
                     &out_path,
                     &drain,
+                    bitrate,
+                    fps,
                     move |percent| {
-                        let previous = direct_progress_engine
+                        let previous = mux_progress_engine
                             .replay_save_progress
                             .swap(percent as u64, Ordering::Relaxed);
                         if previous != percent as u64 {
-                            direct_progress_engine.post_refresh();
+                            mux_progress_engine.post_refresh();
                         }
                     },
                 );
-                let result = match direct_result {
-                    Ok(()) => {
-                        crate::log::info(format!(
-                            "F8 save: direct MP4 write complete in {:.2}s",
-                            save_started.elapsed().as_secs_f64()
-                        ));
-                        Ok(())
-                    }
-                    Err(direct_error) => {
-                        crate::log::warn(format!(
-                            "F8 save: direct MP4 writer declined this stream; falling back to Media Foundation remux: {direct_error:#}"
-                        ));
-                        let _ = std::fs::remove_file(&out_path);
-                        let fallback_started = std::time::Instant::now();
-                        let fallback_progress_engine = engine.clone();
-                        let fallback = crate::live_encode::mux_drain_to_mp4_with_progress(
-                            &out_path,
-                            &drain,
-                            bitrate,
-                            fps,
-                            move |percent| {
-                                let previous = fallback_progress_engine
-                                    .replay_save_progress
-                                    .swap(percent as u64, Ordering::Relaxed);
-                                if previous != percent as u64 {
-                                    fallback_progress_engine.post_refresh();
-                                }
-                            },
-                        );
-                        if fallback.is_ok() {
-                            crate::log::info(format!(
-                                "F8 save: Media Foundation fallback remux completed in {:.2}s",
-                                fallback_started.elapsed().as_secs_f64()
-                            ));
-                        }
-                        fallback
-                    }
-                };
+                if result.is_ok() {
+                    crate::log::info(format!(
+                        "F8 save: Media Foundation MP4 mux completed in {:.2}s",
+                        save_started.elapsed().as_secs_f64()
+                    ));
+                }
                 match result {
                     Ok(()) => {
                         engine.replay_save_progress.store(99, Ordering::Relaxed);
