@@ -743,10 +743,15 @@ impl Engine {
         crate::log::info(format!(
             "Replay startup: encoder dimensions derived from first captured frame: {out_w}x{out_h}"
         ));
-        if !self.replay_allowed_for(&self.active_target()) {
-            crate::log::info(
-                "Replay startup cancelled: foreground target changed during capture preflight",
-            );
+        let current_target = self.active_target();
+        if !self.replay_allowed_for(&current_target)
+            || current_target.hwnd != target.hwnd
+            || !current_target.process.eq_ignore_ascii_case(&target.process)
+        {
+            crate::log::info(format!(
+                "Replay startup cancelled after first-frame preflight: target identity changed (initial hwnd={:#x}, process='{}'; current hwnd={:#x}, process='{}')",
+                target.hwnd, target.process, current_target.hwnd, current_target.process
+            ));
             return;
         }
         *crate::sync::lock(&self.replay_candidate) = None;
@@ -791,10 +796,18 @@ impl Engine {
         };
         // F9 or a settings save may have invalidated this initialisation while the
         // hardware encoder was being created. Never publish a buffer built from stale settings.
+        let current_target = self.active_target();
         if self.recording_starting.load(Ordering::Acquire)
             || crate::sync::lock(&self.recording).is_some()
             || self.replay_settings_generation.load(Ordering::Acquire) != settings_generation
+            || !self.replay_allowed_for(&current_target)
+            || current_target.hwnd != target.hwnd
+            || !current_target.process.eq_ignore_ascii_case(&target.process)
         {
+            crate::log::info(format!(
+                "Replay startup cancelled after encoder initialisation: recording/settings/foreground target changed (initial hwnd={:#x}, process='{}'; current hwnd={:#x}, process='{}')",
+                target.hwnd, target.process, current_target.hwnd, current_target.process
+            ));
             return;
         }
         match encoded {
