@@ -33,6 +33,7 @@ use windows::Win32::Graphics::Gdi::{
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
@@ -273,6 +274,23 @@ fn wgc_frame_matches_pool(
     pool_size == desired && frame_w == desired.0 && frame_h == desired.1
 }
 
+/// Keeps the replay worker's COM MTA alive for the lifetime of its WinRT capture objects.
+struct WgcComApartment;
+
+impl WgcComApartment {
+    fn initialize() -> Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .context("Could not initialise the replay worker's COM MTA for Windows Graphics Capture")?;
+        Ok(Self)
+    }
+}
+
+impl Drop for WgcComApartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
 pub struct WgcCapture {
     pub device: GraphicsDevice,
     pool: Direct3D11CaptureFramePool,
@@ -287,16 +305,27 @@ pub struct WgcCapture {
     has_captured_frame: bool,
     /// Optional output size/scaling applied to every grabbed frame.
     pub output: Option<FrameOutput>,
+    /// Must be dropped after the WinRT capture objects above it.
+    _com_apartment: WgcComApartment,
 }
 
 impl WgcCapture {
     pub fn new(hwnd: isize, width: u32, height: u32, gpu: &str, cursor: bool) -> Result<Self> {
+        // This constructor runs on the replay worker, not the UI thread. WinRT interop still
+        // requires COM initialisation on that worker; keep the MTA alive until the capture
+        // session, frame pool and device have all been released.
+        let com_apartment = WgcComApartment::initialize()?;
+        crate::log::info("WGC init: replay worker COM MTA ready");
         let device = create_graphics_device(gpu)?;
+        crate::log::info("WGC init: D3D11/WinRT device ready");
         unsafe {
+            crate::log::info("WGC init: creating GraphicsCaptureItem interop factory");
             let factory: IGraphicsCaptureItemInterop =
                 windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
                     .context("WGC interop factory")?;
+            crate::log::info("WGC init: interop factory ready; creating capture item");
             let item: GraphicsCaptureItem = factory.CreateForWindow(HWND(hwnd as *mut _))?;
+            crate::log::info("WGC init: capture item ready; creating frame pool");
             let raw = item.Size()?;
             let size = SizeInt32 {
                 Width: raw.Width,
@@ -313,10 +342,13 @@ impl WgcCapture {
                     Height: h as i32,
                 },
             )?;
+            crate::log::info("WGC init: frame pool ready; creating capture session");
             let session = pool.CreateCaptureSession(&item)?;
+            crate::log::info("WGC init: capture session ready; starting capture");
             let _ = session.SetIsCursorCaptureEnabled(cursor);
             let _ = session.SetIsBorderRequired(false);
             session.StartCapture()?;
+            crate::log::info("WGC init: capture started successfully");
             Ok(Self {
                 device,
                 pool,
@@ -327,6 +359,7 @@ impl WgcCapture {
                 height: h,
                 has_captured_frame: false,
                 output: None,
+                _com_apartment: com_apartment,
             })
         }
     }
