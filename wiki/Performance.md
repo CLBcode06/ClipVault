@@ -3,12 +3,12 @@
 The process measurements below were taken on the **0.4.0-beta.1** Windows 11 x64 release build
 with a 1920×1080 desktop target, replay at 15 fps and recording at 60 fps. Working set and private
 memory are process counters, not GPU memory or total system memory. No new full-process benchmark
-has been recorded for 0.5.1; the 0.4.0-beta.1 figures remain the closest measured process baseline
+has been recorded for 0.6.0; the 0.4.0-beta.1 figures remain the closest measured process baseline
 and are indicative. Historical figures from earlier sessions are labelled as such.
 
 ## Adaptive replay memory (0.5.0+)
 
-0.5.0 introduced, and 0.5.1 retains, an adaptive replay payload budget replacing the fixed
+0.5.0 introduced, and 0.5.1/0.6.0 retain, an adaptive replay payload budget replacing the fixed
 **96 MiB** budget used by 0.4.x. It is computed once at application startup from Windows
 `GlobalMemoryStatusEx`:
 
@@ -26,22 +26,26 @@ fallback = 256 MiB if GlobalMemoryStatusEx fails
   session.
 - Other memory (capture buffers, temporary JPEG/encoder buffers, reusable RGB scratch and the
   recycled JPEG vector's spare capacity, decoded frames, Media Foundation encoder buffers, GPU
-  resources and the dashboard) sits outside the account.
+  resources and the dashboard) sits outside the account. In 0.6.0, debug builds assert on
+  replay-memory over-release, Settings uses the active encoded bitrate + 192 kbps AAC estimate
+  when the encoded ring is running, and audio/JPEG hot paths retain/recycle capacity. No new
+  end-to-end process memory benchmark is claimed for 0.6.0.
 
-No end-to-end 0.5.1 or 0.5.2 process memory benchmark is claimed here. The 0.4.x benchmark figures below
+No end-to-end 0.5.1, 0.5.2 or 0.6.0 process memory benchmark is claimed here. The 0.4.x benchmark figures below
 were measured with the old fixed payload budget and should not be read as measurements of the
 adaptive-budget build.
 
-## CPU scaler microbenchmark (0.5.2 development)
+## CPU scaler microbenchmark (0.6.0)
 
 Run `cargo bench --bench scaler` on Windows to measure the CPU bilinear scaler using a synthetic
-1920×1080 BGRA source rendered to 1080p, 1440p and 4K. The benchmark reports median-independent
-per-run milliseconds per frame and output megapixels per second; Windows CI runs it after the
-unit tests and prints the measurements in the workflow log. It measures only the scaler function,
-not capture, encoding, GPU transfer, full-process memory or end-to-end gameplay. The current
-implementation uses f32 interpolation and precomputed horizontal/vertical coordinate maps.
-GPU scaling remains unimplemented and requires a separate Direct3D video-processor/shader
-investigation and image-quality validation before it can be considered.
+1920×1080 BGRA source rendered to 1080p, 1440p and 4K. The benchmark reports per-run milliseconds
+per frame and output megapixels per second (`benches/scaler.rs`, registered in `Cargo.toml`);
+Windows CI runs it after the unit tests and prints the measurements in the workflow log. It has
+no pass/fail threshold and measures only the scaler function, not capture, encoding, GPU transfer,
+full-process memory or end-to-end gameplay. The implementation uses f32 interpolation and
+precomputed horizontal/vertical coordinate maps. GPU scaling remains unimplemented and requires a
+separate Direct3D video-processor/shader investigation and image-quality validation before it can
+be considered.
 
 ## 0.4.0-beta.1 measured benchmark (historical baseline)
 
@@ -99,7 +103,7 @@ The `docs/memory-benchmarks.md` phase measured the JPEG + PCM replay path on the
 - 4K: optimized 29 frames / 1.9 s; earlier 59 frames / 3.9 s.
 - In that historical 0.1.x–0.4.x benchmark phase the hard budget was **96 MiB** (formerly
   192 MiB) and included audio PCM. That was a replay payload budget, not a total process RAM cap;
-  it is not used by 0.5.0 or 0.5.1.
+  it is not used by 0.5.0 or later.
 - Earlier 1080p process runs reported ~85 MB replay-fill working set, ~180 MB F8 peak working set,
   and ~185–203 MB F9 peak working set.
 - Replay-memory allocation benchmark (0.4.0 source, release profile, 300 chunks): drain baseline
@@ -110,28 +114,35 @@ The `docs/memory-benchmarks.md` phase measured the JPEG + PCM replay path on the
 
 ## Why the numbers look like this
 
-- **Replay buffer memory (0.5.0/0.5.1)**: on the JPEG fallback path, buffered frames are JPEG-encoded
+- **Replay buffer memory (0.5.0+)**: on the JPEG fallback path, buffered frames are JPEG-encoded
   (WIC) on capture and decoded one frame at a time while encoding a clip; audio is kept as 16-bit
-  PCM. With a hardware H.264 encoder, the replay ring continuously stores encoded H.264/AAC access
-  units instead. The adaptive payload budget (shared by the live buffer and F8 save jobs, counting
-  video payload and audio, enforced by atomic reservation) evicts the oldest data if the
-  configured clip length would exceed it. Temporary capture/encode buffers, GPU resources and
-  encoder working memory sit outside that budget. Selecting H.265 for F8 uses this JPEG + PCM\n  ring and prefers HEVC when encoding the saved clip (falling back to H.264).
+  PCM. With Auto/H.264, the replay ring continuously stores encoded H.264/AAC access units
+  (hardware preferred, continuous software H.264 fallback accepted with a higher-CPU warning);
+  F8 writes those samples through the native MP4 writer (`src/mp4_writer.rs`) with Media
+  Foundation mux fallback instead of re-encoding. The adaptive payload budget (shared by the live
+  buffer and F8 save jobs, counting video payload and audio, enforced by atomic reservation)
+  evicts the oldest data if the configured clip length would exceed it. Temporary capture/encode
+  buffers, reusable JPEG scratch, one recycled compressed JPEG output, GPU resources and encoder
+  working memory sit outside that budget. Selecting H.265 for F8 uses the JPEG + PCM ring and
+  prefers HEVC when encoding the saved clip (falling back to H.264).
 - **Capture paths**: Desktop Duplication crops directly out of the mapped staging texture without
   a full-desktop CPU copy; WGC copies the frame texture directly into the staging texture.
 - **Screenshots**: lossless PNG with zlib deflate and adaptive row filters (instead of stored
   uncompressed blocks), about an 80× size reduction at 4K in the older measurements.
-- **Bounded encoder memory**: the Media Foundation sink writer runs with its normal throttling, so
-  `WriteSample` waits for the encoder instead of queueing unbounded uncompressed frames.
+- **Bounded encoder memory**: live-recording sink writer runs with its normal throttling, so
+  `WriteSample` waits for the encoder instead of queueing unbounded uncompressed frames. Replay
+  encode and replay mux paths disable sink-writer throttling to reduce save latency; replay payload
+  memory remains governed by the adaptive budget.
 - **Wall-clock timestamps**: live recording timestamps frames and audio from the wall clock, so
-  clip duration matches real time even when encoding runs slower than the target FPS. In 0.5.0
-  and 0.5.1 the encoded replay ring also uses capture-clock timestamps and paces from the start
-  of the capture/encode cycle; target changes reset both video and audio encoders.
+  clip duration matches real time even when encoding runs slower than the target FPS. The encoded
+  replay ring uses capture-clock timestamps (timestamps are taken after capture returns), paces
+  from the start of the capture/encode cycle, and resets both encoders on target changes.
 - **Codec preference**: H.264 is preferred unless H.265 is selected in Settings. Live
   recording tries the preferred codec and falls back to the other if setup fails. The continuous
-  replay ring uses hardware H.264 and falls back to JPEG + PCM when hardware H.264 is unavailable;
-  F8 with H.265 selected uses JPEG + PCM buffering and prefers HEVC at save time with H.264
-  fallback.
+  replay ring probes hardware H.264 first and accepts a continuous software H.264 fallback at
+  startup/target changes (higher-CPU warning); resize/recovery replacements require hardware and
+  stop replay otherwise. F8 with H.265 selected uses JPEG + PCM buffering and prefers HEVC at save
+  time with H.264 fallback; there is no continuous HEVC ring.
 - **Encoder alignment and resolution**: `enc_size` keeps the full captured frame and pads odd
   dimensions up to even (no 16-pixel cropping); 1080p encodes at exactly 1920x1080. Resolution
   presets always fit/letterbox into the exact selected dimensions while preserving aspect ratio;
@@ -139,11 +150,21 @@ The `docs/memory-benchmarks.md` phase measured the JPEG + PCM replay path on the
 - **DPI awareness and worker isolation**: per-monitor DPI awareness keeps window/screen/WGC sizes
   in physical pixels. Audio capture moves to a dedicated worker with bounded queues, JPEG replay
   compression moves to a bounded worker, and WGC polling is non-blocking after the first frame.
-- **Built-in player (0.5.1 playback-side)**: decoding and conversion run on the background
-  `clipvault-player-decode` worker; decoded frames are presented directly instead of repainting
-  the dashboard, and the dedicated `clipvault-audio-play` thread bounds queued PCM to roughly four
-  blocks / under 85 ms. Silent hover previews open video-only. These playback changes do not by
-  themselves prove F8 recording-side A/V sync is fixed.\n- **Known limits**: the adaptive budget is not process RAM; high-resolution/high-entropy footage\n  can hold a shorter window than Clip length, especially on a busy/low-memory machine. Replay\n  implementation fixes for #38, #39, #40, #44, #47 and #49 are included in 0.5.1, but **#37**\n  (capture A/V sync: initial encoded-replay audio chunk overlap and real-game 60/144 FPS\n  validation) and **#48** (15-second grace period and Mark as game exist, but no first-run prompt\n  and unknown games remain gated by default) remain open.
+- **Built-in player (0.5.1+/0.6.0 playback-side)**: decoding and conversion run on the background
+  `clipvault-player-decode` worker; decoded frames are presented directly with coalesced
+  notifications instead of repainting the dashboard, RGB32 uses `IMF2DBuffer::Lock2D` with signed
+  pitch when available plus a contiguous fallback, and the dedicated `clipvault-audio-play` thread
+  bounds queued PCM to roughly four blocks / under 85 ms. Silent poster/thumbnail previews open
+  video-only; automatic hover-video preview decoding is disabled in 0.6.0. These playback changes
+  do not by themselves prove F8 recording-side A/V sync is fixed.
+- **Known limits**: the adaptive budget is not process RAM; high-resolution/high-entropy footage
+  can hold a shorter window than Clip length, especially on a busy/low-memory machine. Replay
+  implementation fixes for #38, #39, #40, #44, #47 and #49 are included in the branch, and 0.6.0
+  adds replay timing/alignment improvements, but **#37** (real-game capture A/V sync validation at
+  60/144 FPS across hardware) remains open. **#48** has the 15-second grace period, **Mark as
+  game** and schema v7 game-only upgrade default implemented, but no first-run prompt and unknown
+  games remain gated until marked or **Clip on any target** is enabled. The CPU scaler benchmark
+  measures only `render_frame`, and no end-to-end 0.6.0 process memory benchmark is claimed.
 
 ## Before vs after (historical same-machine comparison)
 

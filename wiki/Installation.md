@@ -2,15 +2,15 @@
 
 ## From a release (recommended)
 
-Download the v0.5.1 release from [GitHub Releases](https://github.com/CLBcode06/ClipVault/releases/tag/v0.5.1).
+Download the v0.6.0 release from [GitHub Releases](https://github.com/CLBcode06/ClipVault/releases/tag/v0.6.0).
 
 ### Windows installer
 
-1. Download `ClipVault-0.5.1-Setup-x64.exe` and `ClipVault-0.5.1-Setup-x64.exe.sha256` from the release page.
+1. Download `ClipVault-0.6.0-Setup-x64.exe` and `ClipVault-0.6.0-Setup-x64.exe.sha256` from the release page.
 2. Verify the installer SHA-256 against the published `.exe.sha256` file:
    ```powershell
-   Get-FileHash .\ClipVault-0.5.1-Setup-x64.exe -Algorithm SHA256
-   Get-Content .\ClipVault-0.5.1-Setup-x64.exe.sha256
+   Get-FileHash .\ClipVault-0.6.0-Setup-x64.exe -Algorithm SHA256
+   Get-Content .\ClipVault-0.6.0-Setup-x64.exe.sha256
    ```
 3. Run the installer. It is Windows x64, per-user, and does **not** require administrator
    privileges. It installs to `%LOCALAPPDATA%\Programs\ClipVault`, creates a Start Menu shortcut,
@@ -25,10 +25,10 @@ that per-user registration.
 
 ### Portable ZIP
 
-1. Download `ClipVault-0.5.1-win64.zip` and `ClipVault-0.5.1-win64.zip.sha256`.
+1. Download `ClipVault-0.6.0-win64.zip` and `ClipVault-0.6.0-win64.zip.sha256`.
 2. Verify the ZIP and executable checksums before running:
    ```powershell
-   Get-FileHash .\ClipVault-0.5.1-win64.zip -Algorithm SHA256
+   Get-FileHash .\ClipVault-0.6.0-win64.zip -Algorithm SHA256
    Get-FileHash .\ClipVault.exe -Algorithm SHA256
    ```
    Compare the ZIP hash with the `.sha256` file, and the executable hash with `SHA256SUMS.txt`
@@ -69,11 +69,12 @@ installer and portable executables are expected to be **unsigned**. Even when th
 workflow. Check Properties > Digital Signatures, or run:
 
 ```powershell
-Get-AuthenticodeSignature .\ClipVault-0.5.1-Setup-x64.exe
+Get-AuthenticodeSignature .\ClipVault-0.6.0-Setup-x64.exe
 Get-AuthenticodeSignature .\ClipVault.exe
 ```
 
-Unsigned builds can trigger SmartScreen or Microsoft Defender warnings. Verify both published `.sha256` sidecars (and `SHA256SUMS.txt` inside the portable ZIP), and
+No signing certificate secrets are configured for v0.6.0, so both the portable executable and the
+installer are expected to be unsigned. Unsigned builds can trigger SmartScreen or Microsoft Defender warnings. Verify both published `.sha256` sidecars (and `SHA256SUMS.txt` inside the portable ZIP), and
 see [Windows release trust](https://github.com/CLBcode06/ClipVault/blob/main/docs/WINDOWS_RELEASE_TRUST.md)
 in the source repository for false-positive submission guidance. Do not disable Defender as a
 workaround.
@@ -104,7 +105,7 @@ ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>] [--version] [
 | Flag | Meaning |
 | --- | --- |
 | `--root <folder>` | Use a specific library folder for this run and remember it as the default. |
-| `--self-test` | Intended to run an end-to-end check (screenshot, recording with audio, replay clip, player playback/seek); see the known self-test limitation on [Building and Testing](Building-and-Testing). |
+| `--self-test` | Runs an end-to-end check (screenshot, short F9 recording started/stopped with a new-clip check, encoder diagnostics, audio probes, F8 replay clip with wall-clock duration check, and in-app player playback/seek); it needs a real desktop/audio environment. See [Building and Testing](Building-and-Testing). |
 | `--probe <clip.mp4>` | Open a clip with the in-app player decoder and print its duration, size, and audio status. |
 | `--version` / `--help` | Print the version or usage text. |
 

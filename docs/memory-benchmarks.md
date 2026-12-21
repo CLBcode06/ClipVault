@@ -2,9 +2,16 @@
 
 > Historical baseline note: the measurements below were taken with the fixed 96 MiB (and earlier
 > 192 MiB) replay payload budgets used before v0.5.0. ClipVault 0.5.0 introduced the adaptive budget
-that 0.5.1 continues to use, replacing that default with
+> that 0.5.1 and 0.6.0 continue to use, replacing that default with
 > an adaptive 64 MiB–1 GiB budget (256 MiB fallback); these figures are retained as historical
 > evaluation data, not as a description of the current default.
+>
+> 0.6.0 additions relevant to memory accounting: the encoded replay ring can estimate its window
+> from the active encoded H.264 bitrate plus the 192 kbps AAC track, the JPEG path recycles one
+> compressed output allocation and retains a reusable RGB conversion scratch buffer (both outside
+> the payload account), audio hot paths retain capacity, and debug builds assert on replay-memory
+> over-release. No new end-to-end process memory benchmark is claimed for 0.6.0; the new CPU scaler
+> benchmark in `benches/scaler.rs` measures only `render_frame` throughput at 1080p/1440p/4K.
 
 Measurements on Windows 11 x64 (1920x1080 display session), release builds:
 - **baseline**: `v0.1.2` (`dc7f91f`)
