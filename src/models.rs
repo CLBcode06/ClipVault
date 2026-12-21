@@ -352,9 +352,8 @@ mod tests {
 
     #[test]
     fn schema_five_migrates_to_windows_graphics_capture() {
-        let old: Settings = serde_json::from_str(
-            r#"{ "schema_version": 5, "direct_capture": false }"#
-        ).unwrap();
+        let old: Settings =
+            serde_json::from_str(r#"{ "schema_version": 5, "direct_capture": false }"#).unwrap();
         let migrated = old.sanitized();
         assert_eq!(migrated.schema_version, 6);
         assert!(migrated.direct_capture);
@@ -362,9 +361,8 @@ mod tests {
 
     #[test]
     fn schema_six_preserves_explicit_capture_choice() {
-        let configured: Settings = serde_json::from_str(
-            r#"{ "schema_version": 6, "direct_capture": false }"#
-        ).unwrap();
+        let configured: Settings =
+            serde_json::from_str(r#"{ "schema_version": 6, "direct_capture": false }"#).unwrap();
         let configured = configured.sanitized();
         assert!(!configured.direct_capture);
     }
