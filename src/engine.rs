@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 /// Releases the single-save permit even if a replay save worker exits by unwinding.
 struct ReplaySaveGuard(Arc<Engine>);
@@ -233,6 +234,21 @@ impl Engine {
         {
             // Live recording owns the capture pipeline; the replay buffer stays paused.
             return;
+        }
+        // A closed game window is not an ordinary focus change. Stop the replay
+        // session as soon as Windows reports that its capture HWND no longer exists.
+        // This runs on the background target-sync worker, never the UI thread.
+        let replay_target = crate::sync::lock(&self.replay_target).clone();
+        if let Some(target) = replay_target.filter(|target| target.hwnd != 0) {
+            let hwnd = HWND(target.hwnd as *mut _);
+            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                crate::log::warn(format!(
+                    "Replay target window was destroyed (title='{}', process='{}', hwnd={:#x}); stopping replay immediately",
+                    target.title, target.process, target.hwnd
+                ));
+                self.stop_replay_buffer();
+                return;
+            }
         }
         let target = crate::sync::lock(&self.target).clone();
         let allowed = self.replay_allowed_for(&target);
