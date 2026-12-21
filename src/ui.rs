@@ -403,6 +403,69 @@ fn draw_bgra_frame(hdc: HDC, x: i32, y: i32, w: i32, h: i32, bgra: &[u8], src_w:
         );
     }
 }
+
+/// Present only the newest player frame directly to the window. The dashboard is retained
+/// between frames; rebuilding its cards, text, hit targets and rounded shapes at video rate
+/// was starving presentation even though StretchDIBits itself was fast.
+fn present_player_frame(st: &mut AppState, hwnd: HWND) {
+    let Some((id, ps)) = st.player.as_mut() else { return };
+    if st.selected.as_deref() != Some(id.as_str()) {
+        return;
+    }
+    let Some(frame) = ps.player.frame.clone() else { return };
+    unsafe {
+        let mut client = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_err() {
+            return;
+        }
+        let (w, h) = (client.width_r(), client.height_r());
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let scale = (w as f32 / 1320.0).min(h as f32 / 860.0).clamp(0.70, 1.30);
+        let sc = |v: i32| (v as f32 * scale).round() as i32;
+        let modal_w = (w - sc(80)).min(sc(1080));
+        let modal_h = (h - sc(70)).min(sc(780));
+        let viewer_h = modal_h - sc(142);
+        let controls_h = sc(78);
+        let stage_h = (viewer_h - controls_h).max(sc(80));
+        let vx = (w - modal_w) / 2 + sc(12);
+        let vy = (h - modal_h) / 2 + sc(12);
+        let vw = modal_w - sc(24);
+        let (iw, ih) = fit_size(
+            frame.width,
+            frame.height,
+            (vw - sc(8)).max(1) as u32,
+            (stage_h - sc(8)).max(1) as u32,
+        );
+        let ix = vx + (vw - iw as i32) / 2;
+        let iy = vy + (stage_h - ih as i32) / 2;
+        let hdc = GetDC(Some(hwnd));
+        if !hdc.is_invalid() {
+            let started = std::time::Instant::now();
+            draw_bgra_frame(hdc, ix, iy, iw as i32, ih as i32, &frame.bgra, frame.width, frame.height);
+            let elapsed = started.elapsed();
+            ps.paint_frames += 1;
+            ps.paint_total += elapsed;
+            ps.paint_max = ps.paint_max.max(elapsed);
+            if ps.paint_window_started.elapsed() >= std::time::Duration::from_secs(5) {
+                let seconds = ps.paint_window_started.elapsed().as_secs_f64().max(0.001);
+                crate::log::info(format!(
+                    "Player GDI diagnostics: {:.1} direct frame presents/s, avg/max StretchDIBits {:.2}/{:.2} ms",
+                    ps.paint_frames as f64 / seconds,
+                    ps.paint_total.as_secs_f64() * 1000.0 / ps.paint_frames.max(1) as f64,
+                    ps.paint_max.as_secs_f64() * 1000.0,
+                ));
+                ps.paint_window_started = std::time::Instant::now();
+                ps.paint_frames = 0;
+                ps.paint_total = std::time::Duration::ZERO;
+                ps.paint_max = std::time::Duration::ZERO;
+            }
+            let _ = ReleaseDC(hwnd, hdc);
+        }
+    }
+}
+
 fn short_date(label: &str) -> String {
     let mut it = label.split_whitespace();
     let date = it.next().unwrap_or("");
@@ -3080,11 +3143,22 @@ unsafe extern "system" fn wnd_proc(
                     changed = true;
                 }
                 if let Some((_, ps)) = st.player.as_mut() {
+                    let previous_frame = ps.player.frame.clone();
                     ps.player.tick();
-                    if ps.player.playing || ps.last_render.elapsed().as_millis() < 500 {
-                        if ps.player.playing {
-                            ps.last_render = std::time::Instant::now();
-                        }
+                    let frame_changed = match (&previous_frame, &ps.player.frame) {
+                        (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+                        (None, Some(_)) => true,
+                        _ => false,
+                    };
+                    if frame_changed {
+                        present_player_frame(st, hwnd);
+                    }
+                    // Playback controls and timestamps need only a modest refresh cadence.
+                    // Video pixels are presented independently above at the decoder cadence.
+                    if ps.player.playing && ps.last_render.elapsed() >= std::time::Duration::from_millis(250) {
+                        ps.last_render = std::time::Instant::now();
+                        changed = true;
+                    } else if !ps.player.playing && ps.last_render.elapsed().as_millis() < 500 {
                         changed = true;
                     }
                 }
