@@ -797,22 +797,13 @@ mod tests {
     fn encoded_replay_warning_uses_encoded_bitrate_instead_of_jpeg_estimate() {
         let budget = 96 * 1024 * 1024;
         let low = mode("15", "native", "native");
-        assert!(replay_budget_warning_for_path(
-            30.0,
-            &low,
-            (1920, 1080),
-            budget,
-            Some(12_000_000),
-        )
-        .is_none());
-        let warning = replay_budget_warning_for_path(
-            30.0,
-            &low,
-            (1920, 1080),
-            budget,
-            Some(40_000_000),
-        )
-        .unwrap();
+        assert!(
+            replay_budget_warning_for_path(30.0, &low, (1920, 1080), budget, Some(12_000_000),)
+                .is_none()
+        );
+        let warning =
+            replay_budget_warning_for_path(30.0, &low, (1920, 1080), budget, Some(40_000_000))
+                .unwrap();
         assert!(warning.contains("encoded H.264"));
     }
 
