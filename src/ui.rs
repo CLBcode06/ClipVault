@@ -85,6 +85,8 @@ const WM_BACKGROUND_POLL_DONE: u32 = WM_APP + 6;
 const WM_CAPTURE_ACCESS_DONE: u32 = WM_APP + 7;
 static BACKGROUND_POLL_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static BACKGROUND_POLL_COUNT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 const TIMER_TICK: usize = 1;
 const HOTKEY_CLIP: i32 = 1;
 const HOTKEY_RECORD: i32 = 2;
@@ -2959,6 +2961,7 @@ fn show_main_window(st: &mut AppState, hwnd: HWND) {
 }
 
 pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
+    crate::log::info("UI startup: entering native window setup");
     unsafe {
         if SetProcessDpiAwarenessContext(
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -2985,6 +2988,7 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
             hIconSm: icon,
         };
         let _ = RegisterClassExW(&class);
+        crate::log::info("UI startup: registering window class and creating dashboard window");
         let hwnd = CreateWindowExW(
             Default::default(),
             CLASS_NAME,
@@ -3028,7 +3032,13 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
             &value as *const _ as *const _,
             4,
         );
+        crate::log::info(format!(
+            "UI startup: dashboard HWND created ({})",
+            hwnd.0 as usize
+        ));
+        crate::log::info("UI startup: constructing dashboard state and initial snapshot");
         let state = Box::new(AppState::new(engine, hwnd));
+        crate::log::info("UI startup: dashboard state ready");
         let ptr = state.as_ref() as *const AppState as isize;
         THREAD_STATE.with(|s| {
             *s.borrow_mut() = Some(state);
@@ -3041,7 +3051,8 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
         let _ = SetTimer(Some(hwnd), TIMER_TICK, 16, None);
         *TRAY_ICON.lock().unwrap() = icon.0 as isize;
         *TRAY_HWND.lock().unwrap() = hwnd.0 as usize as u64;
-        let _tray_ok = tray_add(hwnd, icon.0 as isize);
+        let tray_ok = tray_add(hwnd, icon.0 as isize);
+        crate::log::info(format!("UI startup: tray icon registration complete (success={tray_ok})"));
         with_state(|st| {
             register_hotkeys(st);
             // Show the dashboard immediately. Target discovery and replay startup can
@@ -3108,11 +3119,13 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                 }
             }
         });
+        crate::log::info("UI startup: message pump running");
         let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        crate::log::info("UI shutdown: message pump exited; releasing window resources");
         let _ = KillTimer(Some(hwnd), TIMER_TICK);
         tray_remove(hwnd, icon.0 as isize);
         *TRAY_ICON.lock().unwrap() = 0;
@@ -3191,6 +3204,11 @@ unsafe extern "system" fn wnd_proc(
                         let engine = Arc::clone(&st.engine);
                         let hwnd = st.hwnd.0 as usize;
                         let before = st.snapshot.clone();
+                        let poll_number = BACKGROUND_POLL_COUNT.fetch_add(
+                            1,
+                            std::sync::atomic::Ordering::Relaxed,
+                        ) + 1;
+                        let trace_poll = poll_number == 1 || poll_number % 40 == 0;
                         let spawned = std::thread::Builder::new()
                             .name("clipvault-ui-background-poll".into())
                             .spawn(move || {
@@ -3202,10 +3220,47 @@ unsafe extern "system" fn wnd_proc(
                                     }
                                 }
                                 let _reset = PollReset;
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: begin"
+                                    ));
+                                }
+                                let phase = std::time::Instant::now();
                                 engine.tick();
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: engine tick complete ({:.1} ms)",
+                                        phase.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                let phase = std::time::Instant::now();
                                 engine.refresh_target();
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: target discovery complete ({:.1} ms)",
+                                        phase.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                let phase = std::time::Instant::now();
                                 engine.sync_replay_buffer_with_target();
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: replay sync dispatched ({:.1} ms)",
+                                        phase.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                let phase = std::time::Instant::now();
                                 let snap = engine.snapshot();
+                                if trace_poll {
+                                    crate::log::info(format!(
+                                        "UI background poll #{poll_number}: snapshot complete ({:.1} ms); target='{}' game={} replay={} recording={}",
+                                        phase.elapsed().as_secs_f64() * 1000.0,
+                                        snap.target.title,
+                                        snap.target.is_game,
+                                        snap.replay,
+                                        snap.recording
+                                    ));
+                                }
                                 let changed = (
                                     snap.target.title,
                                     snap.target.process,
