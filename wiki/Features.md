@@ -23,7 +23,7 @@ menu's **Save clip**) saves what just happened, not the next N seconds.
   and is not a cap on total process RAM. High-resolution/high-entropy footage can therefore hold
   a shorter window than the configured F8 length.
 - Replay resolution is independently configurable (Native, 720p, 1080p, 1440p, 4K) and is scaled
-  only when **Fit** is selected.
+  for every preset, preserving aspect ratio with letterboxing; Native keeps the source size.
 
 ## Live recording (F9)
 
@@ -130,7 +130,7 @@ Thumbnails and posters are generated in the background via WIC.
   the limit is enforced; starred (favorite) items are protected.
 - **F8 replay length** (5–300 seconds), independent F8/F9 frame rates and resolutions,
   **Hover preview FPS** (10/15/30), resolution presets (720p/1080p/1440p/4K, Native by default)
-  with keep-native/fit scaling, recommended or custom bitrate (2–200 Mbps), and quality presets
+  with automatic preset fitting or Native size, recommended or custom bitrate (2–200 Mbps), and quality presets
   (**Low** 0.5×, **Medium** 0.75×, **High** 1×, **Ultra** 1.5× encoder bitrate).
 - **Settings schema version 4** migrates older settings files while preserving their existing
   options. Close to system tray defaults off for new installs and on for migrated older schemas;
@@ -143,7 +143,7 @@ Thumbnails and posters are generated in the background via WIC.
 
 - Separate microphone and system-audio tracks.
 - Trimming, in/out-point editing, or per-game capture profiles.
-- Continuous H.265 replay (the encoded replay ring is H.264; H.265 preference applies to live
+- Continuous H.265 replay (the encoded replay ring is H.264; when H.265 is selected, F8 uses JPEG buffering and HEVC encoding
   recording where supported).
 - AI features, automatic event clipping, cloud uploads, sharing, accounts, social features, or
   mobile clients.
@@ -159,7 +159,7 @@ Thumbnails and posters are generated in the background via WIC.
   remain open pending broader real-world validation. Do not treat them as fully resolved.
 - The adaptive replay budget is a payload cap, not a process RAM cap; high-resolution or
   high-entropy footage can still hold a shorter replay window than the configured length.
-- Resolution presets apply only with Fit; CPU scaling can limit high-resolution Fit capture.
+- Resolution presets always fit/letterbox into exact preset dimensions; CPU scaling can limit high-resolution preset capture.
 - Windows 10/11 x64 is the supported target. Extended sessions and every GPU/driver/game should
   be tested on your own machine; exclusive fullscreen, DRM-protected content and anti-cheat
   combinations have not been exhaustively validated and may not be capturable.
