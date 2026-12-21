@@ -3203,7 +3203,7 @@ unsafe extern "system" fn wnd_proc(
                             1,
                             std::sync::atomic::Ordering::Relaxed,
                         ) + 1;
-                        let trace_poll = poll_number == 1 || poll_number % 40 == 0;
+                        let trace_poll = poll_number == 1 || poll_number.is_multiple_of(40);
                         let spawned = std::thread::Builder::new()
                             .name("clipvault-ui-background-poll".into())
                             .spawn(move || {
@@ -3757,11 +3757,6 @@ fn hit_test_resize(hwnd: HWND, sx: i32, sy: i32) -> u32 {
         }
     }
     HTCLIENT
-}
-impl AppState {
-    fn shot_mode_none(&self) -> bool {
-        true
-    }
 }
 fn find_hit(st: &AppState, x: i32, y: i32) -> Option<Action> {
     st.hits
