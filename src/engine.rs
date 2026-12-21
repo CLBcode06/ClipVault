@@ -1019,6 +1019,8 @@ impl Engine {
         let mut last_health_log = std::time::Instant::now();
         let mut captured_frames = 0u64;
         let mut capture_errors = 0u64;
+        let mut no_new_frame_ticks = 0u64;
+        let mut first_video_encode_logged = false;
         let mut encoded_video_samples = 0u64;
         let mut last_video_output = std::time::Instant::now();
         loop {
@@ -1158,10 +1160,18 @@ impl Engine {
                     }
                 }
                 Err(error) => {
-                    capture_errors = capture_errors.saturating_add(1);
+                    let detail = format!("{error:#}");
+                    if detail.contains("No new frame is currently available from Windows Graphics Capture") {
+                        // WGC is update-driven. A tick without a new compositor frame is
+                        // normal when the target presents below the requested replay rate;
+                        // the previous frame is reused to keep the output timeline constant.
+                        no_new_frame_ticks = no_new_frame_ticks.saturating_add(1);
+                    } else {
+                        capture_errors = capture_errors.saturating_add(1);
+                    }
                     if first_capture {
                         crate::log::info(format!(
-                            "Replay worker [encoded]: first frame was not available after {:.1} ms: {error:#}",
+                            "Replay worker [encoded]: first frame was not available after {:.1} ms: {detail}",
                             capture_elapsed.as_secs_f64() * 1000.0
                         ));
                     }
@@ -1276,7 +1286,8 @@ impl Engine {
                 // already account for reordering); the ring rebases them when drained.
                 let encode_started = std::time::Instant::now();
                 let encoded = video_enc.encode_at(&f.bgra, f.stride, pts_100ns);
-                if captured_frames == 1 {
+                if !first_video_encode_logged {
+                    first_video_encode_logged = true;
                     match &encoded {
                         Ok(samples) if samples.is_empty() => crate::log::info(format!(
                             "Replay worker [encoded]: first frame accepted; hardware encoder is priming (no access unit emitted yet, elapsed_ms={:.1})",
@@ -1409,8 +1420,8 @@ impl Engine {
             }
             if last_health_log.elapsed() >= Duration::from_secs(5) {
                 crate::log::info(format!(
-                    "Replay worker [encoded] health: frames_acquired={} capture_errors={} video_access_units={} seconds_since_video_output={:.1} encoder='{}' hardware={} elapsed_s={:.1}",
-                    captured_frames, capture_errors, encoded_video_samples,
+                    "Replay worker [encoded] health: frames_acquired={} no_new_frame_ticks={} capture_errors={} video_access_units={} seconds_since_video_output={:.1} encoder='{}' hardware={} elapsed_s={:.1}",
+                    captured_frames, no_new_frame_ticks, capture_errors, encoded_video_samples,
                     last_video_output.elapsed().as_secs_f64(), video_enc.name(),
                     video_enc.is_hardware(), clock_start.elapsed().as_secs_f64()
                 ));
