@@ -1867,9 +1867,11 @@ impl Engine {
     /// capture worker while it appends frames, so even draining the ring must never block
     /// the native message pump.
     pub fn capture_replay_clip_async(self: &Arc<Self>) -> bool {
-        self.replay_save_active.store(true, Ordering::Release);
-        self.replay_save_progress.store(0, Ordering::Release);
-        self.set_status("Preparing replay clip…");
+        let already_saving = self.replay_save_active.swap(true, Ordering::AcqRel);
+        if !already_saving {
+            self.replay_save_progress.store(0, Ordering::Release);
+            self.set_status("Preparing replay clip…");
+        }
         let engine = Arc::clone(self);
         match std::thread::Builder::new()
             .name("clipvault-replay-request".into())
@@ -1880,7 +1882,7 @@ impl Engine {
                 crate::log::info(format!(
                     "F8: replay clip preparation finished (save_started={started})"
                 ));
-                if !started {
+                if !started && !engine.replay_save_gate.is_held() {
                     engine.replay_save_active.store(false, Ordering::Release);
                 }
                 engine.post_refresh();
@@ -1888,7 +1890,9 @@ impl Engine {
             Ok(_) => true,
             Err(e) => {
                 crate::log::error(format!("Could not start F8 replay request thread: {e}"));
-                self.replay_save_active.store(false, Ordering::Release);
+                if !already_saving {
+                    self.replay_save_active.store(false, Ordering::Release);
+                }
                 self.set_status(format!("Could not start clip capture: {e}"));
                 false
             }
@@ -2651,8 +2655,6 @@ impl SaveGate {
     pub fn release(&self) {
         self.0.store(false, Ordering::Release);
     }
-    // Used by unit tests only.
-    #[cfg(test)]
     pub fn is_held(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
