@@ -356,7 +356,7 @@ begin
     'Exit', 370, 21, 84, $00181311, @ExitClick, clWhite);
   CreateButton(FooterPanel, PrimaryButton, PrimaryButtonText,
     'Continue', 462, 21, 102, $003AA4F7, @ContinueClick, $00181311);
-  WizardForm.Center;
+  { Position is already set to poScreenCenter above. }
 end;
 
 procedure ShowDesignPage(PageID: Integer);
