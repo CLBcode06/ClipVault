@@ -462,7 +462,7 @@ procedure ShowDesignPage(PageID: Integer);
 var
   KnownPage: Boolean;
 begin
-  Log(Format('ShowDesignPage: PageID=%d WelcomePage.ID=%d PageWelcome.Visible=%s', [PageID, WelcomePage.ID, BoolToStr(PageWelcome.Visible, True)]));
+  Log(Format('ShowDesignPage: PageID=%d WelcomePage.ID=%d PageWelcome.Visible=%s', [PageID, WelcomePage.ID, IntToStr(Ord(PageWelcome.Visible))]));
 
   { Keep the stock Preparing page visible for the existing-install/running-app
     flow. It is not one of the custom design pages. }
