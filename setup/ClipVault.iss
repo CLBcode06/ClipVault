@@ -312,10 +312,10 @@ end;
 
 procedure BuildWelcome(Page: TPanel);
 begin
+  AddImage(Page, 'card_welcome.bmp', 48, 248, 504, 100);
   AddText(Page, 'Your moments.', 48, 52, 520, 54, 30, cText, cBg, True);
   AddText(Page, 'Safely kept.', 48, 104, 520, 54, 30, cAccent, cBg, True);
   AddText(Page, 'Record gameplay, save instant replays and keep your clips on your own PC.', 48, 178, 504, 48, 11, cMuted, cBg, False);
-  AddImage(Page, 'card_welcome.bmp', 48, 248, 504, 100);
   AddText(Page, 'Your library stays yours', 68, 266, 460, 20, 10, cText, cCard, True);
   AddText(Page, 'Clips, screenshots and settings are stored apart from the app. Updating or uninstalling keeps them.', 68, 292, 464, 44, 9, cMuted, cCard, False);
   AddButton(Page, 'Exit', 360, 495, 84, False, @ExitClick);
@@ -334,11 +334,13 @@ begin
   InstallPathEdit.Parent := Page;
   InstallPathEdit.StyleElements := [];
   InstallPathEdit.BorderStyle := bsNone;
-  InstallPathEdit.Color := cBg;
+  InstallPathEdit.Color := cCard;
   InstallPathEdit.Font.Name := 'Segoe UI';
   InstallPathEdit.Font.Size := 10;
   InstallPathEdit.Font.Color := cText;
   InstallPathEdit.SetBounds(ScaleX(68), ScaleY(182), ScaleX(464), ScaleY(22));
+  InstallPathEdit.Visible := True;
+  InstallPathEdit.BringToFront;
   InstallPathEdit.Text := WizardForm.DirEdit.Text;
   Img := AddImage(Page, 'card_check.bmp', 48, 236, 504, 80);
   Img.OnClick := @ToggleDesktop;
