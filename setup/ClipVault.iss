@@ -297,10 +297,9 @@ end;
 
 procedure ExitClick(Sender: TObject);
 begin
-  { Set the modal result so Inno Setup exits through its normal cancellation
-    path, even while the stock navigation buttons are hidden. }
-  Log('ExitClick: requesting installer cancellation');
-  WizardForm.ModalResult := mrCancel;
+  { Route the custom button through Inno Setup's native Cancel handler. }
+  Log('ExitClick: invoking native Cancel button handler');
+  WizardForm.CancelButton.OnClick(WizardForm.CancelButton);
 end;
 
 procedure FinishClick(Sender: TObject);
