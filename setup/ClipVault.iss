@@ -160,11 +160,17 @@ begin
   Panel.Parent := Parent;
   Panel.SetBounds(ScaleX(X), ScaleY(Y), ScaleX(W), ScaleY(44));
   SetPanelColor(Panel, AColor);
+  if AColor = $00181311 then
+  begin
+    Panel.BevelOuter := bvLowered;
+    Panel.BevelWidth := ScaleX(1);
+  end;
   Panel.OnClick := ClickProc;
   CaptionLabel := TNewStaticText.Create(WizardForm);
   CaptionLabel.Parent := Panel;
   CaptionLabel.Caption := Caption;
-  CaptionLabel.SetBounds(0, ScaleY(12), Panel.Width, ScaleY(22));
+  CaptionLabel.SetBounds(0, ScaleY(10), Panel.Width, ScaleY(24));
+  CaptionLabel.AutoSize := False;
   CaptionLabel.Alignment := taCenter;
   StyleText(CaptionLabel, 10, TextColor, True);
   CaptionLabel.OnClick := ClickProc;
@@ -178,9 +184,9 @@ begin
   WizardForm.ClientWidth := ScaleX(840);
   WizardForm.ClientHeight := ScaleY(560);
   WizardForm.Position := poScreenCenter;
-  { Match the supplied frameless installer design; navigation is provided by the custom footer. }
-  WizardForm.BorderStyle := bsNone;
-  WizardForm.BorderIcons := [];
+  { Retain standard Windows title bar and system controls. }
+  WizardForm.BorderStyle := bsSingle;
+  WizardForm.BorderIcons := [biSystemMenu, biMinimize, biMaximize];
 
   { Hide every stock wizard surface/control. The installer engine remains active
     underneath this fully custom ClipVault shell. }
@@ -219,8 +225,8 @@ begin
   LogoPanel := TPanel.Create(WizardForm);
   LogoPanel.Parent := SidebarPanel;
   LogoPanel.SetBounds(ScaleX(24), ScaleY(32), ScaleX(36), ScaleY(36));
-  SetPanelColor(LogoPanel, $003AA4F7);
-  CreateText(FinishCheckMark, LogoPanel, '▶', 0, 6, 36, 26, 14, $00181311, True);
+  SetPanelColor(LogoPanel, $002A3040);
+  CreateText(FinishCheckMark, LogoPanel, '●', 0, 4, 36, 28, 22, $003AA4F7, True);
   FinishCheckMark.Alignment := taCenter;
   CreateText(BrandLabel, SidebarPanel, 'ClipVault', 72, 37, 130, 28, 13, clWhite, True);
 
