@@ -4,12 +4,12 @@
 #endif
 #define AppPublisher "ClipVault"
 #define AppExeName "clipvault.exe"
-#define AppIdValue "{{6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500}}"
+#define AppIdGuid "6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500"
 
 [Setup]
 ; Keep this AppId stable across releases so Inno Setup recognises an existing
 ; ClipVault installation and upgrades it in place instead of creating a second app.
-AppId={#AppIdValue}
+AppId={{#AppIdGuid}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
@@ -60,7 +60,7 @@ function FindExistingInstall(): Boolean;
 var
   UninstallKey: string;
 begin
-  UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + '{#AppIdValue}' + '_is1';
+  UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + '{#AppIdGuid}' + '_is1';
   Result := RegQueryStringValue(HKCU, UninstallKey, 'UninstallString', ExistingUninstaller);
   if not Result then
     Result := RegQueryStringValue(HKLM, UninstallKey, 'UninstallString', ExistingUninstaller);
