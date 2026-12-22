@@ -24,7 +24,7 @@ function New-Bitmap([int]$W,[int]$H,[string]$Name,[string]$Background,[scriptblo
   $bmp.Dispose()
 }
 function New-Card([string]$name,[int]$w,[int]$h) {
-  New-Bitmap ($w * 2) ($h * 2) $name "#181311" {
+  New-Bitmap ($w * 2) ($h * 2) $name "#111318" {
     param($g)
     Fill-Round $g "#1A1D27" 0 0 ($w*2-1) ($h*2-1) 20
     $pen = [System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#303440"),2)
@@ -35,7 +35,7 @@ function New-Card([string]$name,[int]$w,[int]$h) {
     $path.CloseFigure(); $g.DrawPath($pen,$path); $path.Dispose(); $pen.Dispose()
   }.GetNewClosure()
 }
-New-Card "card_welcome.bmp" 504 100
+New-Card "card_welcome.bmp" 502 106
 New-Card "card_path.bmp" 504 72
 New-Card "card_check.bmp" 504 80
 
