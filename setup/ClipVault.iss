@@ -55,6 +55,7 @@ var
   ExistingInstallPage: TInputOptionWizardPage;
   ExistingUninstaller: string;
   ExistingInstallDetected: Boolean;
+  UninstallCompleted: Boolean;
 
 function FindExistingInstall(): Boolean;
 var
@@ -101,6 +102,7 @@ begin
         MsgBox('ClipVault has been uninstalled. Your clips and settings have been kept.', mbInformation, MB_OK);
         { Derive the folder from the registered uninstaller path because the app directory is not initialized yet. }
         RemoveDir(ExtractFileDir(RemoveQuotes(ExistingUninstaller)));
+        UninstallCompleted := True;
         WizardForm.Close;
         Result := False;
       end
@@ -109,5 +111,14 @@ begin
     end
     else
       MsgBox('Could not start the ClipVault uninstaller. You can uninstall it from Windows Settings.', mbError, MB_OK);
+  end;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if UninstallCompleted then
+  begin
+    Cancel := False;
+    Confirm := False;
   end;
 end;
