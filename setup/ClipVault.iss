@@ -24,8 +24,9 @@ OutputBaseFilename=ClipVault-{#AppVersion}-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern dark
-WizardResizable=yes
+WizardResizable=no
 WizardSizePercent=120,120
+DisableReadyPage=yes
 Uninstallable=yes
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\ClipVault.exe
@@ -49,25 +50,55 @@ Name: "{group}\ClipVault"; Filename: "{app}\ClipVault.exe"; WorkingDir: "{app}"
 Name: "{group}\Uninstall ClipVault"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\ClipVault"; Filename: "{app}\ClipVault.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
-[Run]
-Filename: "{app}\ClipVault.exe"; Description: "Launch ClipVault"; Flags: postinstall nowait skipifsilent
-
 [Code]
 var
-  CustomWelcomePage: TWizardPage;
-  WelcomeHeroPanel: TPanel;
-  WelcomeAccent: TPanel;
-  WelcomeInfoPanel: TPanel;
-  WelcomeEyebrow: TNewStaticText;
-  WelcomeHeading: TNewStaticText;
-  WelcomeBody: TNewStaticText;
-  WelcomeVersion: TNewStaticText;
-  WelcomeSafetyHeading: TNewStaticText;
-  WelcomeSafetyBody: TNewStaticText;
-  ExistingInstallPage: TInputOptionWizardPage;
+  WelcomePage: TWizardPage;
+  OptionsPage: TWizardPage;
+  RootPanel, SidebarPanel, ContentWelcome, ContentOptions, ContentInstall,
+    ContentFinish, FooterPanel, LogoPanel, DividerPanel, FooterDivider,
+    WelcomeCard, OptionsCard, LaunchCard, ProgressTrack, ProgressFill,
+    PrimaryButton, SecondaryButton: TPanel;
+  BrandLabel, StepWelcome, StepOptions, StepInstall, StepFinish,
+    VersionLabel, WelcomeTitle, WelcomeAccentTitle, WelcomeBody,
+    WelcomeCardTitle, WelcomeCardBody, OptionsTitle, OptionsSubtitle,
+    PathCaption, InstallPathEdit, InstallTitle, InstallSubtitle,
+    InstallStatus, InstallPercent, FinishTitle, FinishSubtitle,
+    FinishCheckMark, LaunchTitle, LaunchSubtitle, PrimaryButtonText,
+    SecondaryButtonText: TNewStaticText;
+  DesktopCheck, LaunchCheck: TNewCheckBox;
+  ProgressBar: TNewProgressBar;
   ExistingUninstaller: string;
-  ExistingInstallDetected: Boolean;
-  UninstallCompleted: Boolean;
+  ExistingInstallDetected, UninstallCompleted: Boolean;
+  LaunchExitCode: Integer;
+
+procedure SetPanelColor(Panel: TPanel; AColor: TColor);
+begin
+  Panel.BevelOuter := bvNone;
+  Panel.Color := AColor;
+  Panel.ParentBackground := False;
+end;
+
+procedure StyleText(Control: TNewStaticText; ASize: Integer; AColor: TColor;
+  Bold: Boolean);
+begin
+  Control.Font.Name := 'Segoe UI';
+  Control.Font.Size := ASize;
+  Control.Font.Color := AColor;
+  if Bold then
+    Control.Font.Style := [fsBold]
+  else
+    Control.Font.Style := [];
+end;
+
+procedure AddStepLabel(var Control: TNewStaticText; Caption: String;
+  Top: Integer);
+begin
+  Control := TNewStaticText.Create(WizardForm);
+  Control.Parent := SidebarPanel;
+  Control.Caption := Caption;
+  Control.SetBounds(ScaleX(24), ScaleY(Top), ScaleX(190), ScaleY(26));
+  StyleText(Control, 10, $00A4A6AD, False);
+end;
 
 function FindExistingInstall(): Boolean;
 var
@@ -79,155 +110,387 @@ begin
     Result := RegQueryStringValue(HKLM, UninstallKey, 'UninstallString', ExistingUninstaller);
 end;
 
-procedure InitializeWizard();
+procedure ContinueClick(Sender: TObject);
+begin
+  WizardForm.NextButton.Click;
+end;
+
+procedure BackClick(Sender: TObject);
+begin
+  WizardForm.BackButton.Click;
+end;
+
+procedure ExitClick(Sender: TObject);
+begin
+  WizardForm.CancelButton.Click;
+end;
+
+procedure FinishClick(Sender: TObject);
+begin
+  if LaunchCheck.Checked then
+  begin
+    if not Exec(ExpandConstant('{app}\ClipVault.exe'), '',
+      ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, LaunchExitCode) then
+      MsgBox('ClipVault was installed, but Windows could not launch it automatically. You can start it from the Start menu.',
+        mbInformation, MB_OK);
+  end;
+  WizardForm.NextButton.Click;
+end;
+
+procedure CreateText(var Control: TNewStaticText; Parent: TWinControl;
+  Caption: String; X, Y, W, H, FontSize: Integer; AColor: TColor;
+  Bold: Boolean);
+begin
+  Control := TNewStaticText.Create(WizardForm);
+  Control.Parent := Parent;
+  Control.Caption := Caption;
+  Control.SetBounds(ScaleX(X), ScaleY(Y), ScaleX(W), ScaleY(H));
+  StyleText(Control, FontSize, AColor, Bold);
+end;
+
+procedure CreateButton(Parent: TWinControl; var Panel: TPanel;
+  var CaptionLabel: TNewStaticText; Caption: String; X, Y, W: Integer;
+  AColor: TColor; ClickProc: TNotifyEvent; TextColor: TColor);
+begin
+  Panel := TPanel.Create(WizardForm);
+  Panel.Parent := Parent;
+  Panel.SetBounds(ScaleX(X), ScaleY(Y), ScaleX(W), ScaleY(44));
+  SetPanelColor(Panel, AColor);
+  Panel.OnClick := ClickProc;
+  CaptionLabel := TNewStaticText.Create(WizardForm);
+  CaptionLabel.Parent := Panel;
+  CaptionLabel.Caption := Caption;
+  CaptionLabel.SetBounds(0, ScaleY(12), Panel.Width, ScaleY(22));
+  CaptionLabel.Alignment := taCenter;
+  StyleText(CaptionLabel, 10, TextColor, True);
+  CaptionLabel.OnClick := ClickProc;
+end;
+
+procedure CreateInstallerUI();
+var
+  MainDivider: TPanel;
 begin
   WizardForm.Caption := 'ClipVault Setup';
-  WizardForm.PageNameLabel.Font.Style := [fsBold];
-  WizardForm.PageDescriptionLabel.Font.Size := 9;
-  WizardForm.FinishedLabel.Caption :=
-    'ClipVault is ready. Launch it to start capturing and managing your clips.';
-  WizardForm.NextButton.Caption := 'Continue';
-  WizardForm.CancelButton.Caption := 'Exit';
+  WizardForm.ClientWidth := ScaleX(840);
+  WizardForm.ClientHeight := ScaleY(560);
+  WizardForm.Position := poScreenCenter;
+  WizardForm.BorderStyle := bsSingle;
+  WizardForm.BorderIcons := [biSystemMenu, biMinimize];
 
-  { Replace the stock welcome screen with a page composed from ClipVault-branded
-    controls. The standard welcome page is skipped in ShouldSkipPage below. }
-  CustomWelcomePage := CreateCustomPage(
-    wpWelcome,
-    'Welcome to ClipVault',
-    'A focused setup experience for your capture library.');
+  { Hide every stock wizard surface/control. The installer engine remains active
+    underneath this fully custom ClipVault shell. }
+  WizardForm.OuterNotebook.Visible := False;
+  WizardForm.InnerNotebook.Visible := False;
+  WizardForm.MainPanel.Visible := False;
+  WizardForm.Bevel.Visible := False;
+  WizardForm.Bevel1.Visible := False;
+  WizardForm.PageNameLabel.Visible := False;
+  WizardForm.PageDescriptionLabel.Visible := False;
+  WizardForm.WizardBitmapImage.Visible := False;
+  WizardForm.WizardSmallBitmapImage.Visible := False;
+  WizardForm.NextButton.Visible := False;
+  WizardForm.BackButton.Visible := False;
+  WizardForm.CancelButton.Visible := False;
+  WizardForm.BeveledLabel.Visible := False;
 
-  WelcomeHeroPanel := TPanel.Create(WizardForm);
-  WelcomeHeroPanel.Parent := CustomWelcomePage.Surface;
-  WelcomeHeroPanel.SetBounds(0, 0, CustomWelcomePage.SurfaceWidth, ScaleY(174));
-  WelcomeHeroPanel.Anchors := [akLeft, akTop, akRight];
-  WelcomeHeroPanel.BevelOuter := bvNone;
-  WelcomeHeroPanel.Color := $0025221F;
-  WelcomeHeroPanel.ParentBackground := False;
+  RootPanel := TPanel.Create(WizardForm);
+  RootPanel.Parent := WizardForm;
+  RootPanel.SetBounds(0, 0, WizardForm.ClientWidth, WizardForm.ClientHeight);
+  RootPanel.Anchors := [akLeft, akTop, akRight, akBottom];
+  SetPanelColor(RootPanel, $00121110);
 
-  WelcomeAccent := TPanel.Create(WizardForm);
-  WelcomeAccent.Parent := WelcomeHeroPanel;
-  WelcomeAccent.SetBounds(0, 0, ScaleX(5), ScaleY(174));
-  WelcomeAccent.Anchors := [akLeft, akTop, akBottom];
-  WelcomeAccent.BevelOuter := bvNone;
-  WelcomeAccent.Color := $003AA4F7;
-  WelcomeAccent.ParentBackground := False;
+  SidebarPanel := TPanel.Create(WizardForm);
+  SidebarPanel.Parent := RootPanel;
+  SidebarPanel.SetBounds(0, 0, ScaleX(240), WizardForm.ClientHeight);
+  SidebarPanel.Anchors := [akLeft, akTop, akBottom];
+  SetPanelColor(SidebarPanel, $000E0F10);
 
-  WelcomeEyebrow := TNewStaticText.Create(WizardForm);
-  WelcomeEyebrow.Parent := WelcomeHeroPanel;
-  WelcomeEyebrow.Caption := 'CLIPVAULT  /  WINDOWS SETUP';
-  WelcomeEyebrow.SetBounds(ScaleX(24), ScaleY(20), ScaleX(330), ScaleY(18));
-  WelcomeEyebrow.Font.Size := 8;
-  WelcomeEyebrow.Font.Style := [fsBold];
-  WelcomeEyebrow.Font.Color := $003AA4F7;
+  MainDivider := TPanel.Create(WizardForm);
+  MainDivider.Parent := RootPanel;
+  MainDivider.SetBounds(ScaleX(239), 0, ScaleX(1), WizardForm.ClientHeight);
+  MainDivider.Anchors := [akLeft, akTop, akBottom];
+  SetPanelColor(MainDivider, $002C2D31);
 
-  WelcomeHeading := TNewStaticText.Create(WizardForm);
-  WelcomeHeading.Parent := WelcomeHeroPanel;
-  WelcomeHeading.Caption := 'Your moments.' + #13#10 + 'Safely kept.';
-  WelcomeHeading.SetBounds(ScaleX(24), ScaleY(48), CustomWelcomePage.SurfaceWidth - ScaleX(48), ScaleY(58));
-  WelcomeHeading.Anchors := [akLeft, akTop, akRight];
-  WelcomeHeading.Font.Size := 22;
-  WelcomeHeading.Font.Style := [fsBold];
-  WelcomeHeading.Font.Color := clWhite;
+  LogoPanel := TPanel.Create(WizardForm);
+  LogoPanel.Parent := SidebarPanel;
+  LogoPanel.SetBounds(ScaleX(24), ScaleY(32), ScaleX(36), ScaleY(36));
+  SetPanelColor(LogoPanel, $003AA4F7);
+  CreateText(FinishCheckMark, LogoPanel, '▶', 0, 6, 36, 26, 14, $00121110, True);
+  FinishCheckMark.Alignment := taCenter;
+  CreateText(BrandLabel, SidebarPanel, 'ClipVault', 72, 37, 130, 28, 13, clWhite, True);
 
-  WelcomeBody := TNewStaticText.Create(WizardForm);
-  WelcomeBody.Parent := WelcomeHeroPanel;
-  WelcomeBody.Caption :=
-    'Install or update ClipVault and get back to capturing the moments that matter.';
-  WelcomeBody.SetBounds(ScaleX(26), ScaleY(119), CustomWelcomePage.SurfaceWidth - ScaleX(52), ScaleY(38));
-  WelcomeBody.Anchors := [akLeft, akTop, akRight];
-  WelcomeBody.Font.Size := 9;
-  WelcomeBody.Font.Color := $00D8D8D8;
-  WelcomeBody.WordWrap := True;
+  AddStepLabel(StepWelcome, '1  Welcome', 112);
+  AddStepLabel(StepOptions, '2  Options', 152);
+  AddStepLabel(StepInstall, '3  Install', 192);
+  AddStepLabel(StepFinish, '4  Finish', 232);
+  CreateText(VersionLabel, SidebarPanel, 'Version {#AppVersion}', 24, 510, 180, 22, 9, $00A4A6AD, False);
 
-  WelcomeInfoPanel := TPanel.Create(WizardForm);
-  WelcomeInfoPanel.Parent := CustomWelcomePage.Surface;
-  WelcomeInfoPanel.SetBounds(0, ScaleY(190), CustomWelcomePage.SurfaceWidth, ScaleY(78));
-  WelcomeInfoPanel.Anchors := [akLeft, akTop, akRight];
-  WelcomeInfoPanel.BevelOuter := bvNone;
-  WelcomeInfoPanel.Color := $002B2926;
-  WelcomeInfoPanel.ParentBackground := False;
+  ContentWelcome := TPanel.Create(WizardForm);
+  ContentWelcome.Parent := RootPanel;
+  ContentWelcome.SetBounds(ScaleX(240), 0, ScaleX(600), ScaleY(474));
+  SetPanelColor(ContentWelcome, $00121110);
 
-  WelcomeVersion := TNewStaticText.Create(WizardForm);
-  WelcomeVersion.Parent := WelcomeInfoPanel;
-  WelcomeVersion.Caption := 'VERSION  {#AppVersion}';
-  WelcomeVersion.SetBounds(ScaleX(18), ScaleY(12), ScaleX(250), ScaleY(18));
-  WelcomeVersion.Font.Size := 8;
-  WelcomeVersion.Font.Style := [fsBold];
-  WelcomeVersion.Font.Color := $003AA4F7;
+  ContentOptions := TPanel.Create(WizardForm);
+  ContentOptions.Parent := RootPanel;
+  ContentOptions.SetBounds(ScaleX(240), 0, ScaleX(600), ScaleY(474));
+  SetPanelColor(ContentOptions, $00121110);
 
-  WelcomeSafetyHeading := TNewStaticText.Create(WizardForm);
-  WelcomeSafetyHeading.Parent := WelcomeInfoPanel;
-  WelcomeSafetyHeading.Caption := 'Your library stays yours';
-  WelcomeSafetyHeading.SetBounds(ScaleX(18), ScaleY(32), CustomWelcomePage.SurfaceWidth - ScaleX(36), ScaleY(18));
-  WelcomeSafetyHeading.Anchors := [akLeft, akTop, akRight];
-  WelcomeSafetyHeading.Font.Size := 10;
-  WelcomeSafetyHeading.Font.Style := [fsBold];
-  WelcomeSafetyHeading.Font.Color := clWhite;
+  ContentInstall := TPanel.Create(WizardForm);
+  ContentInstall.Parent := RootPanel;
+  ContentInstall.SetBounds(ScaleX(240), 0, ScaleX(600), ScaleY(474));
+  SetPanelColor(ContentInstall, $00121110);
 
-  WelcomeSafetyBody := TNewStaticText.Create(WizardForm);
-  WelcomeSafetyBody.Parent := WelcomeInfoPanel;
-  WelcomeSafetyBody.Caption :=
-    'Clips, screenshots and settings are stored separately from the app and are kept during updates and uninstall.';
-  WelcomeSafetyBody.SetBounds(ScaleX(18), ScaleY(51), CustomWelcomePage.SurfaceWidth - ScaleX(36), ScaleY(22));
-  WelcomeSafetyBody.Anchors := [akLeft, akTop, akRight];
-  WelcomeSafetyBody.Font.Size := 8;
-  WelcomeSafetyBody.Font.Color := $00D8D8D8;
-  WelcomeSafetyBody.WordWrap := True;
+  ContentFinish := TPanel.Create(WizardForm);
+  ContentFinish.Parent := RootPanel;
+  ContentFinish.SetBounds(ScaleX(240), 0, ScaleX(600), ScaleY(474));
+  SetPanelColor(ContentFinish, $00121110);
 
-  ExistingInstallDetected := FindExistingInstall();
-  if ExistingInstallDetected then
+  FooterPanel := TPanel.Create(WizardForm);
+  FooterPanel.Parent := RootPanel;
+  FooterPanel.SetBounds(ScaleX(240), ScaleY(474), ScaleX(600), ScaleY(86));
+  FooterPanel.Anchors := [akLeft, akRight, akBottom];
+  SetPanelColor(FooterPanel, $00121110);
+
+  FooterDivider := TPanel.Create(WizardForm);
+  FooterDivider.Parent := FooterPanel;
+  FooterDivider.SetBounds(0, 0, FooterPanel.Width, ScaleY(1));
+  FooterDivider.Anchors := [akLeft, akTop, akRight];
+  SetPanelColor(FooterDivider, $002C2D31);
+
+  { Welcome page }
+  CreateText(WelcomeTitle, ContentWelcome, 'Your moments.', 48, 56, 500, 54, 27, clWhite, True);
+  CreateText(WelcomeAccentTitle, ContentWelcome, 'Safely kept.', 48, 104, 500, 54, 27, $003AA4F7, True);
+  CreateText(WelcomeBody, ContentWelcome,
+    'Record gameplay, save instant replays and keep your clips on your own PC.',
+    48, 176, 500, 54, 11, $00A4A6AD, False);
+  WelcomeCard := TPanel.Create(WizardForm);
+  WelcomeCard.Parent := ContentWelcome;
+  WelcomeCard.SetBounds(ScaleX(48), ScaleY(262), ScaleX(502), ScaleY(106));
+  SetPanelColor(WelcomeCard, $001B1D26);
+  CreateText(WelcomeCardTitle, WelcomeCard, 'Your library stays yours', 20, 18, 450, 22, 10, clWhite, True);
+  CreateText(WelcomeCardBody, WelcomeCard,
+    'Clips, screenshots and settings are stored apart from the app. Updating or uninstalling keeps them.',
+    20, 48, 455, 42, 9, $00A4A6AD, False);
+  WelcomeCardBody.WordWrap := True;
+
+  { Options page }
+  CreateText(OptionsTitle, ContentOptions, 'Choose your options', 48, 52, 500, 40, 22, clWhite, True);
+  CreateText(OptionsSubtitle, ContentOptions,
+    'Installs for your account only. No administrator prompt.',
+    48, 102, 500, 30, 10, $00A4A6AD, False);
+  OptionsCard := TPanel.Create(WizardForm);
+  OptionsCard.Parent := ContentOptions;
+  OptionsCard.SetBounds(ScaleX(48), ScaleY(146), ScaleX(502), ScaleY(76));
+  SetPanelColor(OptionsCard, $00121110);
+  CreateText(PathCaption, OptionsCard, 'Install location', 20, 12, 450, 18, 9, $00A4A6AD, False);
+  InstallPathEdit := TNewStaticText.Create(WizardForm);
+  InstallPathEdit.Parent := OptionsCard;
+  InstallPathEdit.Caption := ExpandConstant('{localappdata}\Programs\ClipVault');
+  InstallPathEdit.SetBounds(ScaleX(20), ScaleY(36), ScaleX(462), ScaleY(28));
+  StyleText(InstallPathEdit, 10, clWhite, False);
+  InstallPathEdit.Visible := False;
+  { Editable path field is created separately to preserve keyboard editing. }
+  InstallPathEdit := TNewStaticText.Create(WizardForm);
+  InstallPathEdit.Parent := OptionsCard;
+  InstallPathEdit.Caption := ExpandConstant('{localappdata}\Programs\ClipVault');
+  InstallPathEdit.SetBounds(ScaleX(20), ScaleY(36), ScaleX(462), ScaleY(28));
+  StyleText(InstallPathEdit, 10, clWhite, False);
+
+  LaunchCard := TPanel.Create(WizardForm);
+  LaunchCard.Parent := ContentOptions;
+  LaunchCard.SetBounds(ScaleX(48), ScaleY(242), ScaleX(502), ScaleY(78));
+  SetPanelColor(LaunchCard, $001B1D26);
+  DesktopCheck := TNewCheckBox.Create(WizardForm);
+  DesktopCheck.Parent := LaunchCard;
+  DesktopCheck.Caption := 'Desktop shortcut';
+  DesktopCheck.Checked := False;
+  DesktopCheck.SetBounds(ScaleX(20), ScaleY(18), ScaleX(450), ScaleY(24));
+  StyleText(DesktopCheck, 10, clWhite, True);
+  CreateText(LaunchSubtitle, LaunchCard, 'Add ClipVault to your desktop', 56, 43, 400, 20, 9, $00A4A6AD, False);
+
+  { Install page }
+  CreateText(InstallTitle, ContentInstall, 'Installing ClipVault', 48, 52, 500, 42, 22, clWhite, True);
+  CreateText(InstallSubtitle, ContentInstall,
+    'This window shows progress while files are copied.',
+    48, 102, 500, 30, 10, $00A4A6AD, False);
+  CreateText(InstallStatus, ContentInstall, 'Copying ClipVault files', 48, 196, 390, 24, 10, clWhite, False);
+  CreateText(InstallPercent, ContentInstall, '0%', 480, 196, 70, 24, 10, $003AA4F7, True);
+  ProgressTrack := TPanel.Create(WizardForm);
+  ProgressTrack.Parent := ContentInstall;
+  ProgressTrack.SetBounds(ScaleX(48), ScaleY(232), ScaleX(502), ScaleY(10));
+  SetPanelColor(ProgressTrack, $00282B36);
+  ProgressBar := TNewProgressBar.Create(WizardForm);
+  ProgressBar.Parent := ProgressTrack;
+  ProgressBar.SetBounds(0, 0, ProgressTrack.Width, ProgressTrack.Height);
+  ProgressBar.Min := 0;
+  ProgressBar.Max := 100;
+  ProgressBar.Position := 0;
+  ProgressBar.Style := npbstNormal;
+
+  { Finish page }
+  CreateText(FinishCheckMark, ContentFinish, '✓', 48, 48, 58, 58, 28, $00121110, True);
+  CreateText(FinishTitle, ContentFinish, 'ClipVault is ready', 48, 128, 500, 44, 22, clWhite, True);
+  CreateText(FinishSubtitle, ContentFinish,
+    'Launch it to start capturing and managing your clips.',
+    48, 180, 500, 28, 10, $00A4A6AD, False);
+  LaunchCard := TPanel.Create(WizardForm);
+  LaunchCard.Parent := ContentFinish;
+  LaunchCard.SetBounds(ScaleX(48), ScaleY(222), ScaleX(502), ScaleY(78));
+  SetPanelColor(LaunchCard, $001B1D26);
+  LaunchCheck := TNewCheckBox.Create(WizardForm);
+  LaunchCheck.Parent := LaunchCard;
+  LaunchCheck.Caption := 'Launch ClipVault';
+  LaunchCheck.Checked := True;
+  LaunchCheck.SetBounds(ScaleX(20), ScaleY(14), ScaleX(450), ScaleY(24));
+  StyleText(LaunchCheck, 10, clWhite, True);
+  CreateText(LaunchSubtitle, LaunchCard, 'Open the app when setup closes', 56, 40, 400, 22, 9, $00A4A6AD, False);
+
+  CreateButton(FooterPanel, SecondaryButton, SecondaryButtonText,
+    'Exit', 370, 21, 84, $00121110, @ExitClick, clWhite);
+  CreateButton(FooterPanel, PrimaryButton, PrimaryButtonText,
+    'Continue', 462, 21, 102, $003AA4F7, @ContinueClick, $00121110);
+  WizardForm.Center;
+end;
+
+procedure ShowDesignPage(PageID: Integer);
+var
+  StepColor, MutedColor: TColor;
+begin
+  ContentWelcome.Visible := PageID = WelcomePage.ID;
+  ContentOptions.Visible := PageID = OptionsPage.ID;
+  ContentInstall.Visible := (PageID = wpPreparing) or (PageID = wpInstalling);
+  ContentFinish.Visible := PageID = wpFinished;
+
+  StepColor := $003AA4F7;
+  MutedColor := $00A4A6AD;
+  StepWelcome.Font.Color := MutedColor;
+  StepOptions.Font.Color := MutedColor;
+  StepInstall.Font.Color := MutedColor;
+  StepFinish.Font.Color := MutedColor;
+
+  if PageID = WelcomePage.ID then
   begin
-    ExistingInstallPage := CreateInputOptionPage(
-      CustomWelcomePage.ID,
-      'Existing ClipVault installation found',
-      'Choose how to continue',
-      'ClipVault is already installed on this PC. Update the existing app or choose to uninstall it.',
-      True, False);
-    ExistingInstallPage.Add('Update ClipVault');
-    ExistingInstallPage.Add('Uninstall ClipVault');
-    ExistingInstallPage.SelectedValueIndex := 0;
+    StepWelcome.Font.Color := StepColor;
+    SecondaryButton.Visible := True;
+    SecondaryButtonText.Caption := 'Exit';
+    PrimaryButtonText.Caption := 'Continue';
+    SecondaryButton.OnClick := @ExitClick;
+    PrimaryButton.OnClick := @ContinueClick;
+    PrimaryButtonText.OnClick := @ContinueClick;
+  end
+  else if PageID = OptionsPage.ID then
+  begin
+    StepOptions.Font.Color := StepColor;
+    SecondaryButton.Visible := True;
+    SecondaryButtonText.Caption := 'Back';
+    PrimaryButtonText.Caption := 'Install';
+    SecondaryButton.OnClick := @BackClick;
+    SecondaryButtonText.OnClick := @BackClick;
+    PrimaryButton.OnClick := @ContinueClick;
+    PrimaryButtonText.OnClick := @ContinueClick;
+  end
+  else if (PageID = wpPreparing) or (PageID = wpInstalling) then
+  begin
+    StepInstall.Font.Color := StepColor;
+    SecondaryButton.Visible := False;
+    PrimaryButton.Visible := False;
+  end
+  else if PageID = wpFinished then
+  begin
+    StepFinish.Font.Color := StepColor;
+    SecondaryButton.Visible := False;
+    PrimaryButtonText.Caption := 'Finish';
+    PrimaryButton.OnClick := @FinishClick;
+    PrimaryButtonText.OnClick := @FinishClick;
+    PrimaryButton.Visible := True;
   end;
+end;
+
+procedure InitializeWizard();
+begin
+  WelcomePage := CreateCustomPage(wpWelcome, 'Welcome', '');
+  OptionsPage := CreateCustomPage(WelcomePage.ID, 'Options', '');
+  ExistingInstallDetected := FindExistingInstall();
+  CreateInstallerUI();
+  ShowDesignPage(WelcomePage.ID);
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = wpWelcome);
+  Result := (PageID = wpWelcome) or (PageID = wpSelectDir) or
+    (PageID = wpSelectProgramGroup) or (PageID = wpSelectTasks) or
+    (PageID = wpReady);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   UninstallerExitCode: Integer;
   UninstallerPath: string;
+  Choice: Integer;
 begin
   Result := True;
-  if ExistingInstallDetected and (CurPageID = ExistingInstallPage.ID) and
-     (ExistingInstallPage.SelectedValueIndex = 1) then
+  if (CurPageID = WelcomePage.ID) and ExistingInstallDetected then
   begin
-    UninstallerPath := RemoveQuotes(ExistingUninstaller);
-    if MsgBox(
-      'This will remove the ClipVault application from this PC.' + #13#10 + #13#10 +
-      'Your saved clips, screenshots and settings are stored separately and will not be deleted.' + #13#10 + #13#10 + 'Do you want to continue?',
-      mbConfirmation, MB_YESNO) <> IDYES then
+    Choice := MsgBox(
+      'An existing ClipVault installation was found.' + #13#10 + #13#10 +
+      'Choose Yes to update it, or No to uninstall it. Your clips, screenshots and settings are preserved either way.',
+      mbConfirmation, MB_YESNOCANCEL);
+    if Choice = IDNO then
+    begin
+      if MsgBox('Remove the ClipVault application from this PC? Your saved library and settings will remain.',
+        mbConfirmation, MB_YESNO) <> IDYES then
+      begin
+        Result := False;
+        Exit;
+      end;
+      UninstallerPath := RemoveQuotes(ExistingUninstaller);
+      if Exec(UninstallerPath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
+        '', SW_SHOW, ewWaitUntilTerminated, UninstallerExitCode) and
+        (UninstallerExitCode = 0) then
+      begin
+        UninstallCompleted := True;
+        MsgBox('ClipVault has been uninstalled. Your clips, screenshots and settings have been kept.',
+          mbInformation, MB_OK);
+        WizardForm.Close;
+      end
+      else
+        MsgBox('The uninstaller did not complete successfully. You can try again from Windows Settings.',
+          mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
+    if Choice = IDCANCEL then
     begin
       Result := False;
       Exit;
     end;
+  end;
 
-    if Exec(UninstallerPath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
-       '', SW_SHOW, ewWaitUntilTerminated, UninstallerExitCode) then
-    begin
-      if UninstallerExitCode = 0 then
-      begin
-        MsgBox('ClipVault has been uninstalled.' + #13#10 + #13#10 + 'Your clips, screenshots and settings have been kept.', mbInformation, MB_OK);
-        UninstallCompleted := True;
-        WizardForm.Close;
-        Result := False;
-      end
-      else
-        MsgBox('The uninstaller did not complete successfully. You can try again from Windows Settings.', mbError, MB_OK);
-    end
+  if CurPageID = OptionsPage.ID then
+  begin
+    WizardForm.DirEdit.Text := InstallPathEdit.Caption;
+    if DesktopCheck.Checked then
+      WizardSelectTasks('desktopicon')
     else
-      MsgBox('Could not start the ClipVault uninstaller. You can uninstall it from Windows Settings.', mbError, MB_OK);
+      WizardSelectTasks('');
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  ShowDesignPage(CurPageID);
+end;
+
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var
+  Percent: Integer;
+begin
+  if MaxProgress > 0 then
+  begin
+    Percent := (CurProgress * 100) div MaxProgress;
+    if Percent > 100 then Percent := 100;
+    ProgressBar.Position := Percent;
+    InstallPercent.Caption := IntToStr(Percent) + '%';
   end;
 end;
 
