@@ -36,22 +36,31 @@ jobs:
           }
       - name: Build release executable
         run: cargo build --locked --release
-      - name: Sign executable when a publisher certificate is configured
+      - name: Sign executable with publisher certificate when configured
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
-          if ($env:WINDOWS_CERTIFICATE_BASE64 -and $env:WINDOWS_CERTIFICATE_PASSWORD) {
-            $certPath = Join-Path $env:RUNNER_TEMP "clipvault-signing.pfx"
+          $isReleaseTag = "${{ github.ref_type }}" -eq "tag"
+          if (-not $env:WINDOWS_CERTIFICATE_BASE64 -or -not $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            if ($isReleaseTag) {
+              throw "Refusing to publish an unsigned release. Configure WINDOWS_CERTIFICATE_BASE64 and WINDOWS_CERTIFICATE_PASSWORD with a legitimate publisher code-signing certificate."
+            }
+            Write-Warning "No publisher certificate configured. This non-release CI build will be unsigned."
+            exit 0
+          }
+          $certPath = Join-Path $env:RUNNER_TEMP "clipvault-signing.pfx"
+          try {
             [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
             $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
             if (-not $signTool) { throw "Windows SDK SignTool was not found" }
             & $signTool.FullName sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /tr http://timestamp.digicert.com /td SHA256 "target/release/clipvault.exe"
-            if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed" }
-            Remove-Item $certPath -Force
-          } else {
-            Write-Host "No signing certificate configured; producing an unsigned build."
+            if ($LASTEXITCODE -ne 0) { throw "Authenticode signing of ClipVault.exe failed" }
+            & $signTool.FullName verify /pa /all "target/release/clipvault.exe"
+            if ($LASTEXITCODE -ne 0) { throw "Authenticode verification of ClipVault.exe failed" }
+          } finally {
+            if (Test-Path $certPath) { Remove-Item $certPath -Force }
           }
       - name: Package portable zip and checksum
         shell: pwsh
@@ -82,6 +91,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
           $installer = "dist/ClipVault-$version-Setup-x64.exe"
           if (-not (Test-Path $installer)) { throw "Expected installer was not produced: $installer" }
+          # Sign the setup bootstrapper as well as the embedded application. The
+          # executable signature alone does not authenticate the downloaded installer.
+          if ($env:WINDOWS_CERTIFICATE_BASE64 -and $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            $certPath = Join-Path $env:RUNNER_TEMP "clipvault-signing.pfx"
+            try {
+              [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+              $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+              if (-not $signTool) { throw "Windows SDK SignTool was not found" }
+              & $signTool.FullName sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $installer
+              if ($LASTEXITCODE -ne 0) { throw "Authenticode signing of installer failed" }
+              & $signTool.FullName verify /pa /all $installer
+              if ($LASTEXITCODE -ne 0) { throw "Authenticode verification of installer failed" }
+            } finally {
+              if (Test-Path $certPath) { Remove-Item $certPath -Force }
+            }
+          }
           $installerHash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
           "$installerHash  ClipVault-$version-Setup-x64.exe" | Set-Content "$installer.sha256" -Encoding ascii
           Get-Content "$installer.sha256"
