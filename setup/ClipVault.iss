@@ -60,7 +60,7 @@ Name: "{autodesktop}\ClipVault"; Filename: "{app}\ClipVault.exe"; WorkingDir: "{
 [Code]
 const
   cAccentHover = $0066C0FF;
-  cGhostHover = $002F2420;
+  cGhostHover = $00322824;
   cBg = $00181311;
   cRail = $00140F0E;
   cCard = $00271D1A;
@@ -314,14 +314,14 @@ end;
 
 procedure BuildWelcome(Page: TPanel);
 begin
-  AddImage(Page, 'card_welcome.bmp', 48, 248, 504, 100);
-  AddText(Page, 'Your moments.', 48, 52, 520, 54, 30, cText, cBg, True);
-  AddText(Page, 'Safely kept.', 48, 104, 520, 54, 30, cAccent, cBg, True);
+  AddImage(Page, 'card_welcome.bmp', 48, 262, 502, 106);
+  AddText(Page, 'Your moments.', 48, 57, 520, 54, 30, cText, cBg, True);
+  AddText(Page, 'Safely kept.', 48, 105, 520, 54, 30, cAccent, cBg, True);
   AddText(Page, 'Record gameplay, save instant replays and keep your clips on your own PC.', 48, 178, 504, 48, 11, cMuted, cBg, False);
-  AddText(Page, 'Your library stays yours', 68, 266, 460, 20, 10, cText, cCard, True);
-  AddText(Page, 'Clips, screenshots and settings are stored apart from the app. Updating or uninstalling keeps them.', 68, 292, 464, 44, 9, cMuted, cCard, False);
-  AddButton(Page, 'Exit', 360, 495, 84, False, @ExitClick);
-  AddButton(Page, 'Continue', 456, 495, 112, True, @ContinueClick);
+  AddText(Page, 'Your library stays yours', 68, 283, 460, 20, 10, cText, cCard, True);
+  AddText(Page, 'Clips, screenshots and settings are stored apart from the app. Updating or uninstalling keeps them.', 68, 309, 464, 44, 9, cMuted, cCard, False);
+  AddButton(Page, 'Exit', 370, 495, 63, False, @ExitClick);
+  AddButton(Page, 'Continue', 445, 495, 122, True, @ContinueClick);
 end;
 
 procedure BuildOptions(Page: TPanel);
@@ -419,12 +419,12 @@ begin
   AddImage(Sidebar, 'logo.bmp', 24, 32, 36, 36);
   AddText(Sidebar, 'ClipVault', 72, 38, 150, 28, 13, cText, cRail, True);
 
-  Names[0] := '1   Welcome';
-  Names[1] := '2   Options';
-  Names[2] := '3   Install';
-  Names[3] := '4   Finish';
+  Names[0] := '1  Welcome';
+  Names[1] := '2  Options';
+  Names[2] := '3  Install';
+  Names[3] := '4  Finish';
   for I := 0 to 3 do
-    StepLabels[I] := AddText(Sidebar, Names[I], 24, 108 + I * 36, 190, 24, 10, cMuted, cRail, False);
+    StepLabels[I] := AddText(Sidebar, Names[I], 24, 110 + I * 39, 190, 24, 10, cMuted, cRail, False);
   AddText(Sidebar, 'Version {#AppVersion}', 24, 514, 190, 20, 9, cMuted, cRail, False);
 
   PageWelcome := AddPanel(RootPanel, 240, 0, 600, 560, cBg);
@@ -459,19 +459,38 @@ begin
 end;
 
 procedure ShowDesignPage(PageID: Integer);
+var
+  KnownPage: Boolean;
 begin
-  ShowStockWizard(PageID = wpPreparing);
+  Log(Format('ShowDesignPage: PageID=%d WelcomePage.ID=%d PageWelcome.Visible=%s',
+    [PageID, WelcomePage.ID, BoolToStr(PageWelcome.Visible, True)]));
+
+  { Keep the stock Preparing page visible for the existing-install/running-app
+    flow. It is not one of the custom design pages. }
+  if PageID = wpPreparing then
+  begin
+    ShowStockWizard(True);
+    Log('ShowDesignPage: wpPreparing - showing stock wizard');
+    Exit;
+  end;
+
+  KnownPage := (PageID = WelcomePage.ID) or (PageID = OptionsPage.ID) or
+    (PageID = wpInstalling) or (PageID = wpFinished);
+  if not KnownPage then
+  begin
+    { Inno may report wpWelcome before entering the first custom page. Do not
+      hide the custom panels on an unknown/intermediate callback. }
+    Log(Format('ShowDesignPage: ignoring unmatched PageID=%d; preserving current custom page', [PageID]));
+    Exit;
+  end;
+
+  ShowStockWizard(False);
   PageWelcome.Visible := PageID = WelcomePage.ID;
   PageOptions.Visible := PageID = OptionsPage.ID;
   PageInstall.Visible := PageID = wpInstalling;
   PageFinish.Visible := PageID = wpFinished;
-  { Reassert the active page's z-order after toggling visibility. This keeps
-    page artwork, labels and button controls above inactive page surfaces. }
-  if PageID = WelcomePage.ID then PageWelcome.BringToFront;
-  if PageID = OptionsPage.ID then PageOptions.BringToFront;
-  if PageID = wpInstalling then PageInstall.BringToFront;
-  if PageID = wpFinished then PageFinish.BringToFront;
-  RootPanel.BringToFront;
+  Log(Format('ShowDesignPage: after update PageWelcome.Visible=%s',
+    [BoolToStr(PageWelcome.Visible, True)]));
   if PageID = WelcomePage.ID then SetStep(0);
   if PageID = OptionsPage.ID then SetStep(1);
   if PageID = wpInstalling then SetStep(2);
