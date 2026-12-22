@@ -55,6 +55,8 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
 
 ## Release status and validation
 
+- v0.6.2 Windows CI passed on commit `4a56d3523cf2835909072bfc24018b90ff24ea6b` (run [#51151302104](https://github.com/CLBcode06/ClipVault/actions/runs/51151302104)): formatting, Clippy, tests, all-targets build, scaler benchmark, dependency audit, optimized executable, portable ZIP/checksum, installer/checksum and advisory coverage. The run uploaded separate installer and portable artifacts; these are temporary CI downloads (14-day retention), not a published GitHub Release. Interactive Windows gameplay/hover testing remains to be completed.
+
 - v0.6.0 is a clipping-pipeline overhaul: encoded F8 saves use the native MP4 writer
   (`src/mp4_writer.rs`) first with Media Foundation mux fallback, while the JPEG + PCM path remains
   for H.265 or when continuous encoded replay is unavailable. See the [v0.6.0 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.6.0)
@@ -75,7 +77,7 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
   representative hardware and 60/144 FPS workloads; the alt-tab/unknown-game workflow (**#48**) has
   a 15-second grace period, **Mark as game** and the schema v7 game-only default, but no first-run
   prompt and unknown games remain gated until marked or **Clip on any target** is enabled.
-  Automatic hover-video preview decoding is disabled in 0.6.0.
+  Automatic clip-card hover previews are restored in 0.6.2; they decode the original MP4 silently without creating preview files.
 - Authenticode signing is optional: `ClipVault.exe` is signed only when publisher certificate
   secrets are configured, and the Setup `.exe` wrapper is not Authenticode-signed by the workflow
   even if signing secrets are configured for the embedded executable. Builds without those secrets
