@@ -93,6 +93,12 @@ sequence suffix and a `metadata.json` record (title, duration, width, height, si
   readable partials are imported as **Recovered recording** clips, while unreadable files are
   kept and reported rather than silently deleted.
 
+## Clip preview storage
+
+- Hover previews decode the original saved MP4 directly; they do not generate or retain separate preview-video files.
+- Poster/thumbnail frames and active hover-player frames are held in memory. They are discarded when no longer needed and are not indexed as library captures.
+- Preview playback therefore does not add files under CaptureLibrary or Temp, does not count toward the storage limit, and does not create extra cleanup candidates. Automatic cleanup continues to remove only eligible indexed captures.
+
 ## Automatic cleanup
 
 With **Auto delete** on, saving a new capture while over **Max storage** removes the oldest
