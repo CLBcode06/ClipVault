@@ -3,7 +3,7 @@ Add-Type -AssemblyName System.Drawing
 $ui = Join-Path $PSScriptRoot "ui"
 New-Item -ItemType Directory -Force -Path $ui | Out-Null
 
-function New-Bitmap([int]$W,[int]$H,[string]$Name,[scriptblock]$Paint) {
+function New-Bitmap([int]$W,[int]$H,[string]$Name,[string]$Background,[scriptblock]$Paint) {
   function global:Fill-Round($graphics,[string]$color,[int]$x,[int]$y,[int]$w,[int]$h,[int]$r) {
     $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
     $d = 2*$r
@@ -15,6 +15,7 @@ function New-Bitmap([int]$W,[int]$H,[string]$Name,[scriptblock]$Paint) {
   }
   $bmp = [System.Drawing.Bitmap]::new($W,$H,[System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.Clear([System.Drawing.ColorTranslator]::FromHtml($Background))
   $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
   $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
   & $Paint $g
@@ -23,28 +24,32 @@ function New-Bitmap([int]$W,[int]$H,[string]$Name,[scriptblock]$Paint) {
   $bmp.Dispose()
 }
 function New-Card([string]$name,[int]$w,[int]$h) {
-  New-Bitmap $w $h $name {
+  New-Bitmap ($w * 2) ($h * 2) $name "#181311" {
     param($g)
-    Fill-Round $g "#1A1D27" 0 0 ($w-1) ($h-1) 10
-    $pen = [System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#303440"),1)
-    $g.DrawRectangle($pen,0,0,$w-1,$h-1); $pen.Dispose()
+    Fill-Round $g "#1A1D27" 0 0 ($w*2-1) ($h*2-1) 20
+    $pen = [System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#303440"),2)
+    $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
+    $d = 40
+    $path.AddArc(1,1,$d,$d,180,90); $path.AddArc($w*2-$d-1,1,$d,$d,270,90)
+    $path.AddArc($w*2-$d-1,$h*2-$d-1,$d,$d,0,90); $path.AddArc(1,$h*2-$d-1,$d,$d,90,90)
+    $path.CloseFigure(); $g.DrawPath($pen,$path); $path.Dispose(); $pen.Dispose()
   }.GetNewClosure()
 }
 New-Card "card_welcome.bmp" 504 100
 New-Card "card_path.bmp" 504 72
 New-Card "card_check.bmp" 504 80
 
-New-Bitmap 112 44 "btn_primary.bmp" { param($g) Fill-Round $g "#F7A43A" 0 0 111 43 7 }
-New-Bitmap 112 44 "btn_primary_hover.bmp" { param($g) Fill-Round $g "#FFC066" 0 0 111 43 7 }
-New-Bitmap 112 44 "btn_ghost.bmp" {
+New-Bitmap 224 88 "btn_primary.bmp" "#181311" { param($g) Fill-Round $g "#F7A43A" 0 0 223 87 14 }
+New-Bitmap 224 88 "btn_primary_hover.bmp" "#181311" { param($g) Fill-Round $g "#FFC066" 0 0 223 87 14 }
+New-Bitmap 224 88 "btn_ghost.bmp" "#181311" {
   param($g)
-  Fill-Round $g "#111318" 0 0 111 43 7
+  Fill-Round $g "#111318" 0 0 223 87 14
   $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#3A3E48"),1)
-  $g.DrawRectangle($p,0,0,111,43); $p.Dispose()
+  $p.Dispose()
 }
-New-Bitmap 112 44 "btn_ghost_hover.bmp" {
+New-Bitmap 224 88 "btn_ghost_hover.bmp" "#181311" {
   param($g)
-  Fill-Round $g "#242832" 0 0 111 43 7
+  Fill-Round $g "#242832" 0 0 223 87 14
   $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#4A5060"),1)
   $g.DrawRectangle($p,0,0,111,43); $p.Dispose()
 }
@@ -63,15 +68,15 @@ foreach ($spec in @(@("check_off.bmp",$false),@("check_on.bmp",$true))) {
       $g.DrawLines($p,$pts); $p.Dispose()
     }
   }.GetNewClosure()
-  New-Bitmap 20 20 $name $paint
+  New-Bitmap 40 40 $name "#181311" $paint
 }
-New-Bitmap 56 56 "done.bmp" {
+New-Bitmap 112 112 "done.bmp" "#181311" {
   param($g)
-  $b=[System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml("#24352B"))
-  $g.FillEllipse($b,2,2,52,52); $b.Dispose()
-  $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#4BC58A"),3)
-  $g.DrawEllipse($p,2,2,52,52)
-  $pts=[System.Drawing.Point[]]@([System.Drawing.Point]::new(15,29),[System.Drawing.Point]::new(24,38),[System.Drawing.Point]::new(42,18))
+  $b=[System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml("#3A2A18"))
+  $g.FillEllipse($b,4,4,104,104); $b.Dispose()
+  $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#F7A43A"),6)
+  $g.DrawEllipse($p,4,4,104,104)
+  $pts=[System.Drawing.Point[]]@([System.Drawing.Point]::new(30,58),[System.Drawing.Point]::new(48,76),[System.Drawing.Point]::new(84,36))
   $g.DrawLines($p,$pts); $p.Dispose()
 }
 $iconPath=Join-Path $PSScriptRoot "..\assets\clipvault.ico"
