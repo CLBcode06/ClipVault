@@ -99,6 +99,8 @@ begin
       if UninstallerExitCode = 0 then
       begin
         MsgBox('ClipVault has been uninstalled. Your clips and settings have been kept.', mbInformation, MB_OK);
+        { Remove the now-empty application directory only; RemoveDir fails safely if anything remains. }
+        RemoveDir(ExpandConstant('{app}'));
         WizardForm.Close;
         Result := False;
       end
