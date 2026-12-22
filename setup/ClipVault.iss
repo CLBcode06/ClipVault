@@ -462,8 +462,7 @@ procedure ShowDesignPage(PageID: Integer);
 var
   KnownPage: Boolean;
 begin
-  Log(Format('ShowDesignPage: PageID=%d WelcomePage.ID=%d PageWelcome.Visible=%s',
-    [PageID, WelcomePage.ID, BoolToStr(PageWelcome.Visible, True)]));
+  Log(Format('ShowDesignPage: PageID=%d WelcomePage.ID=%d PageWelcome.Visible=%s', [PageID, WelcomePage.ID, BoolToStr(PageWelcome.Visible, True)]));
 
   { Keep the stock Preparing page visible for the existing-install/running-app
     flow. It is not one of the custom design pages. }
@@ -489,8 +488,7 @@ begin
   PageOptions.Visible := PageID = OptionsPage.ID;
   PageInstall.Visible := PageID = wpInstalling;
   PageFinish.Visible := PageID = wpFinished;
-  Log(Format('ShowDesignPage: after update PageWelcome.Visible=%s',
-    [BoolToStr(PageWelcome.Visible, True)]));
+  Log(Format('ShowDesignPage: after update PageWelcome.Visible=%s', [BoolToStr(PageWelcome.Visible, True)]));
   if PageID = WelcomePage.ID then SetStep(0);
   if PageID = OptionsPage.ID then SetStep(1);
   if PageID = wpInstalling then SetStep(2);
