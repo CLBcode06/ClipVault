@@ -1,11 +1,13 @@
 #define AppName "ClipVault"
 #ifndef AppVersion
-  #define AppVersion "0.6.0"
+  #define AppVersion "0.6.1"
 #endif
 #define AppPublisher "ClipVault"
 #define AppExeName "clipvault.exe"
 
 [Setup]
+; Keep this AppId stable across releases so Inno Setup recognises an existing
+; ClipVault installation and upgrades it in place instead of creating a second app.
 AppId={{6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500}}
 AppName={#AppName}
 AppVersion={#AppVersion}
@@ -21,11 +23,16 @@ OutputBaseFilename=ClipVault-{#AppVersion}-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+Uninstallable=yes
+UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\ClipVault.exe
 CloseApplications=yes
 RestartApplications=no
 UsePreviousAppDir=yes
-; User settings and recordings live outside {app}; uninstall intentionally leaves them untouched.
+SetupMutex=ClipVaultSetupMutex
+; Clips, settings, indexes and logs are stored below the user's Videos\ClipVault
+; data root, outside {app}. Updating or uninstalling the application must not
+; delete that user data.
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
@@ -38,6 +45,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\ClipVault"; Filename: "{app}\ClipVault.exe"; WorkingDir: "{app}"
+Name: "{group}\Uninstall ClipVault"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\ClipVault"; Filename: "{app}\ClipVault.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
