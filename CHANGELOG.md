@@ -1,8 +1,8 @@
 ## [0.7.0] - Unreleased
 
 ### Installer and setup experience
-- Started a ClipVault-branded Windows installer overhaul using Inno Setup's modern dark appearance.
-- Added a larger, resizable setup window, branded welcome copy, amber accent treatment, and clearer navigation labels.
+- Replaced the stock Inno Setup welcome screen with a custom ClipVault-branded page built from native installer controls, including a charcoal hero panel, amber accent, release version, and user-data reassurance.
+- Kept the modern dark installer shell and clearer navigation labels; the remaining maintenance, install-progress, and completion screens are still being redesigned.
 - Improved uninstall confirmation messaging and explicitly reassure users that clips, screenshots, and settings are preserved.
 - Kept the existing installation identity and per-user installation model so upgrades continue to target the existing installation.
 
