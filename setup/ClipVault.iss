@@ -297,10 +297,10 @@ end;
 
 procedure ExitClick(Sender: TObject);
 begin
-  { The custom Exit button is independent of the stock Cancel button, which is
-    hidden on custom pages. Close the wizard directly instead of invoking its
-    hidden button's click handler. }
-  WizardForm.Close;
+  { Set the modal result so Inno Setup exits through its normal cancellation
+    path, even while the stock navigation buttons are hidden. }
+  Log('ExitClick: requesting installer cancellation');
+  WizardForm.ModalResult := mrCancel;
 end;
 
 procedure FinishClick(Sender: TObject);
@@ -604,16 +604,11 @@ end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
 begin
-  { Allow the title-bar close button and stock Cancel action to close the
-    installer while custom pages are displayed. Suppress the extra prompt. }
-  Cancel := True;
-  Confirm := False;
+  Log(Format('CancelButtonClick: CurPageID=%d UninstallCompleted=%s',
+    [CurPageID, IntToStr(Ord(UninstallCompleted))]));
 
-  { Once the old installation has been removed, do not allow cancellation
-    to interrupt the replacement-install flow. }
-  if UninstallCompleted then
-  begin
-    Cancel := False;
-    Confirm := False;
-  end;
+  { Permit normal cancellation from both the title-bar X and Cancel button.
+    Do not show a second confirmation dialog. }
+  Cancel := not UninstallCompleted;
+  Confirm := False;
 end;
