@@ -70,7 +70,12 @@ jobs:
         run: choco install innosetup --yes --no-progress
       - name: Generate installer UI bitmaps
         shell: pwsh
-        run: ./setup/generate-ui.ps1
+        run: |
+          ./setup/generate-ui.ps1
+          $required = @('logo.bmp', 'card_welcome.bmp', 'card_path.bmp', 'card_check.bmp', 'btn_primary.bmp', 'btn_primary_hover.bmp', 'btn_ghost.bmp', 'btn_ghost_hover.bmp', 'check_off.bmp', 'check_on.bmp', 'done.bmp')
+          foreach ($name in $required) {
+            if (-not (Test-Path "setup/ui/$name")) { throw "Installer UI asset was not generated: $name" }
+          }
       - name: Build installer and checksum
         shell: pwsh
         run: |
