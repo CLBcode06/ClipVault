@@ -4,7 +4,7 @@ $ui = Join-Path $PSScriptRoot "ui"
 New-Item -ItemType Directory -Force -Path $ui | Out-Null
 
 function New-Bitmap([int]$W,[int]$H,[string]$Name,[scriptblock]$Paint) {
-  function Fill-Round($graphics,[string]$color,[int]$x,[int]$y,[int]$w,[int]$h,[int]$r) {
+  function global:Fill-Round($graphics,[string]$color,[int]$x,[int]$y,[int]$w,[int]$h,[int]$r) {
     $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
     $d = 2*$r
     $path.AddArc($x,$y,$d,$d,180,90); $path.AddArc($x+$w-$d,$y,$d,$d,270,90)
