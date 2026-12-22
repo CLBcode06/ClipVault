@@ -1,8 +1,8 @@
 #define AppName "ClipVault"
 #ifndef AppVersion
   #define AppVersion "0.7.0"
-#define IconFile "assets\\clipvault.ico"
 #endif
+#define IconFile "..\\assets\\clipvault.ico"
 #define AppPublisher "ClipVault"
 #define AppExeName "clipvault.exe"
 #define AppIdGuid "6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500"
