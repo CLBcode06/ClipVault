@@ -8,12 +8,12 @@ ClipVault is a native Windows application. A clean build, signed publisher ident
 - Publish the portable ZIP, installer EXE and separate SHA-256 sidecar checksums to the official GitHub Release.
 - Keep the application purpose, publisher identity, installation behaviour and data handling accurately described. Do not bundle unrelated software, change browser settings, add startup persistence without clear user choice, or use packers/obfuscators.
 - Keep dependencies audited and retain the source code and release workflow for public inspection.
-- **Official tagged releases must be Authenticode-signed.** The release workflow refuses to publish a `v*` tag if a signing certificate is not configured. Non-release CI builds may be unsigned for testing.
-- Configure these GitHub Actions repository secrets using a legitimate publisher code-signing certificate issued to the actual publisher:
+- Authenticode signing is **optional**, matching the v0.6.0 release workflow. A missing certificate must not block a tagged release.
+- If a legitimate publisher certificate is available, these GitHub Actions repository secrets can be configured:
   - `WINDOWS_CERTIFICATE_BASE64`: base64-encoded PFX certificate.
   - `WINDOWS_CERTIFICATE_PASSWORD`: PFX password.
-- The release workflow signs `ClipVault.exe` with SHA-256 and an RFC 3161 timestamp, verifies the signature, packages the signed executable in the portable ZIP, then signs and verifies the Setup installer EXE too. SHA-256 checksums are generated **after** signing.
-- Keep the PFX and password only in GitHub Actions secrets. Never commit the certificate, password, or temporary PFX to the repository or release artifacts.
+- When both secrets are present, the workflow signs `ClipVault.exe` with SHA-256 and an RFC 3161 timestamp before packaging. The Inno Setup installer itself is not signed by this workflow. When the secrets are absent, both the executable and installer are built unsigned, as they were for v0.6.0. SHA-256 checksums are generated for the resulting artifacts.
+- If configured, keep the PFX and password only in GitHub Actions secrets. Never commit the certificate, password, or temporary PFX to the repository or release artifacts.
 
 A publisher certificate must identify the real publisher. Do not use a self-signed certificate, a borrowed certificate, or a certificate issued under a misleading identity. Signing helps users identify the publisher and builds a consistent signing history; it does not certify that software is harmless and does not instantly create download reputation.
 
