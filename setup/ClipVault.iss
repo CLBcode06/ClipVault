@@ -4,11 +4,12 @@
 #endif
 #define AppPublisher "ClipVault"
 #define AppExeName "clipvault.exe"
+#define AppIdValue "{{6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500}}"
 
 [Setup]
 ; Keep this AppId stable across releases so Inno Setup recognises an existing
 ; ClipVault installation and upgrades it in place instead of creating a second app.
-AppId={{6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500}}
+AppId={#AppIdValue}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
@@ -30,9 +31,7 @@ CloseApplications=yes
 RestartApplications=no
 UsePreviousAppDir=yes
 SetupMutex=ClipVaultSetupMutex
-; Clips, settings, indexes and logs are stored below the user's Videos\ClipVault
-; data root, outside {app}. Updating or uninstalling the application must not
-; delete that user data.
+; User data is stored outside {app}; neither updating nor uninstalling removes it.
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
@@ -50,3 +49,63 @@ Name: "{autodesktop}\ClipVault"; Filename: "{app}\ClipVault.exe"; WorkingDir: "{
 
 [Run]
 Filename: "{app}\ClipVault.exe"; Description: "Launch ClipVault"; Flags: postinstall nowait skipifsilent
+
+[Code]
+var
+  ExistingInstallPage: TInputOptionWizardPage;
+  ExistingUninstaller: string;
+  ExistingInstallDetected: Boolean;
+
+function FindExistingInstall(): Boolean;
+var
+  UninstallKey: string;
+begin
+  UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + '{#AppIdValue}' + '_is1';
+  Result := RegQueryStringValue(HKCU, UninstallKey, 'UninstallString', ExistingUninstaller);
+  if not Result then
+    Result := RegQueryStringValue(HKLM, UninstallKey, 'UninstallString', ExistingUninstaller);
+end;
+
+procedure InitializeWizard();
+begin
+  ExistingInstallDetected := FindExistingInstall();
+  if ExistingInstallDetected then
+  begin
+    ExistingInstallPage := CreateInputOptionPage(
+      wpWelcome,
+      'Existing ClipVault installation found',
+      'What would you like to do?',
+      'ClipVault is already installed. Choose whether to update the existing installation or uninstall it.',
+      True, False);
+    ExistingInstallPage.Add('Update ClipVault');
+    ExistingInstallPage.Add('Uninstall ClipVault');
+    ExistingInstallPage.SelectedValueIndex := 0;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  UninstallerExitCode: Integer;
+  UninstallerPath: string;
+begin
+  Result := True;
+  if ExistingInstallDetected and (CurPageID = ExistingInstallPage.ID) and
+     (ExistingInstallPage.SelectedValueIndex = 1) then
+  begin
+    UninstallerPath := RemoveQuotes(ExistingUninstaller);
+    if Exec(UninstallerPath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
+       '', SW_SHOW, ewWaitUntilTerminated, UninstallerExitCode) then
+    begin
+      if UninstallerExitCode = 0 then
+      begin
+        MsgBox('ClipVault has been uninstalled. Your clips and settings have been kept.', mbInformation, MB_OK);
+        WizardForm.Close;
+        Result := False;
+      end
+      else
+        MsgBox('The uninstaller did not complete successfully. You can try again from Windows Settings.', mbError, MB_OK);
+    end
+    else
+      MsgBox('Could not start the ClipVault uninstaller. You can uninstall it from Windows Settings.', mbError, MB_OK);
+  end;
+end;
