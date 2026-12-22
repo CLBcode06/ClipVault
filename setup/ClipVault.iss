@@ -121,6 +121,9 @@ begin
     Result.Font.Style := [fsBold];
   Result.SetBounds(ScaleX(X), ScaleY(Y), ScaleX(W), ScaleY(H));
   Result.Caption := Text;
+  Result.Visible := True;
+  { Keep labels above later-created bitmap and panel siblings. }
+  Result.BringToFront;
 end;
 
 function AddImage(Parent: TWinControl; FileName: String; X, Y, W, H: Integer): TBitmapImage;
@@ -170,6 +173,7 @@ begin
     Back := cBg;
   end;
   Image := AddImage(Page, FileName, X, Y, W, 44);
+  Image.SendToBack;
   Image.OnClick := Handler;
   Image.Cursor := crHand;
 
@@ -178,6 +182,8 @@ begin
   { Measure the text, then centre it vertically on the button at any DPI. }
   Text.AdjustHeight;
   Text.Top := Image.Top + (Image.Height - Text.Height) div 2;
+  Text.Visible := True;
+  Text.BringToFront;
   MakeClickable(Text, Handler);
 
   N := GetArrayLength(Buttons);
