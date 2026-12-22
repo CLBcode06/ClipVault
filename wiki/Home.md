@@ -23,9 +23,9 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
 | [Building and Testing](Building-and-Testing) | Build requirements, self-test notes, unit tests, benchmarks, packaging |
 | [Troubleshooting](Troubleshooting) | Common questions, recovery, diagnostics, and known limitations |
 
-## Quick start (v0.6.1)
+## Quick start (v0.6.2)
 
-1. Download `ClipVault-0.6.1-Setup-x64.exe` and `ClipVault-0.6.1-Setup-x64.exe.sha256` from the [v0.6.1 release](https://github.com/CLBcode06/ClipVault/releases) when published, verify the installer SHA-256, and run it to install per-user under `%LOCALAPPDATA%\Programs\ClipVault` (no administrator prompt). Alternatively download `ClipVault-0.6.1-win64.zip` and `ClipVault-0.6.1-win64.zip.sha256`, verify, extract, and run `ClipVault.exe`. The installer is a separate download and is not included in the portable ZIP. When ClipVault is already installed, the installer offers **Update ClipVault** or **Uninstall ClipVault**; see Installation.
+1. Download `ClipVault-0.6.2-Setup-x64.exe` and `ClipVault-0.6.2-Setup-x64.exe.sha256` from the [v0.6.2 release](https://github.com/CLBcode06/ClipVault/releases) when published, verify the installer SHA-256, and run it to install per-user under `%LOCALAPPDATA%\Programs\ClipVault` (no administrator prompt). Alternatively download `ClipVault-0.6.2-win64.zip` and `ClipVault-0.6.2-win64.zip.sha256`, verify, extract, and run `ClipVault.exe`. The installer is a separate download and is not included in the portable ZIP. When ClipVault is already installed, the installer offers **Update ClipVault** or **Uninstall ClipVault**; see Installation.
 2. ClipVault starts in the **system tray** (click the tray icon or press **F7** to open the dashboard). For new installations, closing the window exits by default; enable **Close to system tray** in Settings if you want the X button to hide the dashboard. Upgraded settings enable it automatically.
 3. Play a game, or switch to a browser/app. ClipVault follows the foreground window and keeps the
    configured pre-roll window buffered. Brief alt-tabs out of a game keep the previous buffer
