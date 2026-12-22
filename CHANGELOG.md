@@ -1,3 +1,17 @@
+## [0.7.0] - Unreleased
+
+### Installer and setup experience
+- Started a ClipVault-branded Windows installer overhaul using Inno Setup's modern dark appearance.
+- Added a larger, resizable setup window, branded welcome copy, amber accent treatment, and clearer navigation labels.
+- Improved uninstall confirmation messaging and explicitly reassure users that clips, screenshots, and settings are preserved.
+- Kept the existing installation identity and per-user installation model so upgrades continue to target the existing installation.
+
+### Planned for this release
+- Complete custom installer pages, progress and result notifications.
+- Improve update, repair, uninstall, and portable-install detection flows.
+- Add the in-app GitHub Releases updater with SHA-256 verification and separate stable/beta channels.
+- Continue UI/UX polish across navigation, clip library, player, settings, onboarding, and notifications.
+
 # Changelog
 
 ## [0.6.2] - 2026-12-22
