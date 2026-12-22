@@ -6,7 +6,7 @@
 - Make the per-user Inno Setup installer explicitly support in-place upgrades by retaining the stable application ID and previous installation directory. Re-running the installer updates the existing ClipVault installation rather than creating a separate installation.
 - Explicitly register the application uninstaller and add an **Uninstall ClipVault** entry to the Start Menu program group, alongside the standard Windows Installed Apps / Apps & features uninstall registration.
 - Prevent concurrent installer instances with a setup mutex and close ClipVault before replacing installed application files.
-- Keep user data safe: clips, screenshots, settings, library indexes and logs are stored in the user's Videos\\ClipVault data directory, outside the application install directory. The installer does not delete that data during upgrades or uninstall.
+- Keep user data safe: clips, screenshots, settings, library indexes and logs are stored outside the application install directory at the user's configured library root (default: Videos\\ClipVault). The installer does not delete that data during upgrades or uninstall.
 - Keep the installer per-user and x64; no administrator elevation is required.
 
 ### Validation status
