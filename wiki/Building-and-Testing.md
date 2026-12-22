@@ -34,7 +34,7 @@ cargo build --release --locked
 target\release\clipvault.exe --version
 ```
 
-For **v0.6.0** the Windows CI `rust-tests` workflow runs:
+For **v0.6.2** the Windows CI workflow runs:
 
 - formatting check (`cargo fmt --all -- --check`, check-only, not rewriting source),
 - Clippy with warnings denied on all targets/features,
@@ -45,7 +45,7 @@ For **v0.6.0** the Windows CI `rust-tests` workflow runs:
 - an optimized release build,
 - portable ZIP/checksum packaging and separate Inno Setup installer/checksum packaging.
 
-The workflow runs on `push`, `pull_request` and manual `workflow_dispatch`, and uploads the portable ZIP + checksum and installer EXE + checksum as separate workflow artifacts with 14-day retention. The coverage job is advisory (non-blocking). The separate **Release build (tag)** workflow (which also runs on pull requests) performs the `--version` smoke test; see [Packaging a release](#packaging-a-release).
+The workflow runs on `push`, `pull_request` and manual `workflow_dispatch`, and uploads the portable ZIP + checksum and installer EXE + checksum as separate workflow artifacts with 14-day retention. The v0.6.2 run [#51151302104](https://github.com/CLBcode06/ClipVault/actions/runs/51151302104) passed all steps on commit `4a56d3523cf2835909072bfc24018b90ff24ea6b`, including formatting, Clippy, tests, all-targets build, scaler benchmark, `cargo audit`, optimized Windows build, both packages/checksums and the advisory coverage job. Manual Windows testing by the developer confirmed v0.6.2 works; the verified installer and portable ZIP (with checksums) are published as permanent assets on the [v0.6.2 Release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.6.2). The coverage job is advisory (non-blocking). The separate **Release build (tag)** workflow (which also runs on pull requests) performs the `--version` smoke test; see [Packaging a release](#packaging-a-release).
 
 The expanded unit suite covers native MP4 writing and library MP4 parsing, MP4 box/sample tables, AVCC and AAC configuration, edit lists/timestamps/offsets, replay memory/pairing and adaptive budget logic, bounded encoded replay snapshots/keyframe/audio-leading-packet/low-memory drains, encoded ring timestamps and H.264 SPS/PPS recovery, exact 1920x1080 encode dimensions and odd-native padding, audio conversion/bounds/elapsed-time chunking/storage reuse/FIFO bounds, replay target gating (games/browsers/system surfaces/ClipVault self), settings migrations to schema v7, storage roots, capture crop/error/pool/readback handling, JPEG scratch/recycling, logging (including async writer), locking, hotkeys, PNG/JPEG, and live encode/MF mux checks available on the machine.
 

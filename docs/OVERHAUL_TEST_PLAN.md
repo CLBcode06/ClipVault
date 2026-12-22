@@ -44,6 +44,12 @@ For each available GPU vendor (NVIDIA, AMD, Intel), record the GPU model, driver
 When the minimal trim workflow is implemented:
 
 - [ ] Open a local clip in the preview.
+- [ ] Hover a clip card and confirm a muted video preview appears after the debounce.
+- [ ] Confirm preview cadence follows the 10/15/30 FPS setting.
+- [ ] Move rapidly between cards and leave/re-enter; confirm stale previews do not appear and only the current card previews.
+- [ ] Open the preview modal or Settings while hovering; confirm the hover player stops and memory is released.
+- [ ] Confirm hover previews do not create files in CaptureLibrary or Temp and do not affect storage accounting/cleanup.
+- [ ] Test hover previews while replay capture and F9 recording are active; check for UI stalls, audio interference, and elevated CPU/RAM use.
 - [ ] Set an in-point and out-point and reject invalid/empty ranges.
 - [ ] Save the trimmed result as a new file.
 - [ ] Confirm the original file remains unchanged.

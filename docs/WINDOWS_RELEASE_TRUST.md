@@ -5,14 +5,14 @@ ClipVault is a native Windows application. A clean build, signed publisher ident
 ## Release controls
 
 - Build release binaries on the repository's Windows GitHub Actions runner from a versioned source revision.
-- Publish the portable ZIP, installer EXE and separate SHA-256 sidecar checksums to the official GitHub Release.
+- Publish the portable ZIP, installer EXE and separate SHA-256 sidecar checksums to the official GitHub Release. Before publication, CI uploads separate installer and portable artifacts that expire after 14 days; these are not permanent release downloads.
 - Keep the application purpose, publisher identity, installation behaviour and data handling accurately described. Do not bundle unrelated software, change browser settings, add startup persistence without clear user choice, or use packers/obfuscators.
 - Keep dependencies audited and retain the source code and release workflow for public inspection.
-- Authenticode signing is **optional**, matching the v0.6.0 release workflow. A missing certificate must not block a tagged release.
+- Authenticode signing is **optional**, matching the v0.6.2 release workflow. A missing certificate must not block a tagged release.
 - If a legitimate publisher certificate is available, these GitHub Actions repository secrets can be configured:
   - `WINDOWS_CERTIFICATE_BASE64`: base64-encoded PFX certificate.
   - `WINDOWS_CERTIFICATE_PASSWORD`: PFX password.
-- When both secrets are present, the workflow signs `ClipVault.exe` with SHA-256 and an RFC 3161 timestamp before packaging. The Inno Setup installer itself is not signed by this workflow. When the secrets are absent, both the executable and installer are built unsigned, as they were for v0.6.0. SHA-256 checksums are generated for the resulting artifacts.
+- When both secrets are present, the workflow signs `ClipVault.exe` with SHA-256 and an RFC 3161 timestamp before packaging. The Inno Setup installer itself is not signed by this workflow. When the secrets are absent, both the executable and installer are built unsigned, as they are for the v0.6.2 CI build. SHA-256 checksums are generated for the resulting artifacts.
 - If configured, keep the PFX and password only in GitHub Actions secrets. Never commit the certificate, password, or temporary PFX to the repository or release artifacts.
 
 A publisher certificate must identify the real publisher. Do not use a self-signed certificate, a borrowed certificate, or a certificate issued under a misleading identity. Signing helps users identify the publisher and builds a consistent signing history; it does not certify that software is harmless and does not instantly create download reputation.
@@ -28,8 +28,8 @@ If Chrome reports a dangerous or uncommon download:
 3. Verify that the download is from the official repository release and compare its SHA-256 against the published sidecar checksum.
 4. Check the file signature with PowerShell:
    ```powershell
-   Get-AuthenticodeSignature .\ClipVault-0.6.1-Setup-x64.exe | Format-List
-   Get-FileHash .\ClipVault-0.6.1-Setup-x64.exe -Algorithm SHA256
+   Get-AuthenticodeSignature .\ClipVault-0.6.2-Setup-x64.exe | Format-List
+   Get-FileHash .\ClipVault-0.6.2-Setup-x64.exe -Algorithm SHA256
    ```
 5. If the detection appears incorrect, report the exact public download URL to Google's [Safe Browsing incorrect-warning report](https://safebrowsing.google.com/safebrowsing/report_error/). Include the filename, SHA-256, exact Chrome warning, and that it is the official ClipVault release. Google controls the review and classification.
 6. If Google Search Console reports a site security issue for a website you control, follow Google's [Security Issues report guidance](https://support.google.com/webmasters/answer/9044101) and request a review after correcting the listed issue.

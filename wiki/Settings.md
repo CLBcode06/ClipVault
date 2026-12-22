@@ -40,7 +40,7 @@ indexed and are not moved.
 | F8 replay length | 30 s (5–300) | Rolling replay-window duration saved by F8. It also bounds how much history can be held and is separate from F9 duration. The adaptive replay budget may hold a shorter window at high resolution/high entropy; Settings shows an amber warning when estimated capacity is below the configured length. |
 | Replay frame rate (F8) | 15 fps | Frame rate of the rolling replay buffer: **24/30/60/120/144** presets or a custom **1–512** value. Independent of F9. |
 | Recording frame rate (F9) | 60 fps | Frame rate for live recording: the same **24/30/60/120/144** presets and custom **1–512** range. Independent of F8. |
-| Hover preview FPS | 15 fps | **10, 15, or 30 FPS** persisted setting for clip-card hover previews. Automatic hover-video decoding is disabled in 0.6.0 (poster/thumbnail decoding remains); it does not change F8/F9 capture or player playback. |
+| Hover preview FPS | 15 fps | **10, 15, or 30 FPS** cadence for the muted clip-card hover previews restored in v0.6.2. Opening is debounced by 250 ms and runs on a background worker; it does not change F8/F9 capture or normal player playback. |
 | Replay resolution (F8) | Native | 720p/1080p/1440p/4K (aspect ratio preserved) or Native. |
 | Recording resolution (F9) | Native | Same presets, applied to live recordings. |
 | Resolution behavior | Automatic | A resolution preset always fits the source into the exact preset size with letterboxing/pillarboxing. Native preserves the source size (odd dimensions are padded to even). The old scaling setting is retained only for settings-file compatibility. |

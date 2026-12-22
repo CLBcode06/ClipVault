@@ -297,6 +297,8 @@ pub struct AppState {
     /// Clip currently under the pointer; opening is delayed until hover settles.
     hover_requested: Option<String>,
     hover_request_since: std::time::Instant,
+    /// Prevent repeated reopen attempts when a clip cannot be decoded.
+    hover_attempted: Option<String>,
     /// Media Foundation open runs off the window thread; the timer adopts completed players.
     hover_open_rx:
         Option<std::sync::mpsc::Receiver<(String, Result<crate::player::ClipPlayer, String>)>>,
@@ -922,6 +924,7 @@ impl AppState {
             hover_player: None,
             hover_requested: None,
             hover_request_since: std::time::Instant::now(),
+            hover_attempted: None,
             hover_open_rx: None,
             hover_preview_last_tick: std::time::Instant::now(),
             hit_clip: None,
@@ -3376,13 +3379,90 @@ unsafe extern "system" fn wnd_proc(
                 if pending > 0 && st.tab != Tab::Settings && st.selected.is_none() {
                     spawn_thumbs(st);
                 }
-                // Automatic hover decoding is disabled in this build. It created a
-                // second Media Foundation reader during dashboard/replay startup and is
-                // being removed from the timer path until the Windows freeze is resolved.
-                // Explicitly opened clips continue to use the normal player below.
-                st.hover_requested = None;
-                st.hover_player = None;
-                st.hover_open_rx = None;
+                // Hover previews open on a worker after the pointer settles. This keeps
+                // Media Foundation startup off the window thread and guarantees at most one
+                // active preview player for the card currently under the pointer.
+                if st.hover_requested.is_none() || st.selected.is_some() || st.tab == Tab::Settings {
+                    st.hover_player = None;
+                    st.hover_open_rx = None;
+                    st.hover_attempted = None;
+                } else {
+                    let wanted = st.hover_requested.clone();
+                    let active_id = st.hover_player.as_ref().map(|(id, _)| id.clone());
+                    if active_id != wanted {
+                        st.hover_player = None;
+                    }
+                    if let Some(rx) = st.hover_open_rx.take() {
+                        match rx.try_recv() {
+                            Ok((id, result)) => {
+                                if wanted.as_deref() == Some(id.as_str()) {
+                                    match result {
+                                        Ok(mut preview) => {
+                                            preview.set_playing(true);
+                                            st.hover_preview_last_tick = std::time::Instant::now();
+                                            st.hover_player = Some((id.clone(), preview));
+                                            st.hover_attempted = Some(id);
+                                            changed = true;
+                                        }
+                                        Err(error) => {
+                                            crate::log::warn(format!("Hover preview could not open: {error}"));
+                                            st.hover_attempted = Some(id);
+                                        }
+                                    }
+                                }
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                st.hover_open_rx = Some(rx);
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                        }
+                    }
+                    if st.hover_open_rx.is_none()
+                        && st.hover_player.is_none()
+                        && wanted.as_ref() != st.hover_attempted.as_ref()
+                        && st.hover_request_since.elapsed() >= std::time::Duration::from_millis(250)
+                    {
+                        if let Some(id) = wanted {
+                            if let Some(item) = st.snapshot.library.items.iter()
+                                .find(|item| item.id == id && item.kind == "clip" && item.exists)
+                            {
+                                let path = st.item_path(item);
+                                let fps = st.snapshot.settings.preview_fps.clamp(10, 30);
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                let worker_id = id.clone();
+                                let spawn = std::thread::Builder::new()
+                                    .name("clipvault-hover-preview".into())
+                                    .stack_size(8 * 1024 * 1024)
+                                    .spawn(move || {
+                                        let result = crate::player::ClipPlayer::open_silent(&path, fps)
+                                            .map_err(|error| format!("{error:#}"));
+                                        let _ = tx.send((worker_id, result));
+                                    });
+                                match spawn {
+                                    Ok(_) => st.hover_open_rx = Some(rx),
+                                    Err(error) => {
+                                        crate::log::warn(format!("Could not start hover preview worker: {error}"));
+                                        st.hover_attempted = Some(id);
+                                    }
+                                }
+                            } else {
+                                st.hover_attempted = Some(id);
+                            }
+                        }
+                    }
+                }
+                let preview_interval = std::time::Duration::from_secs_f64(
+                    1.0 / st.snapshot.settings.preview_fps.clamp(10, 30) as f64,
+                );
+                if st.hover_player.is_some()
+                    && st.hover_preview_last_tick.elapsed() >= preview_interval
+                {
+                    if let Some((_, preview)) = st.hover_player.as_mut() {
+                        preview.tick();
+                    }
+                    st.hover_preview_last_tick = std::time::Instant::now();
+                    changed = true;
+                }
                 if let Some((_, ps)) = st.player.as_mut() {
                     ps.player.tick();
                     // Playback controls and timestamps need only a modest refresh cadence.
@@ -3633,6 +3713,7 @@ unsafe extern "system" fn wnd_proc(
                     st.hover_requested = wanted;
                     st.hover_player = None;
                     st.hover_open_rx = None;
+                    st.hover_attempted = None;
                     st.hover_request_since = std::time::Instant::now();
                 }
                 if prev != st.hover {
@@ -3651,6 +3732,7 @@ unsafe extern "system" fn wnd_proc(
                 st.hover_player = None;
                 st.hover_requested = None;
                 st.hover_open_rx = None;
+                st.hover_attempted = None;
                 st.hover_request_since = std::time::Instant::now();
                 st.hover_preview_last_tick = std::time::Instant::now();
                 st.invalidate();

@@ -1,6 +1,19 @@
 # Changelog
 
-## [0.6.1] - Unreleased
+## [0.6.2] - 2026-12-22
+
+### Preview clips
+- Restore muted, automatic clip-card hover previews using the saved MP4 clip as the playback source. Preview opening is debounced and Media Foundation initialisation runs on a background worker so the dashboard window thread is not blocked.
+- Reuse the existing **Hover preview FPS** setting (10/15/30 FPS) and the silent video-only player; preview playback does not open an audio device or play clip audio.
+- Use the same MP4 playback path for clips produced by the native H.264/AAC MP4 writer and the Media Foundation fallback, without re-encoding or creating duplicate preview video files.
+- Keep preview frames and player state in memory only. No preview files are added to the library or Temp folder, so storage accounting and automatic cleanup continue to apply only to actual captures and existing temporary recording/replay files.
+- Cancel stale hover requests when the pointer leaves a card, another card is hovered, the preview modal opens, or Settings is selected. Failed preview opens are logged and are not repeatedly retried until the hover target changes.
+
+### Validation status
+- Windows GitHub Actions run 51151302104 passed on commit `4a56d3523cf2835909072bfc24018b90ff24ea6b`: formatting, Clippy (warnings denied), unit tests, all-targets build, CPU scaler benchmark, dependency audit, optimized Windows executable, portable ZIP + checksum, and Inno Setup installer + checksum packaging all succeeded. The advisory coverage job also succeeded.
+- The workflow uploaded separate `ClipVault-installer-win64` and `ClipVault-portable-win64` artifacts. Manual Windows testing by the developer confirmed the restored clip-card hover previews work. The portable ZIP and installer EXE (with their SHA-256 checksums) are published as permanent GitHub Release assets.
+
+## [0.6.1] - 2026-12-22
 
 ### Windows installer improvements
 - Keep the stable Inno Setup application ID and previous install directory so updates replace the existing per-user installation in place.
@@ -18,7 +31,7 @@
 
 ### Validation status
 - The Windows CI workflow compiles the installer and checks its versioned output and SHA-256 checksum.
-- Manual Windows validation is still required before publishing: fresh installation, in-place upgrade from v0.6.0, the Update and Uninstall maintenance choices, uninstall from Windows Installed Apps and the Start Menu, and confirming user data remains intact after uninstall.
+- Manual Windows testing confirmed fresh installation, in-place upgrade from v0.6.0, the Update and Uninstall maintenance choices, uninstall from Windows Installed Apps and the Start Menu, and that user data remains intact after uninstall.
 
 ## [0.6.0] - 2026-12-21
 
@@ -101,7 +114,7 @@ ClipVault **0.6.0** is a significant release that overhauls the clipping pipelin
 - **Real-world gameplay validation is still required**, especially audio/video synchronization across different hardware and 60/144 FPS workloads (issue #37). CI and synthetic tests are not a substitute for real-device gameplay testing; the player's playback-side fixes do not prove F8 capture-side sync is correct.
 - The native direct MP4 writer deliberately supports the exact stream shapes produced by ClipVault's continuous H.264/AAC ring (H.264 video, optional AAC-LC 48 kHz stereo, monotonically ordered timestamps, 32-bit sizes/offsets, no B-frame reordering). Unsupported streams fail closed to the Media Foundation mux fallback. The fallback may omit audio when Media Foundation provides no AAC user data.
 - Continuous encoded replay accepts software H.264 at startup/target change with a higher-CPU warning, but resize/recovery replacements still require hardware H.264 and stop replay otherwise. H.265 remains JPEG-buffered and re-encoded, with no continuous HEVC ring.
-- Automatic hover-video preview decoding is disabled in 0.6.0 (the FPS setting is retained); poster/thumbnail decoding remains active.
+- Automatic hover-video preview decoding is disabled in 0.6.0 (the FPS setting is retained); poster/thumbnail decoding remains active. Restored in 0.6.2: clip-card hover previews again decode the saved MP4 silently on a background worker.
 - There is no first-run **Clip on any target** prompt; schema v7 resets the setting to Off once on upgrade, and Windows system surfaces are always rejected. Uncatalogued games must be marked with **Mark as game** or clipped with **Clip on any target** enabled.
 - The adaptive replay budget is a payload cap, not a total process RAM limit; high-resolution/high-entropy content can hold a shorter window than configured. No new end-to-end process memory benchmark is claimed for 0.6.0; the scaler benchmark covers only CPU `render_frame`, and GPU scaling is not implemented.
 - Windows 10/11 x64 is the only supported target. Exclusive fullscreen, DRM-protected content, anti-cheat combinations, GPU vendor/driver variations and extended sessions have not been exhaustively validated. `--self-test` requires a real desktop session, capture devices and audio endpoints; do not treat a failed self-test in an unsupported/headless environment as proof that manual recording is broken.
