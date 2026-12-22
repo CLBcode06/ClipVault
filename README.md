@@ -29,6 +29,8 @@ Command line: `ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>
 
 ### Capture and replay
 
+- **Clip-card hover previews (v0.6.2):** hovering a clip card opens a muted preview of the original saved MP4 after a short debounce. Preview decoding starts on a background worker, follows the **Hover preview FPS** setting (10/15/30 FPS), and is cancelled when the hover target changes or the preview is no longer relevant. It does not create proxy/preview files, re-encode clips, or play audio.
+
 - **Foreground target tracking:** ClipVault detects the game, browser page, application or desktop in front, chooses a capture rectangle, and files captures into the local library.
 - **Frame sources:** Windows Graphics Capture (WGC), with DXGI Desktop Duplication and GDI fallback paths. WGC is the preferred direct-capture path and is also used for screenshots when available.
 - **Rolling pre-roll replay (F8):** keeps the previous configured clip-length window in the background and saves it when F8 is pressed or **Save clip** is chosen. The replay buffer follows the foreground target, starts a fresh segment on target/size changes, and pauses while a live recording is running.
