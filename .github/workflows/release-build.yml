@@ -78,6 +78,9 @@ jobs:
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup --yes --no-progress
+      - name: Generate installer UI bitmaps
+        shell: pwsh
+        run: ./setup/generate-ui.ps1
       - name: Build installer and checksum
         shell: pwsh
         env:
