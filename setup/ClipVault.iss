@@ -67,7 +67,6 @@ var
     SecondaryButtonText: TNewStaticText;
   DesktopCheck, LaunchCheck: TNewCheckBox;
   InstallPathEdit: TNewEdit;
-  ProgressFill: TPanel;
   ExistingUninstaller: string;
   ExistingInstallDetected, UninstallCompleted: Boolean;
   LaunchExitCode: Integer;
@@ -301,7 +300,10 @@ begin
   DesktopCheck.Caption := 'Desktop shortcut';
   DesktopCheck.Checked := False;
   DesktopCheck.SetBounds(ScaleX(20), ScaleY(18), ScaleX(450), ScaleY(24));
-  StyleText(DesktopCheck, 10, clWhite, True);
+  DesktopCheck.Font.Name := 'Segoe UI';
+  DesktopCheck.Font.Size := 10;
+  DesktopCheck.Font.Color := clWhite;
+  DesktopCheck.Font.Style := [fsBold];
   CreateText(LaunchSubtitle, LaunchCard, 'Add ClipVault to your desktop', 56, 43, 400, 20, 9, $00A4A6AD, False);
 
   { Install page }
@@ -336,7 +338,10 @@ begin
   LaunchCheck.Caption := 'Launch ClipVault';
   LaunchCheck.Checked := True;
   LaunchCheck.SetBounds(ScaleX(20), ScaleY(14), ScaleX(450), ScaleY(24));
-  StyleText(LaunchCheck, 10, clWhite, True);
+  LaunchCheck.Font.Name := 'Segoe UI';
+  LaunchCheck.Font.Size := 10;
+  LaunchCheck.Font.Color := clWhite;
+  LaunchCheck.Font.Style := [fsBold];
   CreateText(LaunchSubtitle, LaunchCard, 'Open the app when setup closes', 56, 40, 400, 22, 9, $00A4A6AD, False);
 
   CreateButton(FooterPanel, SecondaryButton, SecondaryButtonText,
