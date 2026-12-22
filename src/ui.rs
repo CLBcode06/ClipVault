@@ -3429,13 +3429,14 @@ unsafe extern "system" fn wnd_proc(
                                 let path = st.item_path(item);
                                 let fps = st.snapshot.settings.preview_fps.clamp(10, 30);
                                 let (tx, rx) = std::sync::mpsc::channel();
+                                let worker_id = id.clone();
                                 let spawn = std::thread::Builder::new()
                                     .name("clipvault-hover-preview".into())
                                     .stack_size(8 * 1024 * 1024)
                                     .spawn(move || {
                                         let result = crate::player::ClipPlayer::open_silent(&path, fps)
                                             .map_err(|error| format!("{error:#}"));
-                                        let _ = tx.send((id, result));
+                                        let _ = tx.send((worker_id, result));
                                     });
                                 match spawn {
                                     Ok(_) => st.hover_open_rx = Some(rx),
