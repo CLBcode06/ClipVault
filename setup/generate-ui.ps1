@@ -13,7 +13,7 @@ function New-Bitmap([int]$W,[int]$H,[string]$Name,[scriptblock]$Paint) {
   $bmp.Save((Join-Path $ui $Name),[System.Drawing.Imaging.ImageFormat]::Bmp)
   $bmp.Dispose()
 }
-function Fill-Round($g,[string]$color,[int]$x,[int]$y,[int]$w,[int]$h,[int]$r) {
+function script:Fill-Round($g,[string]$color,[int]$x,[int]$y,[int]$w,[int]$h,[int]$r) {
   $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
   $d = 2*$r
   $path.AddArc($x,$y,$d,$d,180,90); $path.AddArc($x+$w-$d,$y,$d,$d,270,90)
