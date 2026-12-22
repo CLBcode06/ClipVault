@@ -1,5 +1,16 @@
 # Features
 
+## Clip-card hover previews (v0.6.2)
+
+Hover over a clip card in the library to preview the saved clip silently. The preview opens the original MP4 directly after a short debounce; it does not create a proxy video, duplicate the clip, re-encode media, or play audio.
+
+- Preview decoding and Media Foundation reader startup run on a background worker so opening a preview does not block the dashboard thread.
+- Playback cadence follows **Settings > Video > Hover preview FPS** (10, 15 or 30 FPS).
+- Only the current hover target is retained. Moving to another card, leaving the card, opening the preview modal, or switching to Settings invalidates the previous request/player.
+- Failed preview opens are logged and are not repeatedly retried until the hover target changes.
+- Preview frames and player state are memory-only; see [Storage and Library](Storage-and-Library).
+
+
 ## Replay buffer — clips of the previous N seconds (F8)
 
 ClipVault continuously keeps the **most recent N seconds** of the foreground game, browser page,
