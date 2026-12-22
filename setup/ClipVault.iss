@@ -99,7 +99,7 @@ begin
       if UninstallerExitCode = 0 then
       begin
         MsgBox('ClipVault has been uninstalled. Your clips and settings have been kept.', mbInformation, MB_OK);
-        { The maintenance page runs before {app} is initialized, so derive the folder from the registered uninstaller path. }
+        { Derive the folder from the registered uninstaller path because the app directory is not initialized yet. }
         RemoveDir(ExtractFileDir(RemoveQuotes(ExistingUninstaller)));
         WizardForm.Close;
         Result := False;
