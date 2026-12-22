@@ -4,6 +4,15 @@ $ui = Join-Path $PSScriptRoot "ui"
 New-Item -ItemType Directory -Force -Path $ui | Out-Null
 
 function New-Bitmap([int]$W,[int]$H,[string]$Name,[scriptblock]$Paint) {
+  function Fill-Round($graphics,[string]$color,[int]$x,[int]$y,[int]$w,[int]$h,[int]$r) {
+    $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
+    $d = 2*$r
+    $path.AddArc($x,$y,$d,$d,180,90); $path.AddArc($x+$w-$d,$y,$d,$d,270,90)
+    $path.AddArc($x+$w-$d,$y+$h-$d,$d,$d,0,90); $path.AddArc($x,$y+$h-$d,$d,$d,90,90)
+    $path.CloseFigure()
+    $brush = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml($color))
+    $graphics.FillPath($brush,$path); $brush.Dispose(); $path.Dispose()
+  }
   $bmp = [System.Drawing.Bitmap]::new($W,$H,[System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
@@ -12,15 +21,6 @@ function New-Bitmap([int]$W,[int]$H,[string]$Name,[scriptblock]$Paint) {
   $g.Dispose()
   $bmp.Save((Join-Path $ui $Name),[System.Drawing.Imaging.ImageFormat]::Bmp)
   $bmp.Dispose()
-}
-function script:Fill-Round($g,[string]$color,[int]$x,[int]$y,[int]$w,[int]$h,[int]$r) {
-  $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
-  $d = 2*$r
-  $path.AddArc($x,$y,$d,$d,180,90); $path.AddArc($x+$w-$d,$y,$d,$d,270,90)
-  $path.AddArc($x+$w-$d,$y+$h-$d,$d,$d,0,90); $path.AddArc($x,$y+$h-$d,$d,$d,90,90)
-  $path.CloseFigure()
-  $brush = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml($color))
-  $g.FillPath($brush,$path); $brush.Dispose(); $path.Dispose()
 }
 function New-Card([string]$name,[int]$w,[int]$h) {
   New-Bitmap $w $h $name {
