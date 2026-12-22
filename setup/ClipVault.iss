@@ -604,6 +604,13 @@ end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
 begin
+  { Allow the title-bar close button and stock Cancel action to close the
+    installer while custom pages are displayed. Suppress the extra prompt. }
+  Cancel := True;
+  Confirm := False;
+
+  { Once the old installation has been removed, do not allow cancellation
+    to interrupt the replacement-install flow. }
   if UninstallCompleted then
   begin
     Cancel := False;
