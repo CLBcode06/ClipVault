@@ -61,11 +61,12 @@ var
   BrandLabel, StepWelcome, StepOptions, StepInstall, StepFinish,
     VersionLabel, WelcomeTitle, WelcomeAccentTitle, WelcomeBody,
     WelcomeCardTitle, WelcomeCardBody, OptionsTitle, OptionsSubtitle,
-    PathCaption, InstallPathEdit, InstallTitle, InstallSubtitle,
+    PathCaption, InstallTitle, InstallSubtitle,
     InstallStatus, InstallPercent, FinishTitle, FinishSubtitle,
     FinishCheckMark, LaunchTitle, LaunchSubtitle, PrimaryButtonText,
     SecondaryButtonText: TNewStaticText;
   DesktopCheck, LaunchCheck: TNewCheckBox;
+  InstallPathEdit: TNewEdit;
   ProgressBar: TNewProgressBar;
   ExistingUninstaller: string;
   ExistingInstallDetected, UninstallCompleted: Boolean;
@@ -283,18 +284,13 @@ begin
   OptionsCard.SetBounds(ScaleX(48), ScaleY(146), ScaleX(502), ScaleY(76));
   SetPanelColor(OptionsCard, $00121110);
   CreateText(PathCaption, OptionsCard, 'Install location', 20, 12, 450, 18, 9, $00A4A6AD, False);
-  InstallPathEdit := TNewStaticText.Create(WizardForm);
+  InstallPathEdit := TNewEdit.Create(WizardForm);
   InstallPathEdit.Parent := OptionsCard;
-  InstallPathEdit.Caption := ExpandConstant('{localappdata}\Programs\ClipVault');
-  InstallPathEdit.SetBounds(ScaleX(20), ScaleY(36), ScaleX(462), ScaleY(28));
-  StyleText(InstallPathEdit, 10, clWhite, False);
-  InstallPathEdit.Visible := False;
-  { Editable path field is created separately to preserve keyboard editing. }
-  InstallPathEdit := TNewStaticText.Create(WizardForm);
-  InstallPathEdit.Parent := OptionsCard;
-  InstallPathEdit.Caption := ExpandConstant('{localappdata}\Programs\ClipVault');
-  InstallPathEdit.SetBounds(ScaleX(20), ScaleY(36), ScaleX(462), ScaleY(28));
-  StyleText(InstallPathEdit, 10, clWhite, False);
+  InstallPathEdit.Text := ExpandConstant('{localappdata}\\Programs\\ClipVault');
+  InstallPathEdit.SetBounds(ScaleX(20), ScaleY(34), ScaleX(462), ScaleY(30));
+  InstallPathEdit.Font.Name := 'Segoe UI';
+  InstallPathEdit.Font.Size := 10;
+  InstallPathEdit.Font.Color := clWhite;
 
   LaunchCard := TPanel.Create(WizardForm);
   LaunchCard.Parent := ContentOptions;
@@ -468,7 +464,7 @@ begin
 
   if CurPageID = OptionsPage.ID then
   begin
-    WizardForm.DirEdit.Text := InstallPathEdit.Caption;
+    WizardForm.DirEdit.Text := InstallPathEdit.Text;
     if DesktopCheck.Checked then
       WizardSelectTasks('desktopicon')
     else
@@ -491,6 +487,7 @@ begin
     if Percent > 100 then Percent := 100;
     ProgressBar.Position := Percent;
     InstallPercent.Caption := IntToStr(Percent) + '%';
+    ProgressFill.Width := (ProgressTrack.Width * Percent) div 100;
   end;
 end;
 
