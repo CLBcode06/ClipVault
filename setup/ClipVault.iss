@@ -1,6 +1,6 @@
 #define AppName "ClipVault"
 #ifndef AppVersion
-  #define AppVersion "0.6.1"
+  #define AppVersion "0.6.2"
 #endif
 #define AppPublisher "ClipVault"
 #define AppExeName "clipvault.exe"
@@ -23,7 +23,9 @@ OutputDir=..\dist
 OutputBaseFilename=ClipVault-{#AppVersion}-Setup-x64
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern dark
+WizardResizable=yes
+WizardSizePercent=120,120
 Uninstallable=yes
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\ClipVault.exe
@@ -56,6 +58,8 @@ var
   ExistingUninstaller: string;
   ExistingInstallDetected: Boolean;
   UninstallCompleted: Boolean;
+  WelcomeAccent: TPanel;
+  WelcomeEyebrow: TNewStaticText;
 
 function FindExistingInstall(): Boolean;
 var
@@ -69,6 +73,42 @@ end;
 
 procedure InitializeWizard();
 begin
+  { Native Inno Setup dark styling keeps the installation engine and controls
+    accessible, while the ClipVault accents provide a branded first impression. }
+  WizardForm.Caption := 'ClipVault Setup';
+  WizardForm.WelcomeLabel1.Caption := 'Welcome to ClipVault';
+  WizardForm.WelcomeLabel1.Font.Size := 19;
+  WizardForm.WelcomeLabel1.Font.Style := [fsBold];
+  WizardForm.WelcomeLabel2.Caption :=
+    'Capture the moments that matter. This setup will install or update ClipVault on this PC. Your clips and settings stay safe.';
+  WizardForm.WelcomeLabel2.Font.Size := 9;
+  WizardForm.PageNameLabel.Font.Style := [fsBold];
+  WizardForm.PageDescriptionLabel.Font.Size := 9;
+  WizardForm.FinishedLabel.Caption :=
+    'ClipVault is ready. Launch it to start capturing and managing your clips.';
+
+  WelcomeAccent := TPanel.Create(WizardForm);
+  WelcomeAccent.Parent := WizardForm.WelcomePage;
+  WelcomeAccent.SetBounds(WizardForm.WelcomeLabel1.Left - ScaleX(12),
+    WizardForm.WelcomeLabel1.Top, ScaleX(4), ScaleY(76));
+  WelcomeAccent.Anchors := [akLeft, akTop];
+  WelcomeAccent.BevelOuter := bvNone;
+  WelcomeAccent.Color := $003AA4F7;
+  WelcomeAccent.ParentBackground := False;
+
+  WelcomeEyebrow := TNewStaticText.Create(WizardForm);
+  WelcomeEyebrow.Parent := WizardForm.WelcomePage;
+  WelcomeEyebrow.Caption := 'CLIPVAULT  /  WINDOWS INSTALLER';
+  WelcomeEyebrow.SetBounds(WizardForm.WelcomeLabel1.Left,
+    WizardForm.WelcomeLabel1.Top - ScaleY(24), ScaleX(300), ScaleY(18));
+  WelcomeEyebrow.Font.Size := 8;
+  WelcomeEyebrow.Font.Style := [fsBold];
+  WelcomeEyebrow.Font.Color := $003AA4F7;
+  WelcomeEyebrow.Transparent := True;
+
+  WizardForm.NextButton.Caption := 'Continue';
+  WizardForm.CancelButton.Caption := 'Exit';
+
   ExistingInstallDetected := FindExistingInstall();
   if ExistingInstallDetected then
   begin
@@ -94,14 +134,22 @@ begin
      (ExistingInstallPage.SelectedValueIndex = 1) then
   begin
     UninstallerPath := RemoveQuotes(ExistingUninstaller);
+    if MsgBox(
+      'This will remove the ClipVault application from this PC.' + #13#10 + #13#10 +
+      'Your saved clips, screenshots and settings are stored separately and will not be deleted.' +
+      #13#10 + #13#10 + 'Do you want to continue?',
+      mbConfirmation, MB_YESNO) <> IDYES then
+    begin
+      Result := False;
+      Exit;
+    end;
+
     if Exec(UninstallerPath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
        '', SW_SHOW, ewWaitUntilTerminated, UninstallerExitCode) then
     begin
       if UninstallerExitCode = 0 then
       begin
-        MsgBox('ClipVault has been uninstalled. Your clips and settings have been kept.', mbInformation, MB_OK);
-        { Derive the folder from the registered uninstaller path because the app directory is not initialized yet. }
-        RemoveDir(ExtractFileDir(RemoveQuotes(ExistingUninstaller)));
+        MsgBox('ClipVault has been uninstalled.' + #13#10 + #13#10 + 'Your clips, screenshots and settings have been kept.', mbInformation, MB_OK);
         UninstallCompleted := True;
         WizardForm.Close;
         Result := False;
