@@ -1,12 +1,14 @@
 #define AppName "ClipVault"
 #ifndef AppVersion
   #define AppVersion "0.7.0"
+#define IconFile "assets\\clipvault.ico"
 #endif
 #define AppPublisher "ClipVault"
 #define AppExeName "clipvault.exe"
 #define AppIdGuid "6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500"
 
 [Setup]
+SetupIconFile=setup\\assets\\clipvault.ico
 ; Keep this AppId stable across releases so Inno Setup recognises an existing
 ; ClipVault installation and upgrades it in place instead of creating a second app.
 AppId={{6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500}}
@@ -97,7 +99,7 @@ begin
   Control.Parent := SidebarPanel;
   Control.Caption := Caption;
   Control.SetBounds(ScaleX(24), ScaleY(Top), ScaleX(190), ScaleY(26));
-  StyleText(Control, 10, $00A4A6AD, False);
+  StyleText(Control, 10, $00B2A29A, False);
 end;
 
 function FindExistingInstall(): Boolean;
@@ -197,25 +199,25 @@ begin
   RootPanel.Parent := WizardForm;
   RootPanel.SetBounds(0, 0, WizardForm.ClientWidth, WizardForm.ClientHeight);
   RootPanel.Anchors := [akLeft, akTop, akRight, akBottom];
-  SetPanelColor(RootPanel, $00121110);
+  SetPanelColor(RootPanel, $00181311);
 
   SidebarPanel := TPanel.Create(WizardForm);
   SidebarPanel.Parent := RootPanel;
   SidebarPanel.SetBounds(0, 0, ScaleX(240), WizardForm.ClientHeight);
   SidebarPanel.Anchors := [akLeft, akTop, akBottom];
-  SetPanelColor(SidebarPanel, $000E0F10);
+  SetPanelColor(SidebarPanel, $00140F0E);
 
   MainDivider := TPanel.Create(WizardForm);
   MainDivider.Parent := RootPanel;
   MainDivider.SetBounds(ScaleX(239), 0, ScaleX(1), WizardForm.ClientHeight);
   MainDivider.Anchors := [akLeft, akTop, akBottom];
-  SetPanelColor(MainDivider, $002C2D31);
+  SetPanelColor(MainDivider, $00382C27);
 
   LogoPanel := TPanel.Create(WizardForm);
   LogoPanel.Parent := SidebarPanel;
   LogoPanel.SetBounds(ScaleX(24), ScaleY(32), ScaleX(36), ScaleY(36));
   SetPanelColor(LogoPanel, $003AA4F7);
-  CreateText(FinishCheckMark, LogoPanel, '▶', 0, 6, 36, 26, 14, $00121110, True);
+  CreateText(FinishCheckMark, LogoPanel, '▶', 0, 6, 36, 26, 14, $00181311, True);
   FinishCheckMark.Alignment := taCenter;
   CreateText(BrandLabel, SidebarPanel, 'ClipVault', 72, 37, 130, 28, 13, clWhite, True);
 
@@ -223,66 +225,66 @@ begin
   AddStepLabel(StepOptions, '2  Options', 152);
   AddStepLabel(StepInstall, '3  Install', 192);
   AddStepLabel(StepFinish, '4  Finish', 232);
-  CreateText(VersionLabel, SidebarPanel, 'Version {#AppVersion}', 24, 510, 180, 22, 9, $00A4A6AD, False);
+  CreateText(VersionLabel, SidebarPanel, 'Version {#AppVersion}', 24, 510, 180, 22, 9, $00B2A29A, False);
 
   ContentWelcome := TPanel.Create(WizardForm);
   ContentWelcome.Parent := RootPanel;
   ContentWelcome.SetBounds(ScaleX(240), 0, ScaleX(600), ScaleY(474));
-  SetPanelColor(ContentWelcome, $00121110);
+  SetPanelColor(ContentWelcome, $00181311);
 
   ContentOptions := TPanel.Create(WizardForm);
   ContentOptions.Parent := RootPanel;
   ContentOptions.SetBounds(ScaleX(240), 0, ScaleX(600), ScaleY(474));
-  SetPanelColor(ContentOptions, $00121110);
+  SetPanelColor(ContentOptions, $00181311);
 
   ContentInstall := TPanel.Create(WizardForm);
   ContentInstall.Parent := RootPanel;
   ContentInstall.SetBounds(ScaleX(240), 0, ScaleX(600), ScaleY(474));
-  SetPanelColor(ContentInstall, $00121110);
+  SetPanelColor(ContentInstall, $00181311);
 
   ContentFinish := TPanel.Create(WizardForm);
   ContentFinish.Parent := RootPanel;
   ContentFinish.SetBounds(ScaleX(240), 0, ScaleX(600), ScaleY(474));
-  SetPanelColor(ContentFinish, $00121110);
+  SetPanelColor(ContentFinish, $00181311);
 
   FooterPanel := TPanel.Create(WizardForm);
   FooterPanel.Parent := RootPanel;
   FooterPanel.SetBounds(ScaleX(240), ScaleY(474), ScaleX(600), ScaleY(86));
   FooterPanel.Anchors := [akLeft, akRight, akBottom];
-  SetPanelColor(FooterPanel, $00121110);
+  SetPanelColor(FooterPanel, $00181311);
 
   FooterDivider := TPanel.Create(WizardForm);
   FooterDivider.Parent := FooterPanel;
   FooterDivider.SetBounds(0, 0, FooterPanel.Width, ScaleY(1));
   FooterDivider.Anchors := [akLeft, akTop, akRight];
-  SetPanelColor(FooterDivider, $002C2D31);
+  SetPanelColor(FooterDivider, $00382C27);
 
   { Welcome page }
   CreateText(WelcomeTitle, ContentWelcome, 'Your moments.', 48, 56, 500, 54, 27, clWhite, True);
   CreateText(WelcomeAccentTitle, ContentWelcome, 'Safely kept.', 48, 104, 500, 54, 27, $003AA4F7, True);
   CreateText(WelcomeBody, ContentWelcome,
     'Record gameplay, save instant replays and keep your clips on your own PC.',
-    48, 176, 500, 54, 11, $00A4A6AD, False);
+    48, 176, 500, 54, 11, $00B2A29A, False);
   WelcomeCard := TPanel.Create(WizardForm);
   WelcomeCard.Parent := ContentWelcome;
   WelcomeCard.SetBounds(ScaleX(48), ScaleY(262), ScaleX(502), ScaleY(106));
-  SetPanelColor(WelcomeCard, $001B1D26);
+  SetPanelColor(WelcomeCard, $00271D1A);
   CreateText(WelcomeCardTitle, WelcomeCard, 'Your library stays yours', 20, 18, 450, 22, 10, clWhite, True);
   CreateText(WelcomeCardBody, WelcomeCard,
     'Clips, screenshots and settings are stored apart from the app. Updating or uninstalling keeps them.',
-    20, 48, 455, 42, 9, $00A4A6AD, False);
+    20, 48, 455, 42, 9, $00B2A29A, False);
   WelcomeCardBody.WordWrap := True;
 
   { Options page }
   CreateText(OptionsTitle, ContentOptions, 'Choose your options', 48, 52, 500, 40, 22, clWhite, True);
   CreateText(OptionsSubtitle, ContentOptions,
     'Installs for your account only. No administrator prompt.',
-    48, 102, 500, 30, 10, $00A4A6AD, False);
+    48, 102, 500, 30, 10, $00B2A29A, False);
   OptionsCard := TPanel.Create(WizardForm);
   OptionsCard.Parent := ContentOptions;
   OptionsCard.SetBounds(ScaleX(48), ScaleY(146), ScaleX(502), ScaleY(76));
-  SetPanelColor(OptionsCard, $00121110);
-  CreateText(PathCaption, OptionsCard, 'Install location', 20, 12, 450, 18, 9, $00A4A6AD, False);
+  SetPanelColor(OptionsCard, $00181311);
+  CreateText(PathCaption, OptionsCard, 'Install location', 20, 12, 450, 18, 9, $00B2A29A, False);
   InstallPathEdit := TNewEdit.Create(WizardForm);
   InstallPathEdit.Parent := OptionsCard;
   InstallPathEdit.Text := ExpandConstant('{localappdata}\\Programs\\ClipVault');
@@ -290,12 +292,12 @@ begin
   InstallPathEdit.Font.Name := 'Segoe UI';
   InstallPathEdit.Font.Size := 10;
   InstallPathEdit.Font.Color := clWhite;
-  InstallPathEdit.Color := $001B1D26;
+  InstallPathEdit.Color := $00271D1A;
 
   LaunchCard := TPanel.Create(WizardForm);
   LaunchCard.Parent := ContentOptions;
   LaunchCard.SetBounds(ScaleX(48), ScaleY(242), ScaleX(502), ScaleY(78));
-  SetPanelColor(LaunchCard, $001B1D26);
+  SetPanelColor(LaunchCard, $00271D1A);
   DesktopCheck := TNewCheckBox.Create(WizardForm);
   DesktopCheck.Parent := LaunchCard;
   DesktopCheck.Caption := 'Desktop shortcut';
@@ -305,13 +307,13 @@ begin
   DesktopCheck.Font.Size := 10;
   DesktopCheck.Font.Color := clWhite;
   DesktopCheck.Font.Style := [fsBold];
-  CreateText(LaunchSubtitle, LaunchCard, 'Add ClipVault to your desktop', 56, 43, 400, 20, 9, $00A4A6AD, False);
+  CreateText(LaunchSubtitle, LaunchCard, 'Add ClipVault to your desktop', 56, 43, 400, 20, 9, $00B2A29A, False);
 
   { Install page }
   CreateText(InstallTitle, ContentInstall, 'Installing ClipVault', 48, 52, 500, 42, 22, clWhite, True);
   CreateText(InstallSubtitle, ContentInstall,
     'This window shows progress while files are copied.',
-    48, 102, 500, 30, 10, $00A4A6AD, False);
+    48, 102, 500, 30, 10, $00B2A29A, False);
   CreateText(InstallStatus, ContentInstall, 'Copying ClipVault files', 48, 196, 390, 24, 10, clWhite, False);
   CreateText(InstallPercent, ContentInstall, '0%', 480, 196, 70, 24, 10, $003AA4F7, True);
   ProgressTrack := TPanel.Create(WizardForm);
@@ -329,16 +331,16 @@ begin
   FinishIconPanel.Parent := ContentFinish;
   FinishIconPanel.SetBounds(ScaleX(48), ScaleY(48), ScaleX(58), ScaleY(58));
   SetPanelColor(FinishIconPanel, $003AA4F7);
-  CreateText(FinishCheckMark, FinishIconPanel, '✓', 0, 10, 58, 40, 28, $00121110, True);
+  CreateText(FinishCheckMark, FinishIconPanel, '✓', 0, 10, 58, 40, 28, $00181311, True);
   FinishCheckMark.Alignment := taCenter;
   CreateText(FinishTitle, ContentFinish, 'ClipVault is ready', 48, 128, 500, 44, 22, clWhite, True);
   CreateText(FinishSubtitle, ContentFinish,
     'Launch it to start capturing and managing your clips.',
-    48, 180, 500, 28, 10, $00A4A6AD, False);
+    48, 180, 500, 28, 10, $00B2A29A, False);
   LaunchCard := TPanel.Create(WizardForm);
   LaunchCard.Parent := ContentFinish;
   LaunchCard.SetBounds(ScaleX(48), ScaleY(222), ScaleX(502), ScaleY(78));
-  SetPanelColor(LaunchCard, $001B1D26);
+  SetPanelColor(LaunchCard, $00271D1A);
   LaunchCheck := TNewCheckBox.Create(WizardForm);
   LaunchCheck.Parent := LaunchCard;
   LaunchCheck.Caption := 'Launch ClipVault';
@@ -348,12 +350,12 @@ begin
   LaunchCheck.Font.Size := 10;
   LaunchCheck.Font.Color := clWhite;
   LaunchCheck.Font.Style := [fsBold];
-  CreateText(LaunchSubtitle, LaunchCard, 'Open the app when setup closes', 56, 40, 400, 22, 9, $00A4A6AD, False);
+  CreateText(LaunchSubtitle, LaunchCard, 'Open the app when setup closes', 56, 40, 400, 22, 9, $00B2A29A, False);
 
   CreateButton(FooterPanel, SecondaryButton, SecondaryButtonText,
-    'Exit', 370, 21, 84, $00121110, @ExitClick, clWhite);
+    'Exit', 370, 21, 84, $00181311, @ExitClick, clWhite);
   CreateButton(FooterPanel, PrimaryButton, PrimaryButtonText,
-    'Continue', 462, 21, 102, $003AA4F7, @ContinueClick, $00121110);
+    'Continue', 462, 21, 102, $003AA4F7, @ContinueClick, $00181311);
   WizardForm.Center;
 end;
 
@@ -367,7 +369,7 @@ begin
   ContentFinish.Visible := PageID = wpFinished;
 
   StepColor := $003AA4F7;
-  MutedColor := $00A4A6AD;
+  MutedColor := $00B2A29A;
   StepWelcome.Font.Color := MutedColor;
   StepOptions.Font.Color := MutedColor;
   StepInstall.Font.Color := MutedColor;
