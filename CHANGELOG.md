@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.1] - Unreleased
+
+### Windows installer improvements
+- Make the per-user Inno Setup installer explicitly support in-place upgrades by retaining the stable application ID and previous installation directory. Re-running the installer updates the existing ClipVault installation rather than creating a separate installation.
+- Explicitly register the application uninstaller and add an **Uninstall ClipVault** entry to the Start Menu program group, alongside the standard Windows Installed Apps / Apps & features uninstall registration.
+- Prevent concurrent installer instances with a setup mutex and close ClipVault before replacing installed application files.
+- Keep user data safe: clips, screenshots, settings, library indexes and logs are stored in the user's Videos\\ClipVault data directory, outside the application install directory. The installer does not delete that data during upgrades or uninstall.
+- Keep the installer per-user and x64; no administrator elevation is required.
+
+### Validation status
+- The Windows CI workflow compiles the installer and checks its versioned output and SHA-256 checksum.
+- Manual Windows validation is still required for fresh installation, in-place upgrade from v0.6.0, uninstall from Windows Installed Apps and the Start Menu, and confirming user data remains intact after uninstall.
+
 ## [0.6.0] - 2026-12-21
 
 ClipVault **0.6.0** is a significant release that overhauls the clipping pipeline. It incorporates the complete `feature/instant-mp4-writer` development line since v0.5.0 (including the interim v0.5.1 fixes) and replaces the normal encoded-replay F8 save path with a native MP4 writer. The historical 0.5.1 release notes are retained below.
