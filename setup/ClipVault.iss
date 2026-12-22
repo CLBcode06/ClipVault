@@ -122,7 +122,7 @@ begin
 
   WelcomeHeading := TNewStaticText.Create(WizardForm);
   WelcomeHeading.Parent := WelcomeHeroPanel;
-  WelcomeHeading.Caption := 'Your moments.\nSafely kept.';
+  WelcomeHeading.Caption := 'Your moments.' + #13#10 + 'Safely kept.';
   WelcomeHeading.SetBounds(ScaleX(24), ScaleY(48), CustomWelcomePage.SurfaceWidth - ScaleX(48), ScaleY(58));
   WelcomeHeading.Anchors := [akLeft, akTop, akRight];
   WelcomeHeading.Font.Size := 22;
