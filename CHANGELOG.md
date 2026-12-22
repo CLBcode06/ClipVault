@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.6.1] - Unreleased
+
+### Windows installer improvements
+- Keep the stable Inno Setup application ID and previous install directory so updates replace the existing per-user installation in place.
+- When an existing ClipVault installation is detected, show a maintenance choice for **Update ClipVault** or **Uninstall ClipVault**. Fresh installs retain the normal setup wizard.
+- The uninstall choice launches the registered uninstaller and waits for it to finish. After successful removal, Setup exits rather than continuing into an incomplete installation; it only attempts to remove the application directory when it is empty.
+- Register the application uninstaller and provide an **Uninstall ClipVault** Start Menu entry, alongside the standard Windows Installed Apps / Apps & features entry.
+- Prevent concurrent installer instances with a setup mutex and close ClipVault before replacing installed application files.
+- Keep clips, screenshots, settings, library indexes and logs outside the application install directory. The installer does not intentionally remove user data during upgrades or uninstall.
+- Keep the installer per-user and x64; no administrator elevation is required.
+
+### Download trust and signing
+- Authenticode signing is optional for CI/release builds when publisher certificate secrets are configured; builds without those secrets are unsigned.
+- When signing is configured, the workflow signs `ClipVault.exe` (SHA-256 with an RFC 3161 timestamp). The Setup installer `.exe` itself is not signed by the workflow. SHA-256 checksums are generated for the resulting release artifacts.
+- Document browser reputation warnings, signature/checksum verification and false-positive reporting. Signing improves provenance but cannot guarantee immediate browser reputation.
+
+### Validation status
+- The Windows CI workflow compiles the installer and checks its versioned output and SHA-256 checksum.
+- Manual Windows validation is still required before publishing: fresh installation, in-place upgrade from v0.6.0, the Update and Uninstall maintenance choices, uninstall from Windows Installed Apps and the Start Menu, and confirming user data remains intact after uninstall.
+
 ## [0.6.0] - 2026-12-21
 
 ClipVault **0.6.0** is a significant release that overhauls the clipping pipeline. It incorporates the complete `feature/instant-mp4-writer` development line since v0.5.0 (including the interim v0.5.1 fixes) and replaces the normal encoded-replay F8 save path with a native MP4 writer. The historical 0.5.1 release notes are retained below.

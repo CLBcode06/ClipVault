@@ -23,9 +23,9 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
 | [Building and Testing](Building-and-Testing) | Build requirements, self-test notes, unit tests, benchmarks, packaging |
 | [Troubleshooting](Troubleshooting) | Common questions, recovery, diagnostics, and known limitations |
 
-## Quick start (v0.6.0)
+## Quick start (v0.6.1)
 
-1. Download `ClipVault-0.6.0-Setup-x64.exe` and `ClipVault-0.6.0-Setup-x64.exe.sha256` from the [v0.6.0 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.6.0), verify the installer SHA-256, and run it to install per-user under `%LOCALAPPDATA%\Programs\ClipVault` (no administrator prompt). Alternatively download `ClipVault-0.6.0-win64.zip` and `ClipVault-0.6.0-win64.zip.sha256`, verify, extract, and run `ClipVault.exe`. The installer is a separate download and is not included in the portable ZIP.
+1. Download `ClipVault-0.6.1-Setup-x64.exe` and `ClipVault-0.6.1-Setup-x64.exe.sha256` from the [v0.6.1 release](https://github.com/CLBcode06/ClipVault/releases) when published, verify the installer SHA-256, and run it to install per-user under `%LOCALAPPDATA%\Programs\ClipVault` (no administrator prompt). Alternatively download `ClipVault-0.6.1-win64.zip` and `ClipVault-0.6.1-win64.zip.sha256`, verify, extract, and run `ClipVault.exe`. The installer is a separate download and is not included in the portable ZIP. When ClipVault is already installed, the installer offers **Update ClipVault** or **Uninstall ClipVault**; see Installation.
 2. ClipVault starts in the **system tray** (click the tray icon or press **F7** to open the dashboard). For new installations, closing the window exits by default; enable **Close to system tray** in Settings if you want the X button to hide the dashboard. Upgraded settings enable it automatically.
 3. Play a game, or switch to a browser/app. ClipVault follows the foreground window and keeps the
    configured pre-roll window buffered. Brief alt-tabs out of a game keep the previous buffer
@@ -46,6 +46,12 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
   encoding. Auto/H.264 uses the continuous H.264 replay ring, preferring hardware and accepting a
   continuous software H.264 fallback with a higher-CPU warning; H.265 selection uses JPEG + PCM
   buffering and prefers HEVC when saving an F8 clip, falling back to H.264 if HEVC is unavailable.
+
+## v0.6.1 installer changes
+
+- When Setup detects an existing registered ClipVault installation, it offers **Update ClipVault** or **Uninstall ClipVault**. Update uses the existing installation; fresh installs retain the normal wizard.
+- The uninstall option runs the registered uninstaller, waits for completion, and exits Setup cleanly instead of continuing into an unfinished installation. Cleanup only attempts to remove the application directory if it is empty.
+- Clips, screenshots, settings, indexes and logs are stored outside the application directory and are not intentionally removed by uninstall. The per-user installer, Start Menu uninstall shortcut and Windows Installed Apps registration remain supported.
 
 ## Release status and validation
 
@@ -70,9 +76,10 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
   a 15-second grace period, **Mark as game** and the schema v7 game-only default, but no first-run
   prompt and unknown games remain gated until marked or **Clip on any target** is enabled.
   Automatic hover-video preview decoding is disabled in 0.6.0.
-- No signing certificate secrets are configured for v0.6.0: the release assets are **unsigned**
-  (and the Setup `.exe` wrapper is not Authenticode-signed by the workflow even if signing secrets
-  are later configured for the embedded executable). Unsigned builds can trigger SmartScreen or
-  Defender warnings; verify both `.sha256` files before running.
+- Authenticode signing is optional: `ClipVault.exe` is signed only when publisher certificate
+  secrets are configured, and the Setup `.exe` wrapper is not Authenticode-signed by the workflow
+  even if signing secrets are configured for the embedded executable. Builds without those secrets
+  are **unsigned** and can trigger SmartScreen or Defender warnings; verify both `.sha256` files
+  before running.
 - Not every GPU, driver, fullscreen, anti-cheat, resolution or long-duration gameplay scenario has
   been validated. See the limitations pages before relying on a capture workflow.

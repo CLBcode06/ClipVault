@@ -1,27 +1,49 @@
-# Windows release trust and Defender false positives
+# Windows release trust, Google Safe Browsing and Defender false positives
 
-ClipVault is a native Windows application. A clean build and transparent release provenance reduce avoidable security concerns, but neither guarantees that Microsoft Defender or SmartScreen will never display a warning.
+ClipVault is a native Windows application. A clean build, signed publisher identity, transparent release provenance and published checksums reduce avoidable security concerns, but none can guarantee that Google Safe Browsing, Microsoft Defender or SmartScreen will never warn about a new or uncommon download.
 
 ## Release controls
 
 - Build release binaries on the repository's Windows GitHub Actions runner from a versioned source revision.
-- Publish separate SHA-256 sidecar checksums for both downloadable artifacts: `ClipVault-<version>-win64.zip.sha256` and `ClipVault-<version>-Setup-x64.exe.sha256`. The release workflow builds from the version tag, keeps the portable package and installer in separate workflow artifacts, and on `v*` tags publishes the ZIP, installer EXE, and both `.sha256` files to the GitHub Release for verification. For v0.6.0 the four release assets are `ClipVault-0.6.0-win64.zip`, `ClipVault-0.6.0-win64.zip.sha256`, `ClipVault-0.6.0-Setup-x64.exe`, and `ClipVault-0.6.0-Setup-x64.exe.sha256`.
-- Keep dependencies audited and avoid packers, obfuscators, unsigned bundled executables, and opaque download/install scripts.
-- Where a legitimate publisher Authenticode certificate is available, configure the repository Actions secrets:
+- Publish the portable ZIP, installer EXE and separate SHA-256 sidecar checksums to the official GitHub Release.
+- Keep the application purpose, publisher identity, installation behaviour and data handling accurately described. Do not bundle unrelated software, change browser settings, add startup persistence without clear user choice, or use packers/obfuscators.
+- Keep dependencies audited and retain the source code and release workflow for public inspection.
+- Authenticode signing is **optional**, matching the v0.6.0 release workflow. A missing certificate must not block a tagged release.
+- If a legitimate publisher certificate is available, these GitHub Actions repository secrets can be configured:
   - `WINDOWS_CERTIFICATE_BASE64`: base64-encoded PFX certificate.
   - `WINDOWS_CERTIFICATE_PASSWORD`: PFX password.
-- The release workflow signs `ClipVault.exe` with SHA-256 and an RFC 3161 timestamp before packaging when signing secrets are configured. The executable checksum is calculated after signing. The Inno Setup installer embeds that executable, but the Setup `.exe` itself is not Authenticode-signed by the current workflow.
-- When no signing secrets are configured, the workflow prints `No signing certificate configured; producing an unsigned build.` and both the standalone executable and the installer are unsigned. No signing certificate secrets are configured for the v0.6.0 release, so the published v0.6.0 assets should be treated as unsigned.
+- When both secrets are present, the workflow signs `ClipVault.exe` with SHA-256 and an RFC 3161 timestamp before packaging. The Inno Setup installer itself is not signed by this workflow. When the secrets are absent, both the executable and installer are built unsigned, as they were for v0.6.0. SHA-256 checksums are generated for the resulting artifacts.
+- If configured, keep the PFX and password only in GitHub Actions secrets. Never commit the certificate, password, or temporary PFX to the repository or release artifacts.
 
-## If Microsoft Defender flags a release
+A publisher certificate must identify the real publisher. Do not use a self-signed certificate, a borrowed certificate, or a certificate issued under a misleading identity. Signing helps users identify the publisher and builds a consistent signing history; it does not certify that software is harmless and does not instantly create download reputation.
 
-1. Verify the ZIP checksum against the published `ClipVault-<version>-win64.zip.sha256` file and the installer checksum against the published `ClipVault-<version>-Setup-x64.exe.sha256` file (and compare `ClipVault.exe` inside the extracted ZIP with `SHA256SUMS.txt`).
-2. Confirm the file was built by the repository's official Actions workflow and comes from the official release URL.
-3. Check the file's Authenticode state (`Get-AuthenticodeSignature`); do not assume it is signed.
-4. Submit the exact flagged executable or installer to Microsoft's Security Intelligence file-submission portal: https://www.microsoft.com/en-us/wdsi/filesubmission
-5. Select the incorrect-detection / false-positive classification and include the detection name and the official release URL.
-6. Do not ask users to disable Defender or add broad exclusions as a workaround.
+## Google Chrome / Safe Browsing warnings
+
+Google may warn about an uncommon executable or installer even when the file is legitimate. New files and publishers have limited download reputation; Google evaluates downloads independently. Authenticode signing and checksums improve provenance and integrity, but **do not guarantee that Chrome will stop warning**. Google says uncommon-download warnings can clear after Safe Browsing evaluates the download.
+
+If Chrome reports a dangerous or uncommon download:
+
+1. Do not tell users to disable Safe Browsing or bypass the warning.
+2. Confirm the exact warning text. A site warning, an uncommon-download warning, and a dangerous-file warning can have different causes.
+3. Verify that the download is from the official repository release and compare its SHA-256 against the published sidecar checksum.
+4. Check the file signature with PowerShell:
+   ```powershell
+   Get-AuthenticodeSignature .\ClipVault-0.6.1-Setup-x64.exe | Format-List
+   Get-FileHash .\ClipVault-0.6.1-Setup-x64.exe -Algorithm SHA256
+   ```
+5. If the detection appears incorrect, report the exact public download URL to Google's [Safe Browsing incorrect-warning report](https://safebrowsing.google.com/safebrowsing/report_error/). Include the filename, SHA-256, exact Chrome warning, and that it is the official ClipVault release. Google controls the review and classification.
+6. If Google Search Console reports a site security issue for a website you control, follow Google's [Security Issues report guidance](https://support.google.com/webmasters/answer/9044101) and request a review after correcting the listed issue.
+
+Google's documentation explains that an uncommon download may trigger a warning until Safe Browsing evaluates it, and that harmful-download findings must be reviewed through the appropriate site-owner process. See [Google's malware and unwanted software guidance](https://developers.google.com/search/docs/monitor-debug/security/malware).
+
+## Microsoft Defender / SmartScreen false positives
+
+1. Verify the published ZIP or installer checksum and confirm the artifact came from the official GitHub Actions workflow.
+2. Check the file's Authenticode signature with `Get-AuthenticodeSignature`; do not assume it is signed.
+3. Submit the exact flagged executable or installer to Microsoft's [Security Intelligence file-submission portal](https://www.microsoft.com/en-us/wdsi/filesubmission).
+4. Select the incorrect-detection / false-positive classification and include the detection name and official release URL.
+5. Do not ask users to disable Defender or add broad exclusions as a workaround.
 
 ## Important limitations
 
-Authenticode signing identifies the publisher and helps establish file integrity; it does not certify that software is harmless and does not guarantee SmartScreen reputation. A signing certificate must be issued to the legitimate publisher and kept private. Microsoft controls Defender detections and SmartScreen reputation, so a false-positive correction may require Microsoft's review. No signing certificate is assumed to be configured for a release; the workflow only signs when both signing secrets are present.
+Authenticode signing identifies the publisher and helps establish file integrity. It does not guarantee SmartScreen reputation or Google Safe Browsing approval. New and uncommon software may continue to receive warnings while reputation is established. Google and Microsoft control their own detections and review timelines; ClipVault cannot clear a warning directly.
