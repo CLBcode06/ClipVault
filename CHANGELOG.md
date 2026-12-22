@@ -3,16 +3,18 @@
 ## [0.6.1] - Unreleased
 
 ### Windows installer improvements
-- Make the per-user Inno Setup installer explicitly support in-place upgrades by retaining the stable application ID and previous installation directory. Re-running the installer updates the existing ClipVault installation rather than creating a separate installation.
-- Explicitly register the application uninstaller and add an **Uninstall ClipVault** entry to the Start Menu program group, alongside the standard Windows Installed Apps / Apps & features uninstall registration.
+- Keep the stable Inno Setup application ID and previous install directory so updates replace the existing per-user installation in place.
+- When an existing ClipVault installation is detected, show a maintenance choice for **Update ClipVault** or **Uninstall ClipVault**. Fresh installs retain the normal setup wizard.
+- The uninstall choice launches the registered uninstaller and waits for it to finish. After successful removal, Setup exits rather than continuing into an incomplete installation; it only attempts to remove the application directory when it is empty.
+- Register the application uninstaller and provide an **Uninstall ClipVault** Start Menu entry, alongside the standard Windows Installed Apps / Apps & features entry.
 - Prevent concurrent installer instances with a setup mutex and close ClipVault before replacing installed application files.
-- Keep user data safe: clips, screenshots, settings, library indexes and logs are stored outside the application install directory at the user's configured library root (default: Videos\\ClipVault). The installer does not delete that data during upgrades or uninstall.
+- Keep clips, screenshots, settings, library indexes and logs outside the application install directory. The installer does not intentionally remove user data during upgrades or uninstall.
 - Keep the installer per-user and x64; no administrator elevation is required.
 
 ### Download trust and signing
-- Require a legitimate publisher Authenticode certificate for official `v0.6.1`-style tagged releases; the release workflow now refuses to publish a tagged release when signing secrets are absent.
-- Sign and verify both the application executable and the installer with SHA-256 Authenticode signatures and a trusted timestamp before generating artifact checksums.
-- Document Google Safe Browsing and Microsoft false-positive reporting, signature verification, and the limits of reputation-based warnings. Signing improves provenance but cannot guarantee immediate browser reputation.
+- Authenticode signing is optional for CI/release builds when publisher certificate secrets are configured; builds without those secrets are unsigned.
+- When signing is configured, the workflow signs the application executable and verifies the signature. SHA-256 checksums are generated for release artifacts.
+- Document browser reputation warnings, signature/checksum verification and false-positive reporting. Signing improves provenance but cannot guarantee immediate browser reputation.
 
 ### Validation status
 - The Windows CI workflow compiles the installer and checks its versioned output and SHA-256 checksum.
