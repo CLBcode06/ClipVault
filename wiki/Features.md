@@ -178,7 +178,7 @@ UI thread so the window stays responsive.
 - **Max storage** (GB) with automatic cleanup: the oldest unstarred captures are removed when
   the limit is enforced; starred (favorite) items are protected.
 - **F8 replay length** (5–300 seconds), independent F8/F9 frame rates and resolutions,
-  **Hover preview FPS** (10/15/30; automatic hover video preview is disabled in 0.6.0), resolution
+  **Hover preview FPS** (10/15/30; controls the cadence of muted clip-card hover previews restored in v0.6.2), resolution
   presets (720p/1080p/1440p/4K, Native by default) with automatic preset fitting or Native size,
   recommended or custom bitrate (2–200 Mbps), and quality presets (**Low** 0.5×, **Medium** 0.75×,
   **High** 1×, **Ultra** 1.5× encoder bitrate).
@@ -186,7 +186,7 @@ UI thread so the window stays responsive.
   options. Schema v7 clears **Clip on any target** once on upgrade and sets game-only F8 clipping
   as the default; schema v6 enables Windows Graphics Capture direct capture for older installs;
   close to system tray defaults off for new installs and on for schema < 4; Confirm exit while
-  recording defaults on; hover-preview FPS is retained.
+  recording defaults on; hover-preview FPS is retained and controls the v0.6.2 hover preview cadence.
 - Encoder preference (Auto / H.264 / H.265), GPU adapter (Auto prefers a high-VRAM discrete
   adapter and falls back to the target monitor's adapter), direct WGC capture, cursor capture,
   microphone/system audio, and rebindable shortcuts.

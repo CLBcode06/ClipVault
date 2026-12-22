@@ -2,15 +2,15 @@
 
 ## From a release (recommended)
 
-The v0.6.2 Windows CI build is available from [GitHub Actions run #51151302104](https://github.com/CLBcode06/ClipVault/actions/runs/51151302104) under **Artifacts** (`ClipVault-installer-win64` and `ClipVault-portable-win64`). These temporary artifacts expire after 14 days. Once a v0.6.2 GitHub Release is published, use the permanent release assets instead. The v0.6.2 installer retains the maintenance choices for existing installations.
+Download the v0.6.2 release from [GitHub Releases](https://github.com/CLBcode06/ClipVault/releases/tag/v0.6.2). The v0.6.2 installer retains the maintenance choices for existing installations and adds muted clip-card hover previews to the application.
 
 ### Windows installer
 
-1. Download `ClipVault-0.6.1-Setup-x64.exe` and `ClipVault-0.6.1-Setup-x64.exe.sha256` from the GitHub Actions artifact ZIP (until the GitHub Release is published). Extract the ZIP first; it contains the `.exe` and `.sha256` sidecar.
+1. Download `ClipVault-0.6.2-Setup-x64.exe` and `ClipVault-0.6.2-Setup-x64.exe.sha256` from the release page.
 2. Verify the installer SHA-256 against the published `.exe.sha256` file:
    ```powershell
-   Get-FileHash .\ClipVault-0.6.1-Setup-x64.exe -Algorithm SHA256
-   Get-Content .\ClipVault-0.6.1-Setup-x64.exe.sha256
+   Get-FileHash .\ClipVault-0.6.2-Setup-x64.exe -Algorithm SHA256
+   Get-Content .\ClipVault-0.6.2-Setup-x64.exe.sha256
    ```
 3. Run the installer. It is Windows x64, per-user, and does **not** require administrator
    privileges. It installs to `%LOCALAPPDATA%\Programs\ClipVault`, creates a Start Menu shortcut,
@@ -28,10 +28,10 @@ that per-user registration.
 
 ### Portable ZIP
 
-1. Download `ClipVault-0.6.1-win64.zip` and `ClipVault-0.6.1-win64.zip.sha256`.
+1. Download `ClipVault-0.6.2-win64.zip` and `ClipVault-0.6.2-win64.zip.sha256`.
 2. Verify the ZIP and executable checksums before running:
    ```powershell
-   Get-FileHash .\ClipVault-0.6.1-win64.zip -Algorithm SHA256
+   Get-FileHash .\ClipVault-0.6.2-win64.zip -Algorithm SHA256
    Get-FileHash .\ClipVault.exe -Algorithm SHA256
    ```
    Compare the ZIP hash with the `.sha256` file, and the executable hash with `SHA256SUMS.txt`
@@ -67,12 +67,12 @@ active recording.
 Authenticode signing is **optional**: the release workflow signs `ClipVault.exe` only when a
 legitimate publisher certificate is configured in the repository's Actions secrets
 (`WINDOWS_CERTIFICATE_BASE64` and `WINDOWS_CERTIFICATE_PASSWORD`). A missing certificate does not
-block a release, and builds without those secrets are **unsigned**, matching v0.6.0. Even when the
+block a release, and builds without those secrets are **unsigned**, matching v0.6.2. Even when the
 embedded `ClipVault.exe` is signed, the Inno Setup installer `.exe` itself is not signed by the
 current workflow. Check Properties > Digital Signatures, or run:
 
 ```powershell
-Get-AuthenticodeSignature .\ClipVault-0.6.1-Setup-x64.exe
+Get-AuthenticodeSignature .\ClipVault-0.6.2-Setup-x64.exe
 Get-AuthenticodeSignature .\ClipVault.exe
 ```
 

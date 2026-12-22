@@ -98,11 +98,14 @@ and waits up to about 30 seconds for finalisation to finish before the window cl
 
 ## Hover preview is using CPU or not playing
 
-Automatic hover-video preview decoding is disabled in 0.6.0 because it opened a second Media
-Foundation reader during dashboard/replay startup and contributed to stalls. Clip poster and
-thumbnail frames still load asynchronously, and the **Hover preview FPS** setting (10/15/30) is
-retained for settings compatibility; it throttles no active hover video and does not affect F8/F9
-capture or the full in-app player.
+Clip-card hover previews were restored in v0.6.2. After a 250 ms hover debounce, ClipVault opens the
+original saved MP4 in the silent video-only player on a background worker (`clipvault-hover-preview`)
+and plays it at the **Hover preview FPS** cadence (10, 15 or 30 FPS). Only one preview player is
+active at a time; moving to another card, leaving the card, opening the preview modal or switching to
+Settings cancels the previous preview. The preview does not create proxy/preview files, re-encode
+clips or play audio. A muted preview decode still uses some CPU and memory while active; failed
+opens are logged and are not retried until the hover target changes. Posters and thumbnails continue
+to load asynchronously. The setting does not affect F8/F9 capture or the full in-app player.
 
 ## Captures are going into a different folder than expected
 
@@ -188,7 +191,7 @@ automatic cleanup.
   solved. Open issue **#48** has the 15-second alt-tab grace period, **Mark as game** and schema v7
   game-only upgrade default implemented, but there is no first-run target-policy prompt and
   Windows system surfaces are always rejected.
-- Automatic hover-video preview decoding is disabled in 0.6.0; poster/thumbnail decoding remains.
+- Hover preview decoding uses a second silent Media Foundation reader while a clip card is hovered; the open is debounced and performed off the UI thread, but the additional decode can still use CPU and memory while active. It does not create preview files or play audio.
 - The adaptive replay payload budget is not a process RAM cap; high-resolution/high-entropy content
   can hold a much shorter window than the configured F8 length, and Windows reports available
   memory at startup only.

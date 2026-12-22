@@ -155,7 +155,9 @@ The `docs/memory-benchmarks.md` phase measured the JPEG + PCM replay path on the
   notifications instead of repainting the dashboard, RGB32 uses `IMF2DBuffer::Lock2D` with signed
   pitch when available plus a contiguous fallback, and the dedicated `clipvault-audio-play` thread
   bounds queued PCM to roughly four blocks / under 85 ms. Silent poster/thumbnail previews open
-  video-only; automatic hover-video preview decoding is disabled in 0.6.0. These playback changes
+  video-only; in v0.6.2, muted clip-card hover previews also open the original MP4 in the
+  video-only player after a 250 ms debounce on a background worker, following the 10/15/30 FPS
+  **Hover preview FPS** setting, with only one active preview at a time. These playback changes
   do not by themselves prove F8 recording-side A/V sync is fixed.
 - **Known limits**: the adaptive budget is not process RAM; high-resolution/high-entropy footage
   can hold a shorter window than Clip length, especially on a busy/low-memory machine. Replay

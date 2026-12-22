@@ -25,7 +25,7 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
 
 ## Quick start (v0.6.2)
 
-1. Download `ClipVault-0.6.2-Setup-x64.exe` and `ClipVault-0.6.2-Setup-x64.exe.sha256` from the [v0.6.2 release](https://github.com/CLBcode06/ClipVault/releases) when published, verify the installer SHA-256, and run it to install per-user under `%LOCALAPPDATA%\Programs\ClipVault` (no administrator prompt). Alternatively download `ClipVault-0.6.2-win64.zip` and `ClipVault-0.6.2-win64.zip.sha256`, verify, extract, and run `ClipVault.exe`. The installer is a separate download and is not included in the portable ZIP. When ClipVault is already installed, the installer offers **Update ClipVault** or **Uninstall ClipVault**; see Installation.
+1. Download `ClipVault-0.6.2-Setup-x64.exe` and `ClipVault-0.6.2-Setup-x64.exe.sha256` from the [v0.6.2 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.6.2), verify the installer SHA-256, and run it to install per-user under `%LOCALAPPDATA%\Programs\ClipVault` (no administrator prompt). Alternatively download `ClipVault-0.6.2-win64.zip` and `ClipVault-0.6.2-win64.zip.sha256`, verify, extract, and run `ClipVault.exe`. The installer is a separate download and is not included in the portable ZIP. When ClipVault is already installed, the installer offers **Update ClipVault** or **Uninstall ClipVault**; see Installation.
 2. ClipVault starts in the **system tray** (click the tray icon or press **F7** to open the dashboard). For new installations, closing the window exits by default; enable **Close to system tray** in Settings if you want the X button to hide the dashboard. Upgraded settings enable it automatically.
 3. Play a game, or switch to a browser/app. ClipVault follows the foreground window and keeps the
    configured pre-roll window buffered. Brief alt-tabs out of a game keep the previous buffer
@@ -55,7 +55,7 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
 
 ## Release status and validation
 
-- v0.6.2 Windows CI passed on commit `4a56d3523cf2835909072bfc24018b90ff24ea6b` (run [#51151302104](https://github.com/CLBcode06/ClipVault/actions/runs/51151302104)): formatting, Clippy, tests, all-targets build, scaler benchmark, dependency audit, optimized executable, portable ZIP/checksum, installer/checksum and advisory coverage. The run uploaded separate installer and portable artifacts; these are temporary CI downloads (14-day retention), not a published GitHub Release. Interactive Windows gameplay/hover testing remains to be completed.
+- v0.6.2 was manually tested and confirmed working, and its Windows CI passed on commit `4a56d3523cf2835909072bfc24018b90ff24ea6b` (run [#51151302104](https://github.com/CLBcode06/ClipVault/actions/runs/51151302104)): formatting, Clippy, tests, all-targets build, scaler benchmark, dependency audit, optimized executable, portable ZIP/checksum, installer/checksum and advisory coverage. The verified installer and portable ZIP (with checksums) are published as permanent assets on the [v0.6.2 GitHub Release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.6.2).
 
 - v0.6.0 is a clipping-pipeline overhaul: encoded F8 saves use the native MP4 writer
   (`src/mp4_writer.rs`) first with Media Foundation mux fallback, while the JPEG + PCM path remains
