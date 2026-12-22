@@ -9,6 +9,11 @@
 - Keep user data safe: clips, screenshots, settings, library indexes and logs are stored outside the application install directory at the user's configured library root (default: Videos\\ClipVault). The installer does not delete that data during upgrades or uninstall.
 - Keep the installer per-user and x64; no administrator elevation is required.
 
+### Download trust and signing
+- Require a legitimate publisher Authenticode certificate for official `v0.6.1`-style tagged releases; the release workflow now refuses to publish a tagged release when signing secrets are absent.
+- Sign and verify both the application executable and the installer with SHA-256 Authenticode signatures and a trusted timestamp before generating artifact checksums.
+- Document Google Safe Browsing and Microsoft false-positive reporting, signature verification, and the limits of reputation-based warnings. Signing improves provenance but cannot guarantee immediate browser reputation.
+
 ### Validation status
 - The Windows CI workflow compiles the installer and checks its versioned output and SHA-256 checksum.
 - Manual Windows validation is still required for fresh installation, in-place upgrade from v0.6.0, uninstall from Windows Installed Apps and the Start Menu, and confirming user data remains intact after uninstall.
