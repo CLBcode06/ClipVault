@@ -1,8 +1,9 @@
 ## [0.7.0] - Unreleased
 
 ### Installer and setup experience
-- Replaced the stock Inno Setup welcome screen with a custom ClipVault-branded page built from native installer controls, including a charcoal hero panel, amber accent, release version, and user-data reassurance.
-- Kept the modern dark installer shell and clearer navigation labels; the remaining maintenance, install-progress, and completion screens are still being redesigned.
+- Replaced the stock wizard presentation with a ClipVault-branded four-step interface: Welcome, Options, Install, and Finish.
+- Added a persistent dark sidebar with step navigation and version, an editable per-user install path, an optional desktop shortcut, an amber install progress indicator, and a launch-on-finish option.
+- Kept the existing Inno Setup installation engine, stable AppId, per-user installation model, update detection, and user-data preservation behaviour.
 - Improved uninstall confirmation messaging and explicitly reassure users that clips, screenshots, and settings are preserved.
 - Kept the existing installation identity and per-user installation model so upgrades continue to target the existing installation.
 
