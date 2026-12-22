@@ -76,6 +76,7 @@ var
 procedure SetPanelColor(Panel: TPanel; AColor: TColor);
 begin
   Panel.BevelOuter := bvNone;
+  Panel.StyleElements := [];
   Panel.Color := AColor;
   Panel.ParentBackground := False;
 end;
@@ -83,6 +84,7 @@ end;
 procedure StyleText(Control: TNewStaticText; ASize: Integer; AColor: TColor;
   Bold: Boolean);
 begin
+  Control.StyleElements := [];
   Control.Font.Name := 'Segoe UI';
   Control.Font.Size := ASize;
   Control.Font.Color := AColor;
@@ -176,8 +178,9 @@ begin
   WizardForm.ClientWidth := ScaleX(840);
   WizardForm.ClientHeight := ScaleY(560);
   WizardForm.Position := poScreenCenter;
-  WizardForm.BorderStyle := bsSingle;
-  WizardForm.BorderIcons := [biSystemMenu, biMinimize];
+  { Match the supplied frameless installer design; navigation is provided by the custom footer. }
+  WizardForm.BorderStyle := bsNone;
+  WizardForm.BorderIcons := [];
 
   { Hide every stock wizard surface/control. The installer engine remains active
     underneath this fully custom ClipVault shell. }
@@ -289,6 +292,7 @@ begin
   InstallPathEdit.Parent := OptionsCard;
   InstallPathEdit.Text := ExpandConstant('{localappdata}\\Programs\\ClipVault');
   InstallPathEdit.SetBounds(ScaleX(20), ScaleY(34), ScaleX(462), ScaleY(30));
+  InstallPathEdit.StyleElements := [];
   InstallPathEdit.Font.Name := 'Segoe UI';
   InstallPathEdit.Font.Size := 10;
   InstallPathEdit.Font.Color := clWhite;
@@ -303,6 +307,7 @@ begin
   DesktopCheck.Caption := 'Desktop shortcut';
   DesktopCheck.Checked := False;
   DesktopCheck.SetBounds(ScaleX(20), ScaleY(18), ScaleX(450), ScaleY(24));
+  DesktopCheck.StyleElements := [];
   DesktopCheck.Font.Name := 'Segoe UI';
   DesktopCheck.Font.Size := 10;
   DesktopCheck.Font.Color := clWhite;
@@ -346,6 +351,7 @@ begin
   LaunchCheck.Caption := 'Launch ClipVault';
   LaunchCheck.Checked := True;
   LaunchCheck.SetBounds(ScaleX(20), ScaleY(14), ScaleX(450), ScaleY(24));
+  LaunchCheck.StyleElements := [];
   LaunchCheck.Font.Name := 'Segoe UI';
   LaunchCheck.Font.Size := 10;
   LaunchCheck.Font.Color := clWhite;
