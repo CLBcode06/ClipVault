@@ -134,6 +134,7 @@ begin
   Result.Stretch := True;
   Result.Bitmap.LoadFromFile(ExpandConstant('{tmp}\') + FileName);
   Result.SetBounds(ScaleX(X), ScaleY(Y), ScaleX(W), ScaleY(H));
+  Result.Visible := True;
 end;
 
 procedure MakeClickable(Control: TNewStaticText; Handler: TNotifyEvent);
@@ -173,7 +174,8 @@ begin
     Back := cBg;
   end;
   Image := AddImage(Page, FileName, X, Y, W, 44);
-  Image.SendToBack;
+  Image.Visible := True;
+  Image.BringToFront;
   Image.OnClick := Handler;
   Image.Cursor := crHand;
 
@@ -463,6 +465,13 @@ begin
   PageOptions.Visible := PageID = OptionsPage.ID;
   PageInstall.Visible := PageID = wpInstalling;
   PageFinish.Visible := PageID = wpFinished;
+  { Reassert the active page's z-order after toggling visibility. This keeps
+    page artwork, labels and button controls above inactive page surfaces. }
+  if PageID = WelcomePage.ID then PageWelcome.BringToFront;
+  if PageID = OptionsPage.ID then PageOptions.BringToFront;
+  if PageID = wpInstalling then PageInstall.BringToFront;
+  if PageID = wpFinished then PageFinish.BringToFront;
+  RootPanel.BringToFront;
   if PageID = WelcomePage.ID then SetStep(0);
   if PageID = OptionsPage.ID then SetStep(1);
   if PageID = wpInstalling then SetStep(2);
