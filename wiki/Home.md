@@ -23,7 +23,7 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
 | [Building and Testing](Building-and-Testing) | Build requirements, self-test notes, unit tests, benchmarks, packaging |
 | [Troubleshooting](Troubleshooting) | Common questions, recovery, diagnostics, and known limitations |
 
-## Quick start (v0.6.0)
+## Quick start (v0.6.1)
 
 1. Download `ClipVault-0.6.0-Setup-x64.exe` and `ClipVault-0.6.0-Setup-x64.exe.sha256` from the [v0.6.0 release](https://github.com/CLBcode06/ClipVault/releases/tag/v0.6.0), verify the installer SHA-256, and run it to install per-user under `%LOCALAPPDATA%\Programs\ClipVault` (no administrator prompt). Alternatively download `ClipVault-0.6.0-win64.zip` and `ClipVault-0.6.0-win64.zip.sha256`, verify, extract, and run `ClipVault.exe`. The installer is a separate download and is not included in the portable ZIP.
 2. ClipVault starts in the **system tray** (click the tray icon or press **F7** to open the dashboard). For new installations, closing the window exits by default; enable **Close to system tray** in Settings if you want the X button to hide the dashboard. Upgraded settings enable it automatically.
@@ -47,7 +47,7 @@ replay clips are written directly into a non-fragmented MP4 by ClipVault's nativ
   continuous software H.264 fallback with a higher-CPU warning; H.265 selection uses JPEG + PCM
   buffering and prefers HEVC when saving an F8 clip, falling back to H.264 if HEVC is unavailable.
 
-## Release status and validation
+## v0.6.1 installer changes\n\n- When Setup detects an existing registered ClipVault installation, it offers **Update ClipVault** or **Uninstall ClipVault**. Update uses the existing installation; fresh installs retain the normal wizard.\n- The uninstall option runs the registered uninstaller, waits for completion, and exits Setup cleanly instead of continuing into an unfinished installation. Cleanup only attempts to remove the application directory if it is empty.\n- Clips, screenshots, settings, indexes and logs are stored outside the application directory and are not intentionally removed by uninstall. The per-user installer, Start Menu uninstall shortcut and Windows Installed Apps registration remain supported.\n\n## Release status and validation
 
 - v0.6.0 is a clipping-pipeline overhaul: encoded F8 saves use the native MP4 writer
   (`src/mp4_writer.rs`) first with Media Foundation mux fallback, while the JPEG + PCM path remains
