@@ -85,6 +85,9 @@ jobs:
         run: choco install innosetup --yes --no-progress
       - name: Build installer and checksum
         shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           & iscc "/DAppVersion=$version" "setup/ClipVault.iss"
