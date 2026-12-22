@@ -39,9 +39,9 @@ New-Card "card_welcome.bmp" 502 106
 New-Card "card_path.bmp" 504 72
 New-Card "card_check.bmp" 504 80
 
-New-Bitmap 224 88 "btn_primary.bmp" "#181311" { param($g) Fill-Round $g "#F7A43A" 0 0 223 87 14 }
-New-Bitmap 224 88 "btn_primary_hover.bmp" "#181311" { param($g) Fill-Round $g "#FFC066" 0 0 223 87 14 }
-New-Bitmap 224 88 "btn_ghost.bmp" "#181311" {
+New-Bitmap 224 88 "btn_primary.bmp" "#111318" { param($g) Fill-Round $g "#F7A43A" 0 0 223 87 14 }
+New-Bitmap 224 88 "btn_primary_hover.bmp" "#111318" { param($g) Fill-Round $g "#FFC066" 0 0 223 87 14 }
+New-Bitmap 224 88 "btn_ghost.bmp" "#111318" {
   param($g)
   Fill-Round $g "#111318" 0 0 223 87 14
   $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#3A3E48"),2)
@@ -50,7 +50,7 @@ New-Bitmap 224 88 "btn_ghost.bmp" "#181311" {
   $path.AddArc(195,59,28,28,0,90); $path.AddArc(1,59,28,28,90,90)
   $path.CloseFigure(); $g.DrawPath($p,$path); $path.Dispose(); $p.Dispose()
 }
-New-Bitmap 224 88 "btn_ghost_hover.bmp" "#181311" {
+New-Bitmap 224 88 "btn_ghost_hover.bmp" "#111318" {
   param($g)
   Fill-Round $g "#242832" 0 0 223 87 14
   $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#4A5060"),2)
@@ -77,9 +77,9 @@ foreach ($spec in @(@("check_off.bmp",$false),@("check_on.bmp",$true))) {
       $g.DrawLines($p,$pts); $p.Dispose()
     }
   }.GetNewClosure()
-  New-Bitmap 40 40 $name "#181311" $paint
+  New-Bitmap 40 40 $name "#111318" $paint
 }
-New-Bitmap 112 112 "done.bmp" "#181311" {
+New-Bitmap 112 112 "done.bmp" "#111318" {
   param($g)
   $b=[System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml("#3A2A18"))
   $g.FillEllipse($b,4,4,104,104); $b.Dispose()
