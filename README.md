@@ -8,7 +8,7 @@ ClipVault is a **free, offline-first Windows gameplay recorder** with a rolling 
 
 ## Download and run
 
-1. **Windows installer (recommended):** download `ClipVault-0.6.1-Setup-x64.exe` and its `ClipVault-0.6.1-Setup-x64.exe.sha256` checksum from the v0.6.1 GitHub release (when published), and verify the SHA-256 with `Get-FileHash .\ClipVault-0.6.1-Setup-x64.exe -Algorithm SHA256`. Run the installer; it installs per-user under `%LOCALAPPDATA%\Programs\ClipVault` without an administrator prompt, adds a Start Menu shortcut and an optional desktop shortcut, and can launch ClipVault when setup finishes. Re-running it upgrades the same installation in place. **Uninstall ClipVault** is available from the Start Menu and Windows Installed Apps; uninstall removes the application and its shortcuts but deliberately leaves your settings, library indexes, logs, clips and screenshots in your Videos\ClipVault data folder untouched.
+1. **Windows installer (recommended):** download `ClipVault-0.6.1-Setup-x64.exe` and its `ClipVault-0.6.1-Setup-x64.exe.sha256` checksum from the v0.6.1 GitHub release (when published), and verify the SHA-256 with `Get-FileHash .\ClipVault-0.6.1-Setup-x64.exe -Algorithm SHA256`. Run the installer; it installs per-user under `%LOCALAPPDATA%\Programs\ClipVault` without an administrator prompt, adds a Start Menu shortcut and an optional desktop shortcut, and can launch ClipVault when setup finishes. If ClipVault is already installed, running Setup again presents **Update ClipVault** and **Uninstall ClipVault** choices. Update replaces the installed application in place; uninstall runs the registered uninstaller. The installer is per-user and does not require administrator rights. Uninstall removes the application and shortcuts while preserving settings, library indexes, logs, clips and screenshots stored outside the application folder in your configured library/data location. The standard Windows Installed Apps / Apps & features uninstall entry is also available.
 2. **Portable ZIP:** download `ClipVault-0.6.1-win64.zip` and `ClipVault-0.6.1-win64.zip.sha256`, verify the ZIP with `Get-FileHash .\ClipVault-0.6.1-win64.zip -Algorithm SHA256`, extract it, and run `ClipVault.exe`. No installer is required.
 3. ClipVault lives in the **system tray** (click the tray icon or press **F7** to show/hide the dashboard; the tray menu has Open ClipVault, Settings, Save clip, Start/stop record, Take screenshot, and Exit). **Close to system tray** is off by default for new installations and on for settings migrated from older schemas; **Confirm exit while recording** is on by default.
 4. Default shortcuts: **F8** save a clip of the previous N seconds from the rolling replay buffer, **F9** start/stop an unlimited-duration live recording, **F10** take a screenshot, and **F7** show/hide the dashboard. All four are rebindable in **Settings > Shortcuts**.
@@ -17,6 +17,13 @@ ClipVault is a **free, offline-first Windows gameplay recorder** with a rolling 
 7. The ZIP contains `ClipVault.exe`, `README.md`, `CHANGELOG.md`, `LICENSE`, and `SHA256SUMS.txt`; the release publishes both `ClipVault-0.6.1-win64.zip.sha256` and `ClipVault-0.6.1-Setup-x64.exe.sha256`.
 
 Command line: `ClipVault.exe [--root <folder>] [--self-test] [--probe <clip.mp4>] [--version] [--help]`.
+
+## v0.6.1 installer changes
+
+- Re-running Setup when ClipVault is already installed offers **Update ClipVault** or **Uninstall ClipVault**. Update continues through the standard installer wizard and reuses the existing installation directory.
+- The uninstall choice launches the registered ClipVault uninstaller, waits for it to finish, and exits Setup rather than continuing into a fresh installation. Cleanup only attempts to remove the application directory if it is empty.
+- Existing per-user installation identity, Start Menu shortcuts and Windows uninstall registration are retained. User clips, screenshots, settings, indexes and logs are stored outside the application directory and are not intentionally removed by uninstall.
+- Fresh installations continue to use the normal installation wizard; maintenance choices appear when an existing registered installation is detected.
 
 ## What works
 
