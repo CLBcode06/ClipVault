@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.2] - Unreleased
+
+### Preview clips
+- Restore muted, automatic clip-card hover previews using the saved MP4 clip as the playback source. Preview opening is debounced and Media Foundation initialisation runs on a background worker so the dashboard window thread is not blocked.
+- Reuse the existing **Hover preview FPS** setting (10/15/30 FPS) and the silent video-only player; preview playback does not open an audio device or play clip audio.
+- Use the same MP4 playback path for clips produced by the native H.264/AAC MP4 writer and the Media Foundation fallback, without re-encoding or creating duplicate preview video files.
+- Keep preview frames and player state in memory only. No preview files are added to the library or Temp folder, so storage accounting and automatic cleanup continue to apply only to actual captures and existing temporary recording/replay files.
+- Cancel stale hover requests when the pointer leaves a card, another card is hovered, the preview modal opens, or Settings is selected. Failed preview opens are logged and are not repeatedly retried until the hover target changes.
+
+### Validation status
+- Automated Rust/Windows CI and interactive Windows testing are pending. Validate hover startup during capture/replay, rapid pointer movement, card leave/re-entry, playback cadence, and memory release after hover ends.
+
 ## [0.6.1] - Unreleased
 
 ### Windows installer improvements
