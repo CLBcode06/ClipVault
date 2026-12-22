@@ -155,23 +155,40 @@ end;
 procedure CreateButton(Parent: TWinControl; var Panel: TPanel;
   var CaptionLabel: TNewStaticText; Caption: String; X, Y, W: Integer;
   AColor: TColor; ClickProc: TNotifyEvent; TextColor: TColor);
+var
+  ButtonFace: TPanel;
 begin
+  { A one-pixel outer border gives the secondary action a complete outline.
+    The previous VCL bevel produced the broken-corner effect in Windows. }
   Panel := TPanel.Create(WizardForm);
   Panel.Parent := Parent;
   Panel.SetBounds(ScaleX(X), ScaleY(Y), ScaleX(W), ScaleY(44));
-  SetPanelColor(Panel, AColor);
+  Panel.BevelOuter := bvNone;
+  Panel.StyleElements := [];
+  Panel.ParentBackground := False;
   if AColor = $00181311 then
-  begin
-    Panel.BevelOuter := bvLowered;
-    Panel.BevelWidth := ScaleX(1);
-  end;
+    Panel.Color := $00504A45
+  else
+    Panel.Color := AColor;
   Panel.OnClick := ClickProc;
+
+  ButtonFace := TPanel.Create(WizardForm);
+  ButtonFace.Parent := Panel;
+  ButtonFace.SetBounds(ScaleX(1), ScaleY(1), Panel.Width - ScaleX(2),
+    Panel.Height - ScaleY(2));
+  ButtonFace.BevelOuter := bvNone;
+  ButtonFace.StyleElements := [];
+  ButtonFace.ParentBackground := False;
+  ButtonFace.Color := AColor;
+  ButtonFace.OnClick := ClickProc;
+
   CaptionLabel := TNewStaticText.Create(WizardForm);
-  CaptionLabel.Parent := Panel;
+  CaptionLabel.Parent := ButtonFace;
   CaptionLabel.Caption := Caption;
-  CaptionLabel.SetBounds(0, ScaleY(10), Panel.Width, ScaleY(24));
+  CaptionLabel.SetBounds(0, 0, ButtonFace.Width, ButtonFace.Height);
   CaptionLabel.AutoSize := False;
   CaptionLabel.Alignment := taCenter;
+  CaptionLabel.Layout := tlCenter;
   StyleText(CaptionLabel, 10, TextColor, True);
   CaptionLabel.OnClick := ClickProc;
 end;
