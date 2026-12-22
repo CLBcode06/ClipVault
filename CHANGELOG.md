@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.6.2] - Unreleased
+## [0.6.2] - CI build (2026-12-22)
 
 ### Preview clips
 - Restore muted, automatic clip-card hover previews using the saved MP4 clip as the playback source. Preview opening is debounced and Media Foundation initialisation runs on a background worker so the dashboard window thread is not blocked.
@@ -10,7 +10,8 @@
 - Cancel stale hover requests when the pointer leaves a card, another card is hovered, the preview modal opens, or Settings is selected. Failed preview opens are logged and are not repeatedly retried until the hover target changes.
 
 ### Validation status
-- Automated Rust/Windows CI and interactive Windows testing are pending. Validate hover startup during capture/replay, rapid pointer movement, card leave/re-entry, playback cadence, and memory release after hover ends.
+- Windows GitHub Actions run 51151302104 passed on commit `4a56d3523cf2835909072bfc24018b90ff24ea6b`: formatting, Clippy (warnings denied), unit tests, all-targets build, CPU scaler benchmark, dependency audit, optimized Windows executable, portable ZIP + checksum, and Inno Setup installer + checksum packaging all succeeded. The advisory coverage job also succeeded.
+- The workflow uploaded separate `ClipVault-installer-win64` and `ClipVault-portable-win64` artifacts. These are CI artifacts with 14-day retention, not permanent GitHub Release assets. Interactive Windows gameplay/hover testing remains outstanding.
 
 ## [0.6.1] - Unreleased
 
