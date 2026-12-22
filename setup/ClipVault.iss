@@ -104,7 +104,6 @@ begin
   WelcomeEyebrow.Font.Size := 8;
   WelcomeEyebrow.Font.Style := [fsBold];
   WelcomeEyebrow.Font.Color := $003AA4F7;
-  WelcomeEyebrow.Transparent := True;
 
   WizardForm.NextButton.Caption := 'Continue';
   WizardForm.CancelButton.Caption := 'Exit';
