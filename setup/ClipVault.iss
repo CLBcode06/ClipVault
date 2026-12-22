@@ -114,17 +114,17 @@ end;
 
 procedure ContinueClick(Sender: TObject);
 begin
-  WizardForm.NextButton.Click;
+  WizardForm.NextButton.OnClick(nil);
 end;
 
 procedure BackClick(Sender: TObject);
 begin
-  WizardForm.BackButton.Click;
+  WizardForm.BackButton.OnClick(nil);
 end;
 
 procedure ExitClick(Sender: TObject);
 begin
-  WizardForm.CancelButton.Click;
+  WizardForm.CancelButton.OnClick(nil);
 end;
 
 procedure FinishClick(Sender: TObject);
@@ -136,7 +136,7 @@ begin
       MsgBox('ClipVault was installed, but Windows could not launch it automatically. You can start it from the Start menu.',
         mbInformation, MB_OK);
   end;
-  WizardForm.NextButton.Click;
+  WizardForm.NextButton.OnClick(nil);
 end;
 
 procedure CreateText(var Control: TNewStaticText; Parent: TWinControl;
