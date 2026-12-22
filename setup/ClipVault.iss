@@ -56,7 +56,7 @@ var
   OptionsPage: TWizardPage;
   RootPanel, SidebarPanel, ContentWelcome, ContentOptions, ContentInstall,
     ContentFinish, FooterPanel, LogoPanel, DividerPanel, FooterDivider,
-    WelcomeCard, OptionsCard, LaunchCard, ProgressTrack, ProgressFill,
+    WelcomeCard, OptionsCard, LaunchCard, ProgressTrack, ProgressFill, FinishIconPanel,
     PrimaryButton, SecondaryButton: TPanel;
   BrandLabel, StepWelcome, StepOptions, StepInstall, StepFinish,
     VersionLabel, WelcomeTitle, WelcomeAccentTitle, WelcomeBody,
@@ -290,6 +290,7 @@ begin
   InstallPathEdit.Font.Name := 'Segoe UI';
   InstallPathEdit.Font.Size := 10;
   InstallPathEdit.Font.Color := clWhite;
+  InstallPathEdit.Color := $001B1D26;
 
   LaunchCard := TPanel.Create(WizardForm);
   LaunchCard.Parent := ContentOptions;
@@ -324,7 +325,12 @@ begin
   SetPanelColor(ProgressFill, $003AA4F7);
 
   { Finish page }
-  CreateText(FinishCheckMark, ContentFinish, '✓', 48, 48, 58, 58, 28, $00121110, True);
+  FinishIconPanel := TPanel.Create(WizardForm);
+  FinishIconPanel.Parent := ContentFinish;
+  FinishIconPanel.SetBounds(ScaleX(48), ScaleY(48), ScaleX(58), ScaleY(58));
+  SetPanelColor(FinishIconPanel, $003AA4F7);
+  CreateText(FinishCheckMark, FinishIconPanel, '✓', 0, 10, 58, 40, 28, $00121110, True);
+  FinishCheckMark.Alignment := taCenter;
   CreateText(FinishTitle, ContentFinish, 'ClipVault is ready', 48, 128, 500, 44, 22, clWhite, True);
   CreateText(FinishSubtitle, ContentFinish,
     'Launch it to start capturing and managing your clips.',
