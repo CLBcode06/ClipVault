@@ -297,7 +297,10 @@ end;
 
 procedure ExitClick(Sender: TObject);
 begin
-  WizardForm.CancelButton.OnClick(WizardForm.CancelButton);
+  { The custom Exit button is independent of the stock Cancel button, which is
+    hidden on custom pages. Close the wizard directly instead of invoking its
+    hidden button's click handler. }
+  WizardForm.Close;
 end;
 
 procedure FinishClick(Sender: TObject);
