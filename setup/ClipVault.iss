@@ -604,8 +604,7 @@ end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
 begin
-  Log(Format('CancelButtonClick: CurPageID=%d UninstallCompleted=%s',
-    [CurPageID, IntToStr(Ord(UninstallCompleted))]));
+  Log(Format('CancelButtonClick: CurPageID=%d UninstallCompleted=%s', [CurPageID, IntToStr(Ord(UninstallCompleted))]));
 
   { Permit normal cancellation from both the title-bar X and Cancel button.
     Do not show a second confirmation dialog. }
