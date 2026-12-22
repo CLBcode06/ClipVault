@@ -28,8 +28,8 @@ If Chrome reports a dangerous or uncommon download:
 3. Verify that the download is from the official repository release and compare its SHA-256 against the published sidecar checksum.
 4. Check the file signature with PowerShell:
    ```powershell
-   Get-AuthenticodeSignature .\\ClipVault-0.6.1-Setup-x64.exe | Format-List
-   Get-FileHash .\\ClipVault-0.6.1-Setup-x64.exe -Algorithm SHA256
+   Get-AuthenticodeSignature .\ClipVault-0.6.1-Setup-x64.exe | Format-List
+   Get-FileHash .\ClipVault-0.6.1-Setup-x64.exe -Algorithm SHA256
    ```
 5. If the detection appears incorrect, report the exact public download URL to Google's [Safe Browsing incorrect-warning report](https://safebrowsing.google.com/safebrowsing/report_error/). Include the filename, SHA-256, exact Chrome warning, and that it is the official ClipVault release. Google controls the review and classification.
 6. If Google Search Console reports a site security issue for a website you control, follow Google's [Security Issues report guidance](https://support.google.com/webmasters/answer/9044101) and request a review after correcting the listed issue.

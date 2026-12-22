@@ -14,7 +14,7 @@ This checklist validates the ClipVault per-user Windows installer for v0.6.1.
 
 1. Run the v0.6.1 installer as a standard user.
 2. Confirm no administrator prompt is required.
-3. Confirm the default destination is `%LOCALAPPDATA%\\Programs\\ClipVault`.
+3. Confirm the default destination is `%LOCALAPPDATA%\Programs\ClipVault`.
 4. Confirm the Start Menu entries for **ClipVault** and **Uninstall ClipVault** are created.
 5. Select the optional desktop shortcut and verify it launches ClipVault.
 6. Confirm the application starts and reports version 0.6.1.
@@ -33,7 +33,7 @@ This checklist validates the ClipVault per-user Windows installer for v0.6.1.
 1. Uninstall through Windows **Settings > Apps > Installed apps** (or **Apps & features**).
 2. Repeat from the Start Menu **Uninstall ClipVault** shortcut in a separate test installation.
 3. Confirm the application files and ClipVault shortcuts are removed.
-4. Confirm the user's Videos\\ClipVault data folder remains, including clips, screenshots, settings, indexes and logs.
+4. Confirm the user's Videos\ClipVault data folder remains, including clips, screenshots, settings, indexes and logs.
 5. Confirm uninstall does not remove unrelated files or folders.
 
 ## Safety and failure cases

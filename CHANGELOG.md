@@ -13,12 +13,12 @@
 
 ### Download trust and signing
 - Authenticode signing is optional for CI/release builds when publisher certificate secrets are configured; builds without those secrets are unsigned.
-- When signing is configured, the workflow signs the application executable and verifies the signature. SHA-256 checksums are generated for release artifacts.
+- When signing is configured, the workflow signs `ClipVault.exe` (SHA-256 with an RFC 3161 timestamp). The Setup installer `.exe` itself is not signed by the workflow. SHA-256 checksums are generated for the resulting release artifacts.
 - Document browser reputation warnings, signature/checksum verification and false-positive reporting. Signing improves provenance but cannot guarantee immediate browser reputation.
 
 ### Validation status
 - The Windows CI workflow compiles the installer and checks its versioned output and SHA-256 checksum.
-- Manual Windows validation is still required for fresh installation, in-place upgrade from v0.6.0, uninstall from Windows Installed Apps and the Start Menu, and confirming user data remains intact after uninstall.
+- Manual Windows validation is still required before publishing: fresh installation, in-place upgrade from v0.6.0, the Update and Uninstall maintenance choices, uninstall from Windows Installed Apps and the Start Menu, and confirming user data remains intact after uninstall.
 
 ## [0.6.0] - 2026-12-21
 
