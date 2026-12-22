@@ -110,11 +110,7 @@ Screenshots are previewed with the same modal (decoded through WIC).
 
 ## Posters and previews
 
-Clip cards load poster/thumbnail frames asynchronously (silent video-only reader). Automatic
-hover-video preview decoding is **disabled in 0.6.0** because it opened a second Media Foundation
-reader during dashboard/replay startup and contributed to stalls; the **Hover preview FPS**
-setting (10/15/30) is retained for settings compatibility and does not affect F8/F9 capture or
-in-app player playback. Screenshot previews render at viewer resolution.
+Clip cards load poster/thumbnail frames asynchronously. Muted hover-video previews are restored in **v0.6.2**: after the pointer settles over a clip card, ClipVault opens the saved MP4 in the silent video-only player on a background worker and plays at the configured **Hover preview FPS** (10/15/30). Moving to another card or leaving the card cancels the previous preview. Hover playback never opens an audio device. It reads the same MP4 files written by the native H.264/AAC writer or the Media Foundation fallback; it does not re-encode clips or create duplicate preview files. Decoded preview frames are held in memory and released when the hover preview closes. Screenshot previews render at viewer resolution.
 
 ## System tray and closing behaviour
 
@@ -187,7 +183,7 @@ UI thread so the window stays responsive.
 - **Mark as game** on the Home target card persists a custom executable rule for an uncatalogued
   game.
 
-## Not available in 0.6.0
+## Not available in 0.6.2
 
 - Separate microphone and system-audio tracks.
 - Trimming, in/out-point editing, or per-game capture profiles.
@@ -195,7 +191,7 @@ UI thread so the window stays responsive.
   encoding the saved clip as HEVC).
 - A first-run **Clip on any target** prompt (the setting is in Settings; schema v7 clears it once
   on upgrade).
-- Automatic hover-video preview decoding (the FPS setting is retained; posters/thumbnails remain).
+- Separate pre-rendered preview-video proxy files (hover previews decode the original MP4 on demand).
 - GPU scaling (CPU f32/precomputed-map scaling is used; 1080p/1440p/4K benchmark only).
 - AI features, automatic event clipping, cloud uploads, sharing, accounts, social features, or
   mobile clients.
@@ -220,7 +216,7 @@ UI thread so the window stays responsive.
   upgrade default exist, but there is no first-run target-policy prompt; unknown games remain
   gated until marked or **Clip on any target** is enabled, and Windows shell/system surfaces are
   always rejected.
-- Automatic hover-video preview decoding is disabled in 0.6.0; poster/thumbnail decoding remains.
+- Hover preview decoding uses a second silent Media Foundation reader while a clip card is hovered; the open is debounced and performed off the UI thread, but the additional decode can still use CPU and memory while active.
 - The adaptive replay budget is a payload cap, not a process RAM cap; high-resolution or
   high-entropy footage can still hold a shorter replay window than the configured length.
 - Resolution presets always fit/letterbox into exact preset dimensions; CPU scaling can limit
