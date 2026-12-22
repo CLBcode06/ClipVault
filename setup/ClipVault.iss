@@ -60,7 +60,7 @@ function FindExistingInstall(): Boolean;
 var
   UninstallKey: string;
 begin
-  UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + '{#AppIdGuid}' + '_is1';
+  UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + '{{#AppIdGuid}}' + '_is1';
   Result := RegQueryStringValue(HKCU, UninstallKey, 'UninstallString', ExistingUninstaller);
   if not Result then
     Result := RegQueryStringValue(HKLM, UninstallKey, 'UninstallString', ExistingUninstaller);
