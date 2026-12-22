@@ -9,7 +9,7 @@
 [Setup]
 ; Keep this AppId stable across releases so Inno Setup recognises an existing
 ; ClipVault installation and upgrades it in place instead of creating a second app.
-AppId={{#AppIdGuid}}
+AppId={{6F4B6C2D-CEB0-4A9C-8A2D-05C11A0A0500}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
