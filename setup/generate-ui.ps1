@@ -1,0 +1,82 @@
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.Drawing
+$ui = Join-Path $PSScriptRoot "ui"
+New-Item -ItemType Directory -Force -Path $ui | Out-Null
+
+function New-Bitmap([int]$W,[int]$H,[string]$Name,[scriptblock]$Paint) {
+  $bmp = [System.Drawing.Bitmap]::new($W,$H,[System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+  $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+  & $Paint $g
+  $g.Dispose()
+  $bmp.Save((Join-Path $ui $Name),[System.Drawing.Imaging.ImageFormat]::Bmp)
+  $bmp.Dispose()
+}
+function Fill-Round($g,[string]$color,[int]$x,[int]$y,[int]$w,[int]$h,[int]$r) {
+  $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
+  $d = 2*$r
+  $path.AddArc($x,$y,$d,$d,180,90); $path.AddArc($x+$w-$d,$y,$d,$d,270,90)
+  $path.AddArc($x+$w-$d,$y+$h-$d,$d,$d,0,90); $path.AddArc($x,$y+$h-$d,$d,$d,90,90)
+  $path.CloseFigure()
+  $brush = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml($color))
+  $g.FillPath($brush,$path); $brush.Dispose(); $path.Dispose()
+}
+function New-Card([string]$name,[int]$w,[int]$h) {
+  New-Bitmap $w $h $name {
+    param($g)
+    Fill-Round $g "#1A1D27" 0 0 ($w-1) ($h-1) 10
+    $pen = [System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#303440"),1)
+    $g.DrawRectangle($pen,0,0,$w-1,$h-1); $pen.Dispose()
+  }.GetNewClosure()
+}
+New-Card "card_welcome.bmp" 504 100
+New-Card "card_path.bmp" 504 72
+New-Card "card_check.bmp" 504 80
+
+New-Bitmap 112 44 "btn_primary.bmp" { param($g) Fill-Round $g "#F7A43A" 0 0 111 43 7 }
+New-Bitmap 112 44 "btn_primary_hover.bmp" { param($g) Fill-Round $g "#FFC066" 0 0 111 43 7 }
+New-Bitmap 112 44 "btn_ghost.bmp" {
+  param($g)
+  Fill-Round $g "#111318" 0 0 111 43 7
+  $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#3A3E48"),1)
+  $g.DrawRectangle($p,0,0,111,43); $p.Dispose()
+}
+New-Bitmap 112 44 "btn_ghost_hover.bmp" {
+  param($g)
+  Fill-Round $g "#242832" 0 0 111 43 7
+  $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#4A5060"),1)
+  $g.DrawRectangle($p,0,0,111,43); $p.Dispose()
+}
+foreach ($spec in @(@("check_off.bmp",$false),@("check_on.bmp",$true))) {
+  $name=[string]$spec[0]; $checked=[bool]$spec[1]
+  $paint = {
+    param($g)
+    $fill=if($checked){"#F7A43A"}else{"#111318"}
+    $edge=if($checked){"#F7A43A"}else{"#626875"}
+    Fill-Round $g $fill 1 1 18 18 4
+    $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml($edge),1)
+    $g.DrawRectangle($p,1,1,17,17); $p.Dispose()
+    if($checked) {
+      $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#111318"),2)
+      $pts=[System.Drawing.Point[]]@([System.Drawing.Point]::new(5,10),[System.Drawing.Point]::new(8,13),[System.Drawing.Point]::new(15,6))
+      $g.DrawLines($p,$pts); $p.Dispose()
+    }
+  }.GetNewClosure()
+  New-Bitmap 20 20 $name $paint
+}
+New-Bitmap 56 56 "done.bmp" {
+  param($g)
+  $b=[System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml("#24352B"))
+  $g.FillEllipse($b,2,2,52,52); $b.Dispose()
+  $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#4BC58A"),3)
+  $g.DrawEllipse($p,2,2,52,52)
+  $pts=[System.Drawing.Point[]]@([System.Drawing.Point]::new(15,29),[System.Drawing.Point]::new(24,38),[System.Drawing.Point]::new(42,18))
+  $g.DrawLines($p,$pts); $p.Dispose()
+}
+$iconPath=Join-Path $PSScriptRoot "..\assets\clipvault.ico"
+$ico=[System.Drawing.Icon]::new($iconPath,[System.Drawing.Size]::new(36,36))
+$logo=$ico.ToBitmap()
+$logo.Save((Join-Path $ui "logo.bmp"),[System.Drawing.Imaging.ImageFormat]::Bmp)
+$logo.Dispose(); $ico.Dispose()
+Write-Host "Generated installer UI bitmaps in $ui"
