@@ -2,11 +2,11 @@
 
 ## From a release (recommended)
 
-Download the v0.6.1 release from [GitHub Releases](https://github.com/CLBcode06/ClipVault/releases) when published. The v0.6.1 installer adds maintenance choices for existing installations; the v0.6.0 release remains the clipping-pipeline baseline.
+The v0.6.2 Windows CI build is available from [GitHub Actions run #51151302104](https://github.com/CLBcode06/ClipVault/actions/runs/51151302104) under **Artifacts** (`ClipVault-installer-win64` and `ClipVault-portable-win64`). These temporary artifacts expire after 14 days. Once a v0.6.2 GitHub Release is published, use the permanent release assets instead. The v0.6.2 installer retains the maintenance choices for existing installations.
 
 ### Windows installer
 
-1. Download `ClipVault-0.6.1-Setup-x64.exe` and `ClipVault-0.6.1-Setup-x64.exe.sha256` from the release page.
+1. Download `ClipVault-0.6.1-Setup-x64.exe` and `ClipVault-0.6.1-Setup-x64.exe.sha256` from the GitHub Actions artifact ZIP (until the GitHub Release is published). Extract the ZIP first; it contains the `.exe` and `.sha256` sidecar.
 2. Verify the installer SHA-256 against the published `.exe.sha256` file:
    ```powershell
    Get-FileHash .\ClipVault-0.6.1-Setup-x64.exe -Algorithm SHA256
