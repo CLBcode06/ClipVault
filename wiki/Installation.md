@@ -2,11 +2,11 @@
 
 ## From a release (recommended)
 
-Download the v0.6.0 release from [GitHub Releases](https://github.com/CLBcode06/ClipVault/releases/tag/v0.6.0).
+Download the v0.6.1 release from [GitHub Releases](https://github.com/CLBcode06/ClipVault/releases) when published. The v0.6.1 installer adds maintenance choices for existing installations; the v0.6.0 release remains the clipping-pipeline baseline.
 
 ### Windows installer
 
-1. Download `ClipVault-0.6.0-Setup-x64.exe` and `ClipVault-0.6.0-Setup-x64.exe.sha256` from the release page.
+1. Download `ClipVault-0.6.1-Setup-x64.exe` and `ClipVault-0.6.1-Setup-x64.exe.sha256` from the release page.
 2. Verify the installer SHA-256 against the published `.exe.sha256` file:
    ```powershell
    Get-FileHash .\ClipVault-0.6.0-Setup-x64.exe -Algorithm SHA256
@@ -15,10 +15,13 @@ Download the v0.6.0 release from [GitHub Releases](https://github.com/CLBcode06/
 3. Run the installer. It is Windows x64, per-user, and does **not** require administrator
    privileges. It installs to `%LOCALAPPDATA%\Programs\ClipVault`, creates a Start Menu shortcut,
    offers an unchecked optional desktop shortcut, and can launch ClipVault when setup finishes.
-   The stable AppId allows later installers to upgrade the same installation.
+   The stable AppId allows later installers to upgrade the same installation. When Setup detects an existing registered ClipVault installation, it first presents **Update ClipVault** and **Uninstall ClipVault**. Choose Update to continue through the normal upgrade wizard; choose Uninstall to run the registered uninstaller. After successful removal, Setup exits rather than continuing into a fresh installation. Fresh installations, where no existing registration is detected, use the standard wizard.
 
 Uninstall removes the installed application files and shortcuts. It intentionally leaves user
-settings and recordings outside the installation directory untouched. If **Start with Windows**
+settings and recordings outside the installation directory untouched. The installer maintenance
+uninstall option uses the same registered uninstaller and exits Setup after uninstall completes.
+The application directory is removed only when it is empty; unrelated or remaining files are not
+forcibly deleted. If **Start with Windows**
 was enabled, review the current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 entry (`ClipVault`) before or after uninstalling, because the uninstaller itself does not remove
 that per-user registration.
