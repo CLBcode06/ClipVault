@@ -44,14 +44,20 @@ New-Bitmap 224 88 "btn_primary_hover.bmp" "#181311" { param($g) Fill-Round $g "#
 New-Bitmap 224 88 "btn_ghost.bmp" "#181311" {
   param($g)
   Fill-Round $g "#111318" 0 0 223 87 14
-  $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#3A3E48"),1)
-  $p.Dispose()
+  $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#3A3E48"),2)
+  $path=[System.Drawing.Drawing2D.GraphicsPath]::new()
+  $path.AddArc(1,1,28,28,180,90); $path.AddArc(195,1,28,28,270,90)
+  $path.AddArc(195,59,28,28,0,90); $path.AddArc(1,59,28,28,90,90)
+  $path.CloseFigure(); $g.DrawPath($p,$path); $path.Dispose(); $p.Dispose()
 }
 New-Bitmap 224 88 "btn_ghost_hover.bmp" "#181311" {
   param($g)
   Fill-Round $g "#242832" 0 0 223 87 14
-  $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#4A5060"),1)
-  $g.DrawRectangle($p,0,0,111,43); $p.Dispose()
+  $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#4A5060"),2)
+  $path=[System.Drawing.Drawing2D.GraphicsPath]::new()
+  $path.AddArc(1,1,28,28,180,90); $path.AddArc(195,1,28,28,270,90)
+  $path.AddArc(195,59,28,28,0,90); $path.AddArc(1,59,28,28,90,90)
+  $path.CloseFigure(); $g.DrawPath($p,$path); $path.Dispose(); $p.Dispose()
 }
 foreach ($spec in @(@("check_off.bmp",$false),@("check_on.bmp",$true))) {
   $name=[string]$spec[0]; $checked=[bool]$spec[1]
@@ -59,12 +65,12 @@ foreach ($spec in @(@("check_off.bmp",$false),@("check_on.bmp",$true))) {
     param($g)
     $fill=if($checked){"#F7A43A"}else{"#111318"}
     $edge=if($checked){"#F7A43A"}else{"#626875"}
-    Fill-Round $g $fill 1 1 18 18 4
-    $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml($edge),1)
-    $g.DrawRectangle($p,1,1,17,17); $p.Dispose()
+    Fill-Round $g $fill 2 2 36 36 8
+    $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml($edge),2)
+    $g.DrawRectangle($p,2,2,35,35); $p.Dispose()
     if($checked) {
-      $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#111318"),2)
-      $pts=[System.Drawing.Point[]]@([System.Drawing.Point]::new(5,10),[System.Drawing.Point]::new(8,13),[System.Drawing.Point]::new(15,6))
+      $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#111318"),4)
+      $pts=[System.Drawing.Point[]]@([System.Drawing.Point]::new(10,20),[System.Drawing.Point]::new(16,26),[System.Drawing.Point]::new(30,12))
       $g.DrawLines($p,$pts); $p.Dispose()
     }
   }.GetNewClosure()
