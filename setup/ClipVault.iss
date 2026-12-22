@@ -67,7 +67,7 @@ var
     SecondaryButtonText: TNewStaticText;
   DesktopCheck, LaunchCheck: TNewCheckBox;
   InstallPathEdit: TNewEdit;
-  ProgressBar: TNewProgressBar;
+  ProgressFill: TPanel;
   ExistingUninstaller: string;
   ExistingInstallDetected, UninstallCompleted: Boolean;
   LaunchExitCode: Integer;
@@ -315,13 +315,11 @@ begin
   ProgressTrack.Parent := ContentInstall;
   ProgressTrack.SetBounds(ScaleX(48), ScaleY(232), ScaleX(502), ScaleY(10));
   SetPanelColor(ProgressTrack, $00282B36);
-  ProgressBar := TNewProgressBar.Create(WizardForm);
-  ProgressBar.Parent := ProgressTrack;
-  ProgressBar.SetBounds(0, 0, ProgressTrack.Width, ProgressTrack.Height);
-  ProgressBar.Min := 0;
-  ProgressBar.Max := 100;
-  ProgressBar.Position := 0;
-  ProgressBar.Style := npbstNormal;
+  ProgressFill := TPanel.Create(WizardForm);
+  ProgressFill.Parent := ProgressTrack;
+  ProgressFill.SetBounds(0, 0, 0, ProgressTrack.Height);
+  ProgressFill.Anchors := [akLeft, akTop, akBottom];
+  SetPanelColor(ProgressFill, $003AA4F7);
 
   { Finish page }
   CreateText(FinishCheckMark, ContentFinish, '✓', 48, 48, 58, 58, 28, $00121110, True);
@@ -485,7 +483,6 @@ begin
   begin
     Percent := (CurProgress * 100) div MaxProgress;
     if Percent > 100 then Percent := 100;
-    ProgressBar.Position := Percent;
     InstallPercent.Caption := IntToStr(Percent) + '%';
     ProgressFill.Width := (ProgressTrack.Width * Percent) div 100;
   end;
