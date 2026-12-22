@@ -67,7 +67,10 @@ foreach ($spec in @(@("check_off.bmp",$false),@("check_on.bmp",$true))) {
     $edge=if($checked){"#F7A43A"}else{"#626875"}
     Fill-Round $g $fill 2 2 36 36 8
     $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml($edge),2)
-    $g.DrawRectangle($p,2,2,35,35); $p.Dispose()
+    $path=[System.Drawing.Drawing2D.GraphicsPath]::new()
+    $path.AddArc(2,2,16,16,180,90); $path.AddArc(22,2,16,16,270,90)
+    $path.AddArc(22,22,16,16,0,90); $path.AddArc(2,22,16,16,90,90)
+    $path.CloseFigure(); $g.DrawPath($p,$path); $path.Dispose(); $p.Dispose()
     if($checked) {
       $p=[System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml("#111318"),4)
       $pts=[System.Drawing.Point[]]@([System.Drawing.Point]::new(10,20),[System.Drawing.Point]::new(16,26),[System.Drawing.Point]::new(30,12))
