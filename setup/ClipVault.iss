@@ -136,8 +136,7 @@ begin
     UninstallerPath := RemoveQuotes(ExistingUninstaller);
     if MsgBox(
       'This will remove the ClipVault application from this PC.' + #13#10 + #13#10 +
-      'Your saved clips, screenshots and settings are stored separately and will not be deleted.' +
-      #13#10 + #13#10 + 'Do you want to continue?',
+      'Your saved clips, screenshots and settings are stored separately and will not be deleted.' + #13#10 + #13#10 + 'Do you want to continue?',
       mbConfirmation, MB_YESNO) <> IDYES then
     begin
       Result := False;
