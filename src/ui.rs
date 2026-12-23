@@ -4421,9 +4421,9 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
         &d.fonts.title,
         TEXT,
     );
-    // Search field
+    // Search field, aligned to the right side of the header.
     let search_w = d.sc(430).min(w / 2);
-    let search_x = d.sc(SIDEBAR_W) + ((w - d.sc(SIDEBAR_W) - search_w) / 2);
+    let search_x = (w - d.sc(18) - search_w).max(d.sc(SIDEBAR_W) + d.sc(18));
     let sr = rect(search_x, d.sc(12), search_w, d.sc(32));
     let focused = st.editing_key == Some(FieldKey::Search);
     d.card(
@@ -5423,23 +5423,24 @@ fn draw_hero(
         &d.fonts.tiny_bold,
         MUTED,
     );
+    // Faded guidance sits inside the preview, directly beneath the desktop illustration.
+    d.text_center(
+        "Choose what you want to capture",
+        px + d.sc(12),
+        py + ph - d.sc(27),
+        pw - d.sc(24),
+        d.sc(16),
+        &d.fonts.tiny,
+        MUTED_2,
+    );
 
-    // Text column
+    // Text column: keep the active target name at the top without a redundant heading.
     let tx = px + pw + d.sc(22);
     let tw = x + w - tx - d.sc(20);
     d.text(
-        "CAPTURE TARGET",
-        tx,
-        y + d.sc(14),
-        tw,
-        d.sc(16),
-        &d.fonts.tiny_bold,
-        MUTED_2,
-    );
-    d.text(
         &target.title,
         tx,
-        y + d.sc(29),
+        y + d.sc(14),
         tw,
         d.sc(34),
         &d.fonts.h2,
@@ -5460,7 +5461,7 @@ fn draw_hero(
             cat_lower.as_str()
         }
     );
-    d.text(&desc, tx, y + d.sc(63), tw, d.sc(20), &d.fonts.small, MUTED);
+    d.text(&desc, tx, y + d.sc(48), tw, d.sc(20), &d.fonts.small, MUTED);
 
     let chip_y = y + h - d.sc(62);
     let mut cx = tx;
