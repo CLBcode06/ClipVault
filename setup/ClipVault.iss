@@ -539,11 +539,9 @@ var
   Info: TNewStaticText;
   UpdateButton, DeleteButton, CancelChoiceButton: TNewButton;
 begin
-  Form := CreateCustomForm();
+  Form := CreateCustomForm(430, 174, False, False);
   try
     Form.Caption := 'Existing ClipVault installation';
-    Form.ClientWidth := ScaleX(430);
-    Form.ClientHeight := ScaleY(174);
     Form.Position := poScreenCenter;
     Form.BorderStyle := bsDialog;
 
