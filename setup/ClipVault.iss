@@ -539,7 +539,7 @@ var
   Info: TNewStaticText;
   UpdateButton, DeleteButton, CancelChoiceButton: TNewButton;
 begin
-  Form := CreateCustomForm(430, 174, False, False);
+  Form := CreateCustomForm(430, 174, True, True);
   try
     Form.Caption := 'Existing ClipVault installation';
     Form.Position := poScreenCenter;
@@ -667,6 +667,6 @@ begin
 
   { Permit normal cancellation from both the title-bar X and Cancel button.
     Do not show a second confirmation dialog. }
-  Cancel := not UninstallCompleted;
+  Cancel := True;
   Confirm := False;
 end;
