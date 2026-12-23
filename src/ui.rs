@@ -43,12 +43,12 @@ use windows::Win32::UI::Shell::{
     NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DrawIconEx,
     DispatchMessageW, GetClientRect, GetCursorPos, GetMessagePos, GetMessageW, GetWindowRect,
     IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MessageBoxW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+    GWLP_USERDATA, HICON, DI_NORMAL, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES, IMAGE_ICON,
     LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO, SW_HIDE,
     SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, TRACK_POPUP_MENU_FLAGS,
@@ -86,6 +86,7 @@ const WM_BACKGROUND_POLL_DONE: u32 = WM_APP + 6;
 const WM_CAPTURE_ACCESS_DONE: u32 = WM_APP + 7;
 pub const WM_SCREENSHOT_DONE: u32 = WM_APP + 8;
 const WM_ENGINE_ACTION_DONE: u32 = WM_APP + 9;
+static APP_ICON_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static BACKGROUND_POLL_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static SNAPSHOT_REFRESH_RUNNING: std::sync::atomic::AtomicBool =
@@ -3061,6 +3062,7 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                 .map(|handle| windows::Win32::UI::WindowsAndMessaging::HICON(handle.0))
             })
             .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
+        APP_ICON_HANDLE.store(icon.0 as isize, std::sync::atomic::Ordering::Relaxed);
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -4398,22 +4400,19 @@ fn button(
 fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
     d.fill(0, 0, w, top_h, TOP_BG);
     d.fill(0, top_h - 1, w, 1, 0x242833);
-    // ClipVault reel mark, drawn crisply at the current DPI.
+    // Use the same installed .ico as the window and system-tray icon.
     let lx = d.sc(18);
     let ly = d.sc(12);
     let ls = d.sc(32);
-    d.round(lx, ly, ls, ls, 0x25202a, 8);
-    let reel = d.sc(22);
-    let rx = lx + (ls - reel) / 2;
-    let ry = ly + (ls - reel) / 2;
-    d.round(rx, ry, reel, reel, ACCENT, reel / 2);
-    let hole = d.sc(4);
-    let center = d.sc(9);
-    d.round(lx + center, ly + center, hole, hole, 0x25202a, hole / 2);
-    d.round(lx + ls - center - hole, ly + center, hole, hole, 0x25202a, hole / 2);
-    d.round(lx + center, ly + ls - center - hole, hole, hole, 0x25202a, hole / 2);
-    d.round(lx + ls - center - hole, ly + ls - center - hole, hole, hole, 0x25202a, hole / 2);
-    d.round(lx + d.sc(14), ly + d.sc(14), d.sc(4), d.sc(4), 0x25202a, 2);
+    let icon = APP_ICON_HANDLE.load(std::sync::atomic::Ordering::Relaxed);
+    if icon != 0 {
+        unsafe {
+            let _ = DrawIconEx(d.p.hdc, lx, ly, HICON(icon as *mut _), ls, ls, 0, None, DI_NORMAL);
+        }
+    } else {
+        d.round(lx, ly, ls, ls, ACCENT, 8);
+        d.text_center("CV", lx, ly, ls, ls, &d.fonts.small_bold, 0x1d1205);
+    }
     d.text(
         "ClipVault",
         lx + d.sc(39),
