@@ -3,9 +3,14 @@
 ### Installer and setup experience
 - Replaced the stock wizard presentation with a ClipVault-branded four-step interface: Welcome, Options, Install, and Finish.
 - Added a persistent dark sidebar with step navigation and version, an editable per-user install path, an optional desktop shortcut, an amber install progress indicator, and a launch-on-finish option.
+- Added generated, high-resolution installer UI bitmap assets for the branded logo, cards, buttons, checkboxes and finish artwork; refined the dark background and hover-state colours for consistent rendering.
 - Kept the existing Inno Setup installation engine, stable AppId, per-user installation model, update detection, and user-data preservation behaviour.
-- Improved uninstall confirmation messaging and explicitly reassure users that clips, screenshots, and settings are preserved.
+- Kept the native Inno Setup Cancel button enabled while moving it off-screen on custom pages, restoring its original position on the stock Preparing page. This preserves the normal Windows title-bar close and cancellation path while allowing the custom Exit button to use the native cancel handler.
+- Fixed custom Exit and title-bar close handling so Setup can close normally instead of becoming stuck; retained the existing cancellation guard after a completed uninstall.
+- Replaced the ambiguous existing-install Yes/No prompt with clearly labelled **Update**, **Delete**, and **Cancel** choices. Update continues with the existing installation; Delete follows the uninstall path; Cancel retains the existing cancel behaviour.
+- Preserved the existing uninstall confirmation messaging and explicit reassurance that clips, screenshots, and settings are preserved.
 - Kept the existing installation identity and per-user installation model so upgrades continue to target the existing installation.
+- Updated the existing-install choice dialog for the Inno Setup 6.7 custom-form API.
 
 ### Planned for this release
 - Complete custom installer pages, progress and result notifications.
