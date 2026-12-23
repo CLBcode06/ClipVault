@@ -45,18 +45,17 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetClientRect, GetCursorPos, GetMessagePos, GetMessageW, GetWindowRect,
-    IsZoomed, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
-    TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO,
-    LoadImageW, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TRACK_POPUP_MENU_FLAGS, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE,
-    WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
-};
+    IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MessageBoxW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW,
+    GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES, IMAGE_ICON,
+    LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, TRACK_POPUP_MENU_FLAGS,
+    WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,;
 // LOWORD/HIWORD extraction for mouse message coordinates (stored in lParam).
 fn GET_X_LPARAM(lp: LPARAM) -> i32 {
     (lp.0 as i16) as i32
@@ -3049,10 +3048,16 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
             .and_then(|path| {
                 use std::os::windows::ffi::OsStrExt;
                 let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-                LoadImageW(None, PCWSTR(wide.as_ptr()), IMAGE_ICON, 0, 0,
-                    LR_LOADFROMFILE | LR_DEFAULTSIZE)
-                    .ok()
-                    .map(|handle| windows::Win32::UI::WindowsAndMessaging::HICON(handle.0))
+                LoadImageW(
+                    None,
+                    PCWSTR(wide.as_ptr()),
+                    IMAGE_ICON,
+                    0,
+                    0,
+                    LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                )
+                .ok()
+                .map(|handle| windows::Win32::UI::WindowsAndMessaging::HICON(handle.0))
             })
             .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
         let class = WNDCLASSEXW {
