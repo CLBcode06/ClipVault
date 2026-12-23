@@ -533,6 +533,64 @@ begin
     (PageID = wpReady);
 end;
 
+function ExistingInstallChoice(): Integer;
+var
+  Form: TSetupForm;
+  Info: TNewStaticText;
+  UpdateButton, DeleteButton, CancelChoiceButton: TNewButton;
+begin
+  Form := CreateCustomForm();
+  try
+    Form.Caption := 'Existing ClipVault installation';
+    Form.ClientWidth := ScaleX(430);
+    Form.ClientHeight := ScaleY(174);
+    Form.Position := poScreenCenter;
+    Form.BorderStyle := bsDialog;
+
+    Info := TNewStaticText.Create(Form);
+    Info.Parent := Form;
+    Info.Left := ScaleX(20);
+    Info.Top := ScaleY(18);
+    Info.Width := ScaleX(390);
+    Info.Height := ScaleY(78);
+    Info.AutoSize := False;
+    Info.WordWrap := True;
+    Info.Caption :=
+      'An existing ClipVault installation was found.' + #13#10 + #13#10 +
+      'Choose Update to keep the current installation and install this version, or Delete to uninstall it. Your clips, screenshots and settings are preserved either way.';
+
+    UpdateButton := TNewButton.Create(Form);
+    UpdateButton.Parent := Form;
+    UpdateButton.Caption := 'Update';
+    UpdateButton.Left := ScaleX(20);
+    UpdateButton.Top := ScaleY(122);
+    UpdateButton.Width := ScaleX(110);
+    UpdateButton.ModalResult := IDYES;
+    UpdateButton.Default := True;
+
+    DeleteButton := TNewButton.Create(Form);
+    DeleteButton.Parent := Form;
+    DeleteButton.Caption := 'Delete';
+    DeleteButton.Left := ScaleX(160);
+    DeleteButton.Top := ScaleY(122);
+    DeleteButton.Width := ScaleX(110);
+    DeleteButton.ModalResult := IDNO;
+
+    CancelChoiceButton := TNewButton.Create(Form);
+    CancelChoiceButton.Parent := Form;
+    CancelChoiceButton.Caption := 'Cancel';
+    CancelChoiceButton.Left := ScaleX(300);
+    CancelChoiceButton.Top := ScaleY(122);
+    CancelChoiceButton.Width := ScaleX(110);
+    CancelChoiceButton.ModalResult := IDCANCEL;
+    CancelChoiceButton.Cancel := True;
+
+    Result := Form.ShowModal();
+  finally
+    Form.Free();
+  end;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   UninstallerExitCode: Integer;
@@ -545,10 +603,7 @@ begin
     Exit;
   if (CurPageID = WelcomePage.ID) and ExistingInstallDetected then
   begin
-    Choice := MsgBox(
-      'An existing ClipVault installation was found.' + #13#10 + #13#10 +
-      'Choose Yes to update it, or No to uninstall it. Your clips, screenshots and settings are preserved either way.',
-      mbConfirmation, MB_YESNOCANCEL);
+    Choice := ExistingInstallChoice();
     if Choice = IDNO then
     begin
       if MsgBox('Remove the ClipVault application from this PC? Your saved library and settings will remain.',
