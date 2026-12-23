@@ -4398,20 +4398,22 @@ fn button(
 fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
     d.fill(0, 0, w, top_h, TOP_BG);
     d.fill(0, top_h - 1, w, 1, 0x242833);
-    // Brand mark
+    // ClipVault reel mark, drawn crisply at the current DPI.
     let lx = d.sc(18);
-    let ly = d.sc(13);
-    let ls = d.sc(30);
-    d.round(lx, ly, ls, ls, ACCENT, 7);
-    d.text_center(
-        "CV",
-        lx,
-        ly - d.sc(1),
-        ls,
-        ls,
-        &d.fonts.small_bold,
-        0x1d1205,
-    );
+    let ly = d.sc(12);
+    let ls = d.sc(32);
+    d.round(lx, ly, ls, ls, 0x25202a, 8);
+    let reel = d.sc(22);
+    let rx = lx + (ls - reel) / 2;
+    let ry = ly + (ls - reel) / 2;
+    d.round(rx, ry, reel, reel, ACCENT, reel / 2);
+    let hole = d.sc(4);
+    let center = d.sc(9);
+    d.round(lx + center, ly + center, hole, hole, 0x25202a, hole / 2);
+    d.round(lx + ls - center - hole, ly + center, hole, hole, 0x25202a, hole / 2);
+    d.round(lx + center, ly + ls - center - hole, hole, hole, 0x25202a, hole / 2);
+    d.round(lx + ls - center - hole, ly + ls - center - hole, hole, hole, 0x25202a, hole / 2);
+    d.round(lx + d.sc(14), ly + d.sc(14), d.sc(4), d.sc(4), 0x25202a, 2);
     d.text(
         "ClipVault",
         lx + d.sc(39),
@@ -4907,6 +4909,8 @@ fn draw_main(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, hdc:
         &d.fonts.small,
         MUTED,
     );
+    // Home has dedicated capture cards; keep the header uncluttered there.
+    if st.tab != Tab::Home {
     // Header action buttons, right-aligned. Capture buttons reflect live state.
     let btn_y = top + d.sc(2);
     let btn_h = d.sc(36);
@@ -4963,6 +4967,7 @@ fn draw_main(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, hdc:
             true,
         );
         bx += *bw + gap;
+    }
     }
     // Body area with a virtual scroll offset.
     let body_top = top + d.sc(78);
@@ -5094,24 +5099,24 @@ fn draw_home(
     clip_top: i32,
 ) {
     let target = st.snapshot.target.clone();
-    let hero_h = d.sc(166);
+    let hero_h = d.sc(184);
     draw_hero(st, d, x, y, w, hero_h, &target);
     let mut cy = y + hero_h + d.sc(18);
 
     // Quick actions
     let gap = d.sc(12);
     let qw = (w - gap * 2) / 3;
-    let qh = d.sc(78);
-    let recent_count = st.snapshot.library.items.len();
+    let qh = d.sc(88);
     let recording = st.snapshot.recording;
     let cards: [(&str, String, &str, u32, Action); 3] = [
         (
             "Capture clip",
             format!(
-                "Saves the previous {} seconds from the replay buffer",
-                st.snapshot.settings.max_clip_seconds
+                "Last {} seconds · {}",
+                st.snapshot.settings.max_clip_seconds,
+                st.snapshot.settings.shortcut_clip
             ),
-            "?",
+            "↶",
             ACCENT,
             Action::Clip,
         ),
@@ -5128,18 +5133,18 @@ fn draw_home(
                 )
             } else {
                 format!(
-                    "Unlimited duration ? {}",
+                    "Unlimited session · {}",
                     st.snapshot.settings.shortcut_record
                 )
             },
-            "?",
+            "●",
             RED,
             Action::Record,
         ),
         (
             "Take screenshot",
-            "Lossless PNG · instant capture".to_string(),
-            "?",
+            format!("Lossless PNG · {}", st.snapshot.settings.shortcut_screenshot),
+            "▧",
             TEAL,
             Action::Screenshot,
         ),
@@ -5148,53 +5153,73 @@ fn draw_home(
         let cx = x + i as i32 * (qw + gap);
         let r = rect(cx, cy, qw, qh);
         let hov = st.hovered(&r);
+        let primary = i == 0;
         d.card(
             cx,
             cy,
             qw,
             qh,
-            if hov { CARD_2 } else { CARD },
-            if hov { BORDER_LIGHT } else { BORDER },
-            11,
+            if primary { if hov { ACCENT_LIGHT } else { ACCENT } } else if hov { CARD_2 } else { CARD },
+            if primary { ACCENT_LIGHT } else if hov { BORDER_LIGHT } else { BORDER },
+            12,
         );
         d.round(
-            cx + d.sc(14),
-            cy + (qh - d.sc(40)) / 2,
-            d.sc(40),
-            d.sc(40),
-            mix_color(CARD, color, 0.24),
-            11,
+            cx + d.sc(16),
+            cy + (qh - d.sc(44)) / 2,
+            d.sc(44),
+            d.sc(44),
+            if primary { 0xe58d27 } else { mix_color(CARD, color, 0.24) },
+            12,
         );
         d.text_center(
             icon,
-            cx + d.sc(14),
-            cy + (qh - d.sc(40)) / 2,
-            d.sc(40),
-            d.sc(40),
+            cx + d.sc(16),
+            cy + (qh - d.sc(44)) / 2,
+            d.sc(44),
+            d.sc(44),
             &d.fonts.icon,
-            color,
+            if primary { 0x241608 } else { color },
         );
         d.text(
             title,
-            cx + d.sc(66),
-            cy + d.sc(14),
-            qw - d.sc(78),
-            d.sc(22),
+            cx + d.sc(76),
+            cy + d.sc(13),
+            qw - d.sc(88),
+            d.sc(24),
             &d.fonts.h3,
-            TEXT,
+            if primary { 0x241608 } else { TEXT },
         );
         d.text(
             &sub,
-            cx + d.sc(66),
-            cy + d.sc(38),
-            qw - d.sc(78),
-            d.sc(20),
+            cx + d.sc(76),
+            cy + d.sc(43),
+            qw - d.sc(88),
+            d.sc(22),
             &d.fonts.small,
-            MUTED,
+            if primary { 0x55330f } else { MUTED },
         );
         st.hit(r, action);
     }
-    cy += qh + d.sc(22);
+    cy += qh + d.sc(14);
+    let status_h = d.sc(42);
+    d.card(
+        x, cy, w, status_h,
+        if recording { 0x24171d } else { 0x142019 },
+        if recording { 0x65313b } else { 0x294735 },
+        10,
+    );
+    d.round(x + d.sc(14), cy + d.sc(16), d.sc(10), d.sc(10), if recording { RED } else { GREEN }, 5);
+    d.text(
+        if recording { "Recording in progress" } else { "Capture status" },
+        x + d.sc(34), cy + d.sc(2), d.sc(150), status_h - d.sc(4),
+        &d.fonts.small_bold, if recording { 0xffc6ce } else { 0xc8efd8 },
+    );
+    d.text(
+        &st.snapshot.status,
+        x + d.sc(178), cy + d.sc(2), w - d.sc(194), status_h - d.sc(4),
+        &d.fonts.small, if recording { 0xe6aab3 } else { 0xa7c5b2 },
+    );
+    cy += status_h + d.sc(18);
     if st.snapshot.replay_save_active {
         let progress = st.snapshot.replay_save_progress.min(100) as i32;
         let label = format!("Saving clip… {progress}%");
@@ -5208,8 +5233,6 @@ fn draw_home(
         }
         cy += d.sc(42);
     }
-    let _ = recent_count;
-
     // Recent captures
     let query = st.search();
     let items: Vec<MediaItem> = filtered_items(&st.snapshot.library.items, Tab::Home, &query, None)
@@ -5320,7 +5343,7 @@ fn draw_hero(
 ) {
     let accent = parse_hex(&target.color, ACCENT);
     d.card(x, y, w, h, CARD, BORDER, 14);
-    let pw = d.sc(292).min(w / 3);
+    let pw = d.sc(324).min(w * 35 / 100);
     let ph = h - d.sc(24);
     let px = x + d.sc(12);
     let py = y + d.sc(12);
@@ -5335,48 +5358,19 @@ fn draw_hero(
         7,
     );
     let cx = px + pw / 2;
-    let cy = py + ph / 2;
+    let cy = py + ph / 2 - d.sc(7);
     d.round(
-        cx - d.sc(46),
-        cy - d.sc(38),
-        d.sc(92),
-        d.sc(62),
-        mix_color(0x151a25, accent, 0.26),
-        9,
+        cx - d.sc(58), cy - d.sc(38), d.sc(116), d.sc(76),
+        mix_color(0x151a25, accent, 0.28), 10,
     );
-    d.round(
-        cx - d.sc(38),
-        cy - d.sc(30),
-        d.sc(76),
-        d.sc(46),
-        0x171c27,
-        6,
-    );
+    d.round(cx - d.sc(51), cy - d.sc(31), d.sc(102), d.sc(62), 0x171c27, 7);
     d.text_center(
         glyph(&target.icon),
-        cx - d.sc(24),
-        cy - d.sc(32),
-        d.sc(48),
-        d.sc(48),
-        &d.fonts.icon_big,
-        mix_color(accent, TEXT, 0.15),
+        cx - d.sc(25), cy - d.sc(27), d.sc(50), d.sc(50),
+        &d.fonts.icon_big, mix_color(accent, TEXT, 0.18),
     );
-    d.line(
-        cx - d.sc(14),
-        cy + d.sc(30),
-        cx + d.sc(14),
-        cy + d.sc(30),
-        mix_color(0x10131b, accent, 0.45),
-        2,
-    );
-    d.line(
-        cx,
-        cy + d.sc(24),
-        cx,
-        cy + d.sc(30),
-        mix_color(0x10131b, accent, 0.45),
-        2,
-    );
+    d.round(cx - d.sc(5), cy + d.sc(38), d.sc(10), d.sc(9), accent, 2);
+    d.round(cx - d.sc(22), cy + d.sc(46), d.sc(44), d.sc(4), mix_color(0x10131b, accent, 0.55), 2);
     // Live tag
     let live = if target.is_game {
         "GAME IN FOCUS"
@@ -5404,35 +5398,18 @@ fn draw_hero(
         &d.fonts.tiny_bold,
         if target.is_game { GREEN } else { 0xd4dae6 },
     );
-    // Dimensions tag
-    let dims = format!("{} ? {}", target.width, target.height);
+    // Resolution badge stays above the faded instruction.
+    let dims = format!("{} × {}", target.width, target.height);
     let dw = d.width_of(&dims, &d.fonts.tiny_bold) + d.sc(16);
-    d.round(
-        px + pw - dw - d.sc(10),
-        py + ph - d.sc(28),
-        dw,
-        d.sc(20),
-        0x0e1118,
-        6,
-    );
+    d.round(px + pw - dw - d.sc(10), py + d.sc(10), dw, d.sc(20), 0x0e1118, 6);
     d.text_center(
-        &dims,
-        px + pw - dw - d.sc(10),
-        py + ph - d.sc(28),
-        dw,
-        d.sc(20),
-        &d.fonts.tiny_bold,
-        MUTED,
+        &dims, px + pw - dw - d.sc(10), py + d.sc(10), dw, d.sc(20),
+        &d.fonts.tiny_bold, MUTED,
     );
-    // Faded guidance sits inside the preview, directly beneath the desktop illustration.
     d.text_center(
         "Choose what you want to capture",
-        px + d.sc(12),
-        py + ph - d.sc(27),
-        pw - d.sc(24),
-        d.sc(16),
-        &d.fonts.tiny,
-        MUTED_2,
+        px + d.sc(12), py + ph - d.sc(23), pw - d.sc(24), d.sc(16),
+        &d.fonts.tiny, MUTED_2,
     );
 
     // Text column: keep the active target name at the top without a redundant heading.
