@@ -11,6 +11,7 @@
 - Preserved the existing uninstall confirmation messaging and explicit reassurance that clips, screenshots, and settings are preserved.
 - Kept the existing installation identity and per-user installation model so upgrades continue to target the existing installation.
 - Updated the existing-install choice dialog for the Inno Setup 6.7 custom-form API.
+- Applied the ClipVault `.ico` to the native application window and system-tray icon, and included `clipvault.ico` alongside the installed executable so the app can load its branded icon when launched.
 
 ### Planned for this release
 - Complete custom installer pages, progress and result notifications.
