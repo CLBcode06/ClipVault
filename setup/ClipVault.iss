@@ -93,6 +93,7 @@ var
   DesktopOn, LaunchOn: Boolean;
   ExistingUninstaller: string;
   ExistingInstallDetected, UninstallCompleted: Boolean;
+  OriginalCancelButtonLeft: Integer;
 
 function AddPanel(Parent: TWinControl; X, Y, W, H: Integer; AColor: TColor): TPanel;
 begin
@@ -396,7 +397,12 @@ begin
   WizardForm.InnerNotebook.Visible := Show;
   WizardForm.MainPanel.Visible := Show;
   WizardForm.NextButton.Visible := Show;
-  WizardForm.CancelButton.Visible := Show;
+  WizardForm.CancelButton.Visible := True;
+  WizardForm.CancelButton.Enabled := True;
+  if Show then
+    WizardForm.CancelButton.Left := OriginalCancelButtonLeft
+  else
+    WizardForm.CancelButton.Left := -ScaleX(1000);
   WizardForm.BackButton.Visible := False;
   WizardForm.Bevel.Visible := Show;
   WizardForm.Bevel1.Visible := False;
@@ -514,6 +520,7 @@ begin
   ExistingInstallDetected := FindExistingInstall();
   DesktopOn := False;
   LaunchOn := True;
+  OriginalCancelButtonLeft := WizardForm.CancelButton.Left;
   CreateInstallerUI();
   ShowDesignPage(WelcomePage.ID);
   HoverTimer := SetTimer(0, 0, 50, CreateCallback(@HoverTick));
