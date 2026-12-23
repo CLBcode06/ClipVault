@@ -50,6 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO,
+    LoadImageW, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
     SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TRACK_POPUP_MENU_FLAGS, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
@@ -3040,7 +3041,20 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
         }
         let hinstance = GetModuleHandleW(None)?;
         let cursor = LoadCursorW(None, IDC_ARROW)?;
-        let icon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+        // Load the app icon from beside the installed executable for the window and tray.
+        let icon_path = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("clipvault.ico")));
+        let icon = icon_path
+            .and_then(|path| {
+                use std::os::windows::ffi::OsStrExt;
+                let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                LoadImageW(None, PCWSTR(wide.as_ptr()), IMAGE_ICON, 0, 0,
+                    LR_LOADFROMFILE | LR_DEFAULTSIZE)
+                    .ok()
+                    .map(|handle| windows::Win32::UI::WindowsAndMessaging::HICON(handle.0))
+            })
+            .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
