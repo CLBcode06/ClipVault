@@ -4424,8 +4424,7 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
     );
     // Search field, aligned to the right side of the header.
     let search_w = d.sc(430).min(w / 2);
-    let search_x = (w - d.sc(18) - d.sc(206) - d.sc(12) - search_w)
-        .max(d.sc(SIDEBAR_W) + d.sc(18));
+    let search_x = (w - d.sc(18) - d.sc(206) - d.sc(12) - search_w).max(d.sc(SIDEBAR_W) + d.sc(18));
     let sr = rect(search_x, d.sc(12), search_w, d.sc(32));
     let focused = st.editing_key == Some(FieldKey::Search);
     d.card(
