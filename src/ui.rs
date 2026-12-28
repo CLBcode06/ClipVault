@@ -5624,11 +5624,7 @@ fn draw_hero(
                 link.width_r(),
                 link.height_r(),
                 &d.fonts.small_bold,
-                if hov {
-                    ACCENT_LIGHT
-                } else {
-                    ACCENT
-                },
+                if hov { ACCENT_LIGHT } else { ACCENT },
             );
             st.hit(link, Action::GameFolder(target.title.clone()));
         }
