@@ -5517,9 +5517,9 @@ fn draw_hero(
     let accent = parse_hex(&target.color, ACCENT);
     d.card(x, y, w, h, CARD, BORDER, 14);
     let pw = d.sc(324).min(w * 35 / 100);
-    let ph = h - d.sc(24);
-    let px = x + d.sc(12);
-    let py = y + d.sc(12);
+    let ph = h - d.sc(36);
+    let px = x + d.sc(16);
+    let py = y + d.sc(18);
     d.round(px, py, pw, ph, PANEL, 10);
     // Decorative canvas: layered rounded rectangles suggesting a display.
     d.round(
@@ -5566,53 +5566,6 @@ fn draw_hero(
         mix_color(PANEL, accent, 0.55),
         2,
     );
-    // Live tag
-    let live = if target.is_game {
-        "GAME IN FOCUS"
-    } else if target.category == "Desktop" {
-        "DESKTOP ? LIVE DISPLAY"
-    } else {
-        "ACTIVE WINDOW"
-    };
-    let tag_w = d.width_of(live, &d.fonts.tiny_bold) + d.sc(30);
-    d.round(px + d.sc(10), py + d.sc(10), tag_w, d.sc(22), 0x0e1118, 11);
-    d.round(
-        px + d.sc(18),
-        py + d.sc(18),
-        d.sc(6),
-        d.sc(6),
-        if target.is_game { GREEN } else { MUTED },
-        3,
-    );
-    d.text(
-        live,
-        px + d.sc(28),
-        py + d.sc(10),
-        tag_w - d.sc(30),
-        d.sc(22),
-        &d.fonts.tiny_bold,
-        if target.is_game { GREEN } else { 0xd4dae6 },
-    );
-    // Resolution badge stays above the faded instruction.
-    let dims = format!("{} × {}", target.width, target.height);
-    let dw = d.width_of(&dims, &d.fonts.tiny_bold) + d.sc(16);
-    d.round(
-        px + pw - dw - d.sc(10),
-        py + d.sc(10),
-        dw,
-        d.sc(20),
-        0x0e1118,
-        6,
-    );
-    d.text_center(
-        &dims,
-        px + pw - dw - d.sc(10),
-        py + d.sc(10),
-        dw,
-        d.sc(20),
-        &d.fonts.tiny_bold,
-        MUTED,
-    );
     d.text_center(
         "Choose what you want to capture",
         px + d.sc(12),
@@ -5626,10 +5579,22 @@ fn draw_hero(
     // Text column: keep the active target name at the top without a redundant heading.
     let tx = px + pw + d.sc(78);
     let tw = x + w - tx - d.sc(20);
+    let badge_x = px + pw + d.sc(26);
+    d.round(badge_x, y + d.sc(32), d.sc(138), d.sc(30), 0x15372e, 15);
+    d.round(badge_x + d.sc(18), y + d.sc(44), d.sc(6), d.sc(6), GREEN, 3);
+    d.text(
+        "Active display",
+        badge_x + d.sc(30),
+        y + d.sc(32),
+        d.sc(100),
+        d.sc(30),
+        &d.fonts.small_bold,
+        GREEN,
+    );
     d.text(
         &target.title,
         tx,
-        y + d.sc(14),
+        y + d.sc(80),
         tw,
         d.sc(34),
         &d.fonts.h2,
@@ -5650,10 +5615,10 @@ fn draw_hero(
             if target.is_game { "recognised game" } else { cat_lower.as_str() }
         )
     };
-    d.text(&desc, tx, y + d.sc(48), tw, d.sc(20), &d.fonts.small, MUTED);
+    d.text(&desc, tx, y + d.sc(112), tw, d.sc(20), &d.fonts.small, MUTED);
 
-    let chip_y = y + h - d.sc(62);
-    let mut cx = tx;
+    let chip_y = y + h - d.sc(70);
+    let mut cx = badge_x;
     let rec_mode = st.snapshot.settings.record_mode();
     let chips = [
         crate::capture_mode::fps_label(rec_mode.fps),
@@ -5678,32 +5643,8 @@ fn draw_hero(
         );
         cx += cw + d.sc(6);
     }
-    let hint = if st.snapshot.recording {
-        format!(
-            "? Recording ? {} elapsed",
-            format_duration(st.snapshot.recording_elapsed)
-        )
-    } else {
-        format!(
-            "{}  ?  Recording continues until stopped",
-            st.snapshot.status
-        )
-    };
-    d.text(
-        &hint,
-        tx,
-        y + h - d.sc(32),
-        tw,
-        d.sc(18),
-        &d.fonts.tiny,
-        if st.snapshot.recording {
-            0xffb7c0
-        } else {
-            MUTED_2
-        },
-    );
     // Allow users to mark an uncatalogued executable as a game without editing files.
-    if !target.is_game && !target.process.is_empty() {
+    if target.category != "Desktop" && !target.is_game && !target.process.is_empty() {
         let mark = rect(tx, y + d.sc(82), d.sc(124), d.sc(18));
         let hov = st.hovered(&mark);
         d.text_center(
