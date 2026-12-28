@@ -5422,11 +5422,6 @@ fn draw_home(
         if va_hov { ACCENT_LIGHT } else { ACCENT },
     );
     st.hit(view_all, Action::Tab(Tab::Clips));
-    let count_label = if st.search().trim().is_empty() {
-        format!("Recent ? {}", items.len())
-    } else {
-        format!("Results ? {}", items.len())
-    };
     d.text_center(
         "\u{E823}",
         x,
@@ -5444,16 +5439,6 @@ fn draw_home(
         d.sc(26),
         &d.fonts.h3,
         TEXT,
-    );
-    let cw = d.width_of("Recent captures", &d.fonts.h3);
-    d.text(
-        &count_label,
-        x + d.sc(60) + cw + d.sc(12),
-        cy,
-        d.sc(160),
-        d.sc(24),
-        &d.fonts.small,
-        MUTED_2,
     );
     d.text(
         "Your latest clips and screenshots",
@@ -6047,27 +6032,21 @@ fn draw_media_card(
             );
         }
     }
-    // Top gradient strip labels
-    let kind_label = if item.kind == "clip" {
-        "CLIP"
-    } else {
-        "SCREENSHOT"
-    };
-    let kw = d.width_of(kind_label, &d.fonts.tiny_bold) + d.sc(16);
-    d.round(tx + d.sc(8), ty + d.sc(8), kw, d.sc(20), 0x0d1017, 5);
-    d.text_center(
-        kind_label,
-        tx + d.sc(8),
-        ty + d.sc(8),
-        kw,
-        d.sc(20),
-        &d.fonts.tiny_bold,
-        if item.kind == "clip" {
-            ACCENT_LIGHT
-        } else {
-            TEAL
-        },
-    );
+    // The reference uses a small PNG badge for still images; clip cards stay clean.
+    if item.kind == "screenshot" {
+        let kind_label = "PNG";
+        let kw = d.width_of(kind_label, &d.fonts.tiny_bold) + d.sc(16);
+        d.round(tx + tw - kw - d.sc(8), ty + d.sc(8), kw, d.sc(20), 0x0d1017, 5);
+        d.text_center(
+            kind_label,
+            tx + tw - kw - d.sc(8),
+            ty + d.sc(8),
+            kw,
+            d.sc(20),
+            &d.fonts.tiny_bold,
+            TEAL,
+        );
+    }
     if item.kind == "clip" {
         let dur = format_duration(item.duration_seconds);
         let dw = d.width_of(&dur, &d.fonts.tiny_bold) + d.sc(14);
@@ -6092,40 +6071,26 @@ fn draw_media_card(
     // Favorite star (registered before the card so it wins hit testing)
     let star = rect(tx + tw - d.sc(34), ty + d.sc(7), d.sc(27), d.sc(23));
     let shov = st.hovered(&star);
-    d.round(
-        star.left,
-        star.top,
-        d.sc(27),
-        d.sc(23),
-        if item.favorite {
-            0x45331a
-        } else if shov {
-            0x232938
-        } else {
-            0x0d1017
-        },
-        6,
-    );
-    d.text_center(
-        if item.favorite {
-            "\u{2605}"
-        } else {
-            "\u{2606}"
-        },
-        star.left,
-        star.top - 1,
-        d.sc(27),
-        d.sc(23),
-        &d.fonts.small_bold,
-        if item.favorite {
-            ACCENT_LIGHT
-        } else if shov {
-            TEXT
-        } else {
-            MUTED
-        },
-    );
-    st.hit(star, Action::Favorite(item.id.clone(), !item.favorite));
+    if item.favorite || shov {
+        d.round(
+            star.left,
+            star.top,
+            d.sc(27),
+            d.sc(23),
+            if item.favorite { 0x45331a } else { 0x232938 },
+            6,
+        );
+        d.text_center(
+            if item.favorite { "\u{2605}" } else { "\u{2606}" },
+            star.left,
+            star.top - 1,
+            d.sc(27),
+            d.sc(23),
+            &d.fonts.small_bold,
+            if item.favorite { ACCENT_LIGHT } else { TEXT },
+        );
+        st.hit(star, Action::Favorite(item.id.clone(), !item.favorite));
+    }
     // Metadata
     d.text(
         &item.title,
