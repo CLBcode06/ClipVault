@@ -5704,13 +5704,16 @@ fn draw_hero(
     ];
     let mut chip_x = tx;
     for (i, (icon, label)) in chips.iter().enumerate() {
+        // Give each setting chip more breathing room, both internally and
+        // between neighbouring chips, without changing the compact 2x2 layout.
+        let chip_gap = d.sc(14);
         let chip_w = if compact_chips {
-            ((tw - d.sc(8)) / 2).max(d.sc(72))
+            ((tw - chip_gap) / 2).max(d.sc(72))
         } else {
-            d.width_of(label, &d.fonts.small_bold) + d.sc(44)
+            d.width_of(label, &d.fonts.small_bold) + d.sc(54)
         };
         let current_x = if compact_chips {
-            tx + (i % 2) as i32 * (chip_w + d.sc(8))
+            tx + (i % 2) as i32 * (chip_w + chip_gap)
         } else {
             chip_x
         };
@@ -5723,24 +5726,24 @@ fn draw_hero(
         d.card(current_x, current_y, chip_w, chip_h, CARD, BORDER, 8);
         d.text_center(
             icon,
-            current_x + d.sc(4),
+            current_x + d.sc(7),
             current_y,
-            d.sc(22),
+            d.sc(24),
             chip_h,
             &d.fonts.action_icon,
             MUTED,
         );
         d.text(
             label,
-            current_x + d.sc(28),
+            current_x + d.sc(34),
             current_y,
-            chip_w - d.sc(32),
+            chip_w - d.sc(40),
             chip_h,
             &d.fonts.small_bold,
             TEXT,
         );
         if !compact_chips {
-            chip_x += chip_w + d.sc(8);
+            chip_x += chip_w + d.sc(14);
         }
     }
 
