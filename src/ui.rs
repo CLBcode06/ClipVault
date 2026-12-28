@@ -5651,7 +5651,7 @@ fn draw_hero(
         py + ph - d.sc(24),
         pw - d.sc(24),
         d.sc(18),
-        &d.fonts.small,
+        &d.fonts.tiny,
         MUTED,
     );
 
@@ -5703,6 +5703,7 @@ fn draw_hero(
         &d.fonts.h2,
         TEXT,
     );
+    let compact_chips = tw < d.sc(420);
     let desc = if desktop {
         format!("Windows desktop · {} × {}", display_w, display_h)
     } else {
@@ -5723,11 +5724,10 @@ fn draw_hero(
         y + d.sc(98),
         tw - d.sc(42),
         d.sc(20),
-        &d.fonts.small,
+        if compact_chips { &d.fonts.tiny } else { &d.fonts.small },
         MUTED,
     );
 
-    let compact_chips = tw < d.sc(420);
     let chip_y = y + h - d.sc(58);
     let rec_mode = st.snapshot.settings.record_mode();
     let chips = [
