@@ -5148,7 +5148,11 @@ fn draw_home(
             qw,
             qh,
             if primary {
-                if hov { ACCENT_LIGHT } else { ACCENT }
+                if hov {
+                    ACCENT_LIGHT
+                } else {
+                    ACCENT
+                }
             } else if hov {
                 CARD_2
             } else {
@@ -5240,9 +5244,15 @@ fn draw_home(
     );
     d.text(
         &if recording {
-            format!("Recording · {} elapsed", format_duration(st.snapshot.recording_elapsed))
+            format!(
+                "Recording · {} elapsed",
+                format_duration(st.snapshot.recording_elapsed)
+            )
         } else if st.snapshot.replay {
-            format!("Always capturing the last {} seconds", st.snapshot.settings.max_clip_seconds)
+            format!(
+                "Always capturing the last {} seconds",
+                st.snapshot.settings.max_clip_seconds
+            )
         } else {
             st.snapshot.status.clone()
         },
@@ -5424,7 +5434,14 @@ fn draw_hero(
         mix_color(0x151a25, accent, 0.28),
         10,
     );
-    d.round(cx - d.sc(51), cy - d.sc(31), d.sc(102), d.sc(62), 0x171c27, 7);
+    d.round(
+        cx - d.sc(51),
+        cy - d.sc(31),
+        d.sc(102),
+        d.sc(62),
+        0x171c27,
+        7,
+    );
     d.text_center(
         glyph(&target.icon),
         cx - d.sc(25),
@@ -5435,7 +5452,14 @@ fn draw_hero(
         mix_color(accent, TEXT, 0.18),
     );
     d.round(cx - d.sc(5), cy + d.sc(38), d.sc(10), d.sc(9), accent, 2);
-    d.round(cx - d.sc(22), cy + d.sc(46), d.sc(44), d.sc(4), mix_color(0x10131b, accent, 0.55), 2);
+    d.round(
+        cx - d.sc(22),
+        cy + d.sc(46),
+        d.sc(44),
+        d.sc(4),
+        mix_color(0x10131b, accent, 0.55),
+        2,
+    );
     // Live tag
     let live = if target.is_game {
         "GAME IN FOCUS"
@@ -5600,7 +5624,11 @@ fn draw_hero(
                 link.width_r(),
                 link.height_r(),
                 &d.fonts.small_bold,
-                if hov { ACCENT_LIGHT } else { ACCENT },
+                if hov {
+                    ACCENT_LIGHT
+                } else {
+                    ACCENT
+                },
             );
             st.hit(link, Action::GameFolder(target.title.clone()));
         }
