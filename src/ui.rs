@@ -5147,8 +5147,20 @@ fn draw_home(
             cy,
             qw,
             qh,
-            if primary { if hov { ACCENT_LIGHT } else { ACCENT } } else if hov { CARD_2 } else { CARD },
-            if primary { ACCENT_LIGHT } else if hov { BORDER_LIGHT } else { BORDER },
+            if primary {
+                if hov { ACCENT_LIGHT } else { ACCENT }
+            } else if hov {
+                CARD_2
+            } else {
+                CARD
+            },
+            if primary {
+                ACCENT_LIGHT
+            } else if hov {
+                BORDER_LIGHT
+            } else {
+                BORDER
+            },
             12,
         );
         d.round(
@@ -5156,7 +5168,11 @@ fn draw_home(
             cy + (qh - d.sc(44)) / 2,
             d.sc(44),
             d.sc(44),
-            if primary { 0xe58d27 } else { mix_color(CARD, color, 0.24) },
+            if primary {
+                0xe58d27
+            } else {
+                mix_color(CARD, color, 0.24)
+            },
             12,
         );
         d.text_center(
@@ -5191,7 +5207,10 @@ fn draw_home(
     cy += qh + d.sc(14);
     let status_h = d.sc(58);
     d.card(
-        x, cy, w, status_h,
+        x,
+        cy,
+        w,
+        status_h,
         if recording { 0x251721 } else { 0x062923 },
         if recording { 0x713342 } else { 0x17604e },
         10,
