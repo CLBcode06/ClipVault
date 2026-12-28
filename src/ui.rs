@@ -5221,37 +5221,30 @@ fn draw_home(
         };
         let r = rect(cx, cy, qw, qh);
         let hov = st.hovered(&r);
-        let primary = i == 0;
+        // All quick actions share the same neutral appearance. Hovering any
+        // action highlights it with the installer's yellow accent.
         d.card(
             cx,
             cy,
             qw,
             qh,
-            if primary {
-                if hov {
-                    ACCENT_LIGHT
-                } else {
-                    ACCENT
-                }
-            } else if hov {
-                CARD_2
-            } else {
-                CARD
-            },
-            if primary {
-                ACCENT_LIGHT
-            } else if hov {
-                BORDER_LIGHT
-            } else {
-                BORDER
-            },
+            if hov { ACCENT } else { CARD },
+            if hov { ACCENT_LIGHT } else { BORDER },
             12,
         );
         let icon_x = cx + d.sc(16);
         let icon_y = cy + (qh - d.sc(44)) / 2;
         if i == 1 {
             // A ringed, filled circle for the record symbol.
-            d.card(icon_x, icon_y, d.sc(44), d.sc(44), CARD, BORDER_LIGHT, 22);
+            d.card(
+                icon_x,
+                icon_y,
+                d.sc(44),
+                d.sc(44),
+                if hov { ACCENT_DARK } else { CARD },
+                if hov { ACCENT_LIGHT } else { BORDER_LIGHT },
+                22,
+            );
             let dot = d.sc(20);
             d.round(
                 icon_x + (d.sc(44) - dot) / 2,
@@ -5269,7 +5262,7 @@ fn draw_home(
                 d.sc(44),
                 d.sc(44),
                 &d.fonts.action_icon,
-                if primary { TOP_BG } else { TEXT },
+                if hov { TOP_BG } else { TEXT },
             );
         }
         let key_w = (d.width_of(&hotkey, &d.fonts.small_bold) + d.sc(18)).clamp(d.sc(40), d.sc(72));
@@ -5280,7 +5273,7 @@ fn draw_home(
             qw - key_w - d.sc(102),
             d.sc(24),
             &d.fonts.h3,
-            if primary { TOP_BG } else { TEXT },
+            if hov { TOP_BG } else { TEXT },
         );
         d.text(
             &sub,
@@ -5289,7 +5282,7 @@ fn draw_home(
             qw - key_w - d.sc(102),
             d.sc(20),
             &d.fonts.small,
-            if primary { TOP_BG } else { MUTED },
+            if hov { TOP_BG } else { MUTED },
         );
         let key = rect(
             cx + qw - key_w - d.sc(14),
@@ -5302,7 +5295,7 @@ fn draw_home(
             key.top,
             key.width_r(),
             key.height_r(),
-            if primary { ACCENT_DARK } else { TOP_BG },
+            if hov { ACCENT_DARK } else { TOP_BG },
             7,
         );
         d.text_center(
@@ -5312,7 +5305,7 @@ fn draw_home(
             key.width_r(),
             key.height_r(),
             &d.fonts.small_bold,
-            if primary { TOP_BG } else { TEXT },
+            if hov { TOP_BG } else { TEXT },
         );
         st.hit(r, action);
     }
