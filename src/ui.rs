@@ -357,14 +357,6 @@ fn mix_color(a: u32, b: u32, t: f32) -> u32 {
         | (mix((a >> 8) & 255, (b >> 8) & 255) << 8)
         | mix(a & 255, b & 255)
 }
-fn parse_hex(s: &str, fallback: u32) -> u32 {
-    let t = s.trim().trim_start_matches('#');
-    if t.len() == 6 {
-        u32::from_str_radix(t, 16).unwrap_or(fallback)
-    } else {
-        fallback
-    }
-}
 fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     RECT {
         left: x,
@@ -540,20 +532,6 @@ fn category_color(cat: &str) -> u32 {
         "Browser" => TEAL,
         "Applications" => PURPLE,
         _ => MUTED,
-    }
-}
-const ICON_GAME: &str = "\u{25C6}";
-const ICON_GLOBE: &str = "\u{25CE}";
-const ICON_APP: &str = "\u{25A6}";
-const ICON_DESKTOP: &str = "\u{25A3}";
-const ICON_DOT: &str = "\u{2022}";
-fn glyph(icon: &str) -> &'static str {
-    match icon {
-        "Globe" => ICON_GLOBE,
-        "App" => ICON_APP,
-        "Desktop" => ICON_DESKTOP,
-        "Gamepad" => ICON_GAME,
-        _ => ICON_DOT,
     }
 }
 fn clean(s: &str) -> String {
@@ -1567,6 +1545,7 @@ pub fn hotkey_register_error_text(hresult: u32) -> &'static str {
 
 /// One-line name of the first failed shortcut, e.g. `"Ctrl+F8 - already in use by another app"`.
 /// `shortcuts` are the four configured shortcut texts, `errors` the per-row failure reason.
+#[allow(dead_code)] // Kept as a small diagnostic helper and covered by unit tests.
 pub fn hotkey_failure_summary(
     shortcuts: [&str; 4],
     errors: &[Option<String>; 4],
@@ -5818,9 +5797,6 @@ fn draw_hero(
     if !desktop && !title.trim().is_empty() {
         st.hit(link, Action::GameFolder(title.to_string()));
     }
-}
-fn sanitize_runtime(s: &str) -> String {
-    s.trim().to_string()
 }
 
 fn draw_gallery(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32, hdc: HDC) {
