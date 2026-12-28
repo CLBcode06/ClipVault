@@ -692,16 +692,6 @@ impl Paint {
         self.round(x, y, w, h, border, radius);
         self.round(x + 1, y + 1, w - 2, h - 2, fill, (radius - 1).max(1));
     }
-    fn line(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: i32) {
-        unsafe {
-            let pen = CreatePen(PS_SOLID, width, fg(color));
-            let old = SelectObject(self.hdc, pen.into());
-            let _ = windows::Win32::Graphics::Gdi::MoveToEx(self.hdc, x1, y1, None);
-            let _ = windows::Win32::Graphics::Gdi::LineTo(self.hdc, x2, y2);
-            SelectObject(self.hdc, old);
-            let _ = DeleteObject(pen.into());
-        }
-    }
 }
 
 struct Fonts {
@@ -804,16 +794,6 @@ impl<'a> Draw<'a> {
     // Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
     fn card(&self, x: i32, y: i32, w: i32, h: i32, fill: u32, border: u32, radius: i32) {
         self.p.card(x, y, w, h, fill, border, self.sc(radius));
-    }
-    fn line(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: i32) {
-        self.p.line(
-            x1,
-            y1,
-            x2,
-            y2,
-            color,
-            (width as f32 * self.s).round().max(1.0) as i32,
-        );
     }
     #[allow(clippy::too_many_arguments)]
     // Immediate-mode drawing/recording helpers take geometry, style and data directly; a struct would only add noise.
