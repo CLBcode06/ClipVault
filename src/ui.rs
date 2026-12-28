@@ -5918,8 +5918,8 @@ fn draw_media_grid(
         2
     };
     let card_w = (w - gap * (cols - 1)) / cols;
-    let thumb_h = ((card_w as f32 * 0.55).round() as i32).max(d.sc(86));
-    let card_h = thumb_h + d.sc(66);
+    let thumb_h = ((card_w as f32 * 0.49).round() as i32).max(d.sc(86));
+    let card_h = thumb_h + d.sc(96);
     let mut y = y;
     let mut idx = 0usize;
     while idx < items.len() {
@@ -6128,7 +6128,7 @@ fn draw_media_card(
     st.hit(star, Action::Favorite(item.id.clone(), !item.favorite));
     // Metadata
     d.text(
-        &item.game,
+        &item.title,
         x + d.sc(12),
         y + th + d.sc(1),
         cw - d.sc(46),
@@ -6136,15 +6136,33 @@ fn draw_media_card(
         &d.fonts.body_bold,
         TEXT,
     );
+    d.text_center(
+        category_glyph(&item.category),
+        x + d.sc(10),
+        y + th + d.sc(24),
+        d.sc(20),
+        d.sc(18),
+        &d.fonts.icon,
+        MUTED,
+    );
+    d.text(
+        &item.game,
+        x + d.sc(34),
+        y + th + d.sc(22),
+        cw - d.sc(58),
+        d.sc(20),
+        &d.fonts.small,
+        MUTED,
+    );
     let meta = format!(
-        "{} ? {}",
+        "{} · {}",
         short_date(&item.created_label),
         format_bytes(item.size_bytes)
     );
     d.text(
         &meta,
         x + d.sc(12),
-        y + th + d.sc(22),
+        y + th + d.sc(45),
         cw - d.sc(24),
         d.sc(18),
         &d.fonts.tiny,
