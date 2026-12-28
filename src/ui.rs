@@ -2725,6 +2725,40 @@ fn draw_thumb(hdc: HDC, x: i32, y: i32, w: i32, h: i32, t: &Thumb) {
         );
     }
 }
+fn draw_thumb_cover(hdc: HDC, x: i32, y: i32, w: i32, h: i32, t: &Thumb) {
+    if t.width == 0 || t.height == 0 || w <= 0 || h <= 0 || t.pixels.is_empty() {
+        return;
+    }
+    let dest_ratio = w as f64 / h as f64;
+    let src_ratio = t.width as f64 / t.height as f64;
+    let (src_x, src_y, src_w, src_h) = if src_ratio > dest_ratio {
+        let crop_w = ((t.height as f64 * dest_ratio).round() as u32).clamp(1, t.width);
+        ((t.width - crop_w) / 2, 0, crop_w, t.height)
+    } else {
+        let crop_h = ((t.width as f64 / dest_ratio).round() as u32).clamp(1, t.height);
+        (0, (t.height - crop_h) / 2, t.width, crop_h)
+    };
+    unsafe {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: t.width as i32,
+                biHeight: -(t.height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let _ = SetStretchBltMode(hdc, COLORONCOLOR);
+        let _ = StretchDIBits(
+            hdc, x, y, w, h,
+            src_x as i32, src_y as i32, src_w as i32, src_h as i32,
+            Some(t.pixels.as_ptr() as *const _), &bmi, DIB_RGB_COLORS, SRCCOPY,
+        );
+    }
+}
 fn ensure_thumb(st: &mut AppState, item: &MediaItem) -> Option<Thumb> {
     if let Some(entry) = st.thumbs.get(&item.id) {
         return entry.as_ref().cloned();
@@ -5463,172 +5497,117 @@ fn draw_hero(
     h: i32,
     target: &crate::models::CaptureTarget,
 ) {
-    let accent = parse_hex(&target.color, ACCENT);
     d.card(x, y, w, h, CARD, BORDER, 14);
-    let pw = d.sc(324).min(w * 35 / 100);
-    let ph = h - d.sc(36);
+    // ClipVault intentionally leaves the capture target empty while its own window is foreground.
+    // Render a useful desktop fallback without changing the engine's capture-target semantics.
+    let title = if target.title.trim().is_empty() { "Desktop" } else { target.title.as_str() };
+    let category = if target.category.trim().is_empty() { "Desktop" } else { target.category.as_str() };
+    let desktop = category.eq_ignore_ascii_case("Desktop") || target.hwnd == 0;
+    let (screen_w, screen_h) = unsafe {
+        (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+    };
+    let display_w = if target.width > 0 { target.width } else { screen_w.max(1) };
+    let display_h = if target.height > 0 { target.height } else { screen_h.max(1) };
+
+    // Preview panel: charcoal layers and a centred monitor outline.
+    let pw = d.sc(337).min(w * 40 / 100);
+    let ph = d.sc(194).min(h - d.sc(30));
     let px = x + d.sc(16);
-    let py = y + d.sc(18);
+    let py = y + (h - ph) / 2;
     d.round(px, py, pw, ph, PANEL, 10);
-    // Decorative canvas: layered rounded rectangles suggesting a display.
     d.round(
-        px + d.sc(8),
-        py + d.sc(8),
-        pw - d.sc(16),
-        ph - d.sc(16),
-        mix_color(PANEL, accent, 0.12),
-        7,
+        px + d.sc(6), py + d.sc(6), pw - d.sc(12), ph - d.sc(12),
+        mix_color(PANEL, CARD_2, 0.52), 8,
     );
     let cx = px + pw / 2;
-    let cy = py + ph / 2 - d.sc(7);
-    d.round(
-        cx - d.sc(58),
-        cy - d.sc(38),
-        d.sc(116),
-        d.sc(76),
-        mix_color(0x151a25, accent, 0.28),
-        10,
-    );
-    d.round(cx - d.sc(51), cy - d.sc(31), d.sc(102), d.sc(62), CARD, 7);
-    d.text_center(
-        glyph(&target.icon),
-        cx - d.sc(25),
-        cy - d.sc(27),
-        d.sc(50),
-        d.sc(50),
-        &d.fonts.icon_big,
-        mix_color(accent, TEXT, 0.18),
-    );
-    d.round(cx - d.sc(5), cy + d.sc(38), d.sc(10), d.sc(9), accent, 2);
-    d.round(
-        cx - d.sc(22),
-        cy + d.sc(46),
-        d.sc(44),
-        d.sc(4),
-        mix_color(PANEL, accent, 0.55),
-        2,
-    );
+    let cy = py + ph / 2 - d.sc(8);
+    d.card(cx - d.sc(33), cy - d.sc(25), d.sc(66), d.sc(48), PANEL, GREEN, 8);
+    d.round(cx - d.sc(27), cy - d.sc(19), d.sc(54), d.sc(36), TOP_BG, 5);
+    d.round(cx - d.sc(4), cy + d.sc(23), d.sc(8), d.sc(13), GREEN, 2);
+    d.round(cx - d.sc(23), cy + d.sc(35), d.sc(46), d.sc(4), GREEN, 2);
     d.text_center(
         "Choose what you want to capture",
-        px + d.sc(12),
-        py + ph - d.sc(23),
-        pw - d.sc(24),
-        d.sc(16),
-        &d.fonts.tiny,
-        MUTED_2,
+        px + d.sc(12), py + ph - d.sc(24), pw - d.sc(24), d.sc(18),
+        &d.fonts.small, MUTED,
     );
 
-    // Text column: keep the active target name at the top without a redundant heading.
-    let tx = px + pw + d.sc(78);
-    let tw = x + w - tx - d.sc(20);
-    let badge_x = px + pw + d.sc(26);
-    d.round(badge_x, y + d.sc(32), d.sc(138), d.sc(30), 0x15372e, 15);
-    d.round(badge_x + d.sc(18), y + d.sc(44), d.sc(6), d.sc(6), GREEN, 3);
+    let tx = px + pw + d.sc(26);
+    let tw = (x + w - tx - d.sc(54)).max(d.sc(160));
+    let badge_y = y + d.sc(20);
+    let badge_w = d.sc(138);
+    d.round(tx, badge_y, badge_w, d.sc(30), mix_color(CARD, GREEN, 0.17), 15);
+    d.round(tx + d.sc(17), badge_y + d.sc(12), d.sc(6), d.sc(6), GREEN, 3);
     d.text(
-        "Active display",
-        badge_x + d.sc(30),
-        y + d.sc(32),
-        d.sc(100),
-        d.sc(30),
-        &d.fonts.small_bold,
-        GREEN,
-    );
-    d.text(
-        &target.title,
-        tx,
-        y + d.sc(80),
-        tw,
-        d.sc(34),
-        &d.fonts.h2,
-        TEXT,
-    );
-    let proc = if target.process.is_empty() {
-        "Desktop".to_string()
-    } else {
-        target.process.clone()
-    };
-    let cat_lower = target.category.to_ascii_lowercase();
-    let desc = if target.category == "Desktop" {
-        format!("Windows desktop · {} × {}", target.width, target.height)
-    } else {
-        format!(
-            "{}  |  {}",
-            proc,
-            if target.is_game {
-                "recognised game"
-            } else {
-                cat_lower.as_str()
-            }
-        )
-    };
-    d.text(
-        &desc,
-        tx,
-        y + d.sc(112),
-        tw,
-        d.sc(20),
-        &d.fonts.small,
-        MUTED,
+        "Active display", tx + d.sc(29), badge_y, badge_w - d.sc(34), d.sc(30),
+        &d.fonts.small_bold, GREEN,
     );
 
-    let chip_y = y + h - d.sc(70);
-    let mut cx = badge_x;
+    d.text_center(
+        "\u{E7F4}", tx, y + d.sc(61), d.sc(34), d.sc(36),
+        &d.fonts.action_icon, MUTED,
+    );
+    d.text(
+        title, tx + d.sc(42), y + d.sc(61), tw - d.sc(42), d.sc(36),
+        &d.fonts.h2, TEXT,
+    );
+    let desc = if desktop {
+        format!("Windows desktop · {} × {}", display_w, display_h)
+    } else {
+        let process = if target.process.is_empty() { title } else { target.process.as_str() };
+        if target.is_game {
+            format!("{process} · recognised game")
+        } else {
+            format!("{process} · {}", category.to_ascii_lowercase())
+        }
+    };
+    d.text(
+        &desc, tx + d.sc(42), y + d.sc(98), tw - d.sc(42), d.sc(20),
+        &d.fonts.small, MUTED,
+    );
+
+    let chip_y = y + h - d.sc(58);
     let rec_mode = st.snapshot.settings.record_mode();
     let chips = [
-        crate::capture_mode::fps_label(rec_mode.fps),
-        format!(
-            "{} Mbps",
-            st.snapshot.settings.mode_bitrate_bps(&rec_mode) / 1_000_000
-        ),
-        st.snapshot.settings.quality.clone(),
-        st.snapshot.settings.encoder.clone(),
+        ("\u{E916}", crate::capture_mode::fps_label(rec_mode.fps)),
+        ("\u{E823}", format!("{} Mbps", st.snapshot.settings.mode_bitrate_bps(&rec_mode) / 1_000_000)),
+        ("\u{E734}", st.snapshot.settings.quality.clone()),
+        ("\u{E753}", st.snapshot.settings.encoder.clone()),
     ];
-    for (i, label) in chips.iter().enumerate() {
-        let cw = d.width_of(label, &d.fonts.tiny_bold) + d.sc(22);
-        d.card(cx, chip_y, cw, d.sc(24), CARD_2, BORDER, 6);
+    let mut chip_x = tx;
+    for (i, (icon, label)) in chips.iter().enumerate() {
+        let chip_w = d.width_of(label, &d.fonts.tiny_bold) + d.sc(52);
+        d.card(chip_x, chip_y, chip_w, d.sc(45), CARD_2, BORDER, 8);
         d.text_center(
-            label,
-            cx,
-            chip_y,
-            cw,
-            d.sc(24),
-            &d.fonts.tiny_bold,
-            if i == 2 { ACCENT_LIGHT } else { 0xd5dbe8 },
+            icon, chip_x + d.sc(8), chip_y, d.sc(27), d.sc(45),
+            &d.fonts.action_icon, if i == 2 { ACCENT } else { MUTED },
         );
-        cx += cw + d.sc(6);
+        d.text(
+            label, chip_x + d.sc(38), chip_y, chip_w - d.sc(44), d.sc(45),
+            &d.fonts.small_bold, if i == 2 { ACCENT_LIGHT } else { TEXT },
+        );
+        chip_x += chip_w + d.sc(8);
     }
-    // Allow users to mark an uncatalogued executable as a game without editing files.
-    if target.category != "Desktop" && !target.is_game && !target.process.is_empty() {
-        let mark = rect(tx, y + d.sc(82), d.sc(124), d.sc(18));
+
+    // Preserve the existing game-catalog action for non-desktop foreground windows.
+    if !desktop && !target.is_game && !target.process.is_empty() {
+        let mark = rect(tx + d.sc(42), y + d.sc(124), d.sc(124), d.sc(20));
         let hov = st.hovered(&mark);
         d.text_center(
-            "Mark as game",
-            mark.left,
-            mark.top,
-            mark.width_r(),
-            mark.height_r(),
-            &d.fonts.small_bold,
-            if hov { ACCENT_LIGHT } else { ACCENT },
+            "Mark as game", mark.left, mark.top, mark.width_r(), mark.height_r(),
+            &d.fonts.small_bold, if hov { ACCENT_LIGHT } else { ACCENT },
         );
         st.hit(mark, Action::MarkTargetAsGame);
     }
-    // Quick open of this space's folder
-    if !target.category.is_empty() {
-        let link = rect(x + w - d.sc(44), y + d.sc(14), d.sc(30), d.sc(30));
-        let name = sanitize_runtime(&target.title);
-        if !name.is_empty() {
-            let hov = st.hovered(&link);
-            d.text_center(
-                "\u{E76C}",
-                link.left,
-                link.top,
-                link.width_r(),
-                link.height_r(),
-                &d.fonts.action_icon,
-                if hov { ACCENT_LIGHT } else { ACCENT },
-            );
-            st.hit(link, Action::GameFolder(target.title.clone()));
-        }
+
+    // Keep the folder shortcut only for a real named target, not the synthetic desktop fallback.
+    let link = rect(x + w - d.sc(42), y + d.sc(14), d.sc(28), d.sc(28));
+    let hov = st.hovered(&link);
+    d.text_center(
+        "\u{E76C}", link.left, link.top, link.width_r(), link.height_r(),
+        &d.fonts.action_icon, if hov { ACCENT_LIGHT } else { MUTED },
+    );
+    if !desktop && !title.trim().is_empty() {
+        st.hit(link, Action::GameFolder(title.to_string()));
     }
 }
 fn sanitize_runtime(s: &str) -> String {
@@ -5928,7 +5907,7 @@ fn draw_media_card(
             ty + d.sc(8),
             kw,
             d.sc(20),
-            0x0d1017,
+            TOP_BG,
             5,
         );
         d.text_center(
@@ -5946,16 +5925,16 @@ fn draw_media_card(
         let dw = d.width_of(&dur, &d.fonts.tiny_bold) + d.sc(14);
         d.round(
             tx + tw - dw - d.sc(8),
-            ty + thh - d.sc(27),
+            ty + d.sc(8),
             dw,
             d.sc(19),
-            0x0d1017,
+            TOP_BG,
             5,
         );
         d.text_center(
             &dur,
             tx + tw - dw - d.sc(8),
-            ty + thh - d.sc(27),
+            ty + d.sc(8),
             dw,
             d.sc(19),
             &d.fonts.tiny_bold,
