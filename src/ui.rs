@@ -43,19 +43,19 @@ use windows::Win32::UI::Shell::{
     NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DrawIconEx,
-    DispatchMessageW, GetClientRect, GetCursorPos, GetMessagePos, GetMessageW, GetWindowRect,
-    IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MessageBoxW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, HICON, DI_NORMAL, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES, IMAGE_ICON,
-    LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, TRACK_POPUP_MENU_FLAGS,
-    WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, DrawIconEx, GetClientRect, GetCursorPos, GetMessagePos, GetMessageW,
+    GetWindowRect, IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MessageBoxW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW,
+    CS_VREDRAW, DI_NORMAL, GWLP_USERDATA, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES,
+    IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TRACK_POPUP_MENU_FLAGS, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE,
+    WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 // LOWORD/HIWORD extraction for mouse message coordinates (stored in lParam).
 fn GET_X_LPARAM(lp: LPARAM) -> i32 {
@@ -4408,7 +4408,15 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
     if icon != 0 {
         unsafe {
             let _ = DrawIconEx(
-                d.p.hdc, lx, ly, HICON(icon as *mut _), ls, ls, 0, None, DI_NORMAL,
+                d.p.hdc,
+                lx,
+                ly,
+                HICON(icon as *mut _),
+                ls,
+                ls,
+                0,
+                None,
+                DI_NORMAL,
             );
         }
     } else {
@@ -4889,63 +4897,63 @@ fn draw_main(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, hdc:
     );
     // Home has dedicated capture cards; keep the header uncluttered there.
     if st.tab != Tab::Home {
-    // Header action buttons, right-aligned. Capture buttons reflect live state.
-    let btn_y = top + d.sc(2);
-    let btn_h = d.sc(36);
-    let right = x + w;
-    let recording = st.snapshot.recording;
-    let clip_label = format!("Clip  |  {}", st.snapshot.settings.shortcut_clip);
-    let rec_label = if recording {
-        format!(
-            "Stop  |  {}",
-            format_duration(st.snapshot.recording_elapsed)
-        )
-    } else {
-        format!("Record  |  {}", st.snapshot.settings.shortcut_record)
-    };
-    let shot_label = format!(
-        "Screenshot  |  {}",
-        st.snapshot.settings.shortcut_screenshot
-    );
-    let buttons: Vec<(&str, Action, BtnStyle, i32)> = vec![
-        ("Open folder", Action::OpenFolder, BtnStyle::Ghost, 98),
-        (
-            &rec_label,
-            Action::Record,
-            if recording {
-                BtnStyle::Danger
-            } else {
-                BtnStyle::Ghost
-            },
-            108,
-        ),
-        (&shot_label, Action::Screenshot, BtnStyle::Ghost, 132),
-        (&clip_label, Action::Clip, BtnStyle::Primary, 86),
-    ];
-    let gap = d.sc(8);
-    let widths: Vec<i32> = buttons
-        .iter()
-        .map(|(label, _, _, min_w)| {
-            (d.width_of(label, &d.fonts.small_bold) + d.sc(28)).max(d.sc(*min_w))
-        })
-        .collect();
-    let total: i32 = widths.iter().sum::<i32>() + gap * (buttons.len() as i32 - 1);
-    let mut bx = right - total;
-    for ((label, action, style, _), bw) in buttons.iter().zip(widths.iter()) {
-        button(
-            st,
-            d,
-            bx,
-            btn_y,
-            *bw,
-            btn_h,
-            label,
-            action.clone(),
-            *style,
-            true,
+        // Header action buttons, right-aligned. Capture buttons reflect live state.
+        let btn_y = top + d.sc(2);
+        let btn_h = d.sc(36);
+        let right = x + w;
+        let recording = st.snapshot.recording;
+        let clip_label = format!("Clip  |  {}", st.snapshot.settings.shortcut_clip);
+        let rec_label = if recording {
+            format!(
+                "Stop  |  {}",
+                format_duration(st.snapshot.recording_elapsed)
+            )
+        } else {
+            format!("Record  |  {}", st.snapshot.settings.shortcut_record)
+        };
+        let shot_label = format!(
+            "Screenshot  |  {}",
+            st.snapshot.settings.shortcut_screenshot
         );
-        bx += *bw + gap;
-    }
+        let buttons: Vec<(&str, Action, BtnStyle, i32)> = vec![
+            ("Open folder", Action::OpenFolder, BtnStyle::Ghost, 98),
+            (
+                &rec_label,
+                Action::Record,
+                if recording {
+                    BtnStyle::Danger
+                } else {
+                    BtnStyle::Ghost
+                },
+                108,
+            ),
+            (&shot_label, Action::Screenshot, BtnStyle::Ghost, 132),
+            (&clip_label, Action::Clip, BtnStyle::Primary, 86),
+        ];
+        let gap = d.sc(8);
+        let widths: Vec<i32> = buttons
+            .iter()
+            .map(|(label, _, _, min_w)| {
+                (d.width_of(label, &d.fonts.small_bold) + d.sc(28)).max(d.sc(*min_w))
+            })
+            .collect();
+        let total: i32 = widths.iter().sum::<i32>() + gap * (buttons.len() as i32 - 1);
+        let mut bx = right - total;
+        for ((label, action, style, _), bw) in buttons.iter().zip(widths.iter()) {
+            button(
+                st,
+                d,
+                bx,
+                btn_y,
+                *bw,
+                btn_h,
+                label,
+                action.clone(),
+                *style,
+                true,
+            );
+            bx += *bw + gap;
+        }
     }
     // Body area with a virtual scroll offset.
     let body_top = top + d.sc(78);
