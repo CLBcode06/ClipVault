@@ -4602,7 +4602,7 @@ fn nav_row(
     let active = st.tab == tab && !(tab == Tab::Clips && st.filter_game.is_some());
     let hov = st.hovered(&r);
     if active {
-        d.card(x, y, w, h, CARD_2, BORDER_LIGHT, 8);
+        d.round(x, y, w, h, mix_color(TOP_BG, ACCENT, 0.12), 8);
         d.fill(x, y + d.sc(9), d.sc(3), h - d.sc(18), ACCENT);
     } else if hov {
         d.round(x, y, w, h, PANEL, 8);
@@ -4633,7 +4633,13 @@ fn nav_row(
         } else {
             &d.fonts.body
         },
-        if active || hov { TEXT } else { MUTED },
+        if active {
+            ACCENT
+        } else if hov {
+            TEXT
+        } else {
+            MUTED
+        },
     );
     if count > 0 {
         let c = count.min(9999).to_string();
@@ -4727,7 +4733,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
         0,
     );
     y += d.sc(2);
-    y = nav_row(st, d, x, y, inner, "Storage", "\u{E8B7}", Tab::Storage, 0);
+    y = nav_row(st, d, x, y, inner, "Storage", "\u{EDA2}", Tab::Storage, 0);
     y += d.sc(14);
     d.fill(x + d.sc(12), y, inner - d.sc(24), 1, BORDER);
     y += d.sc(14);
@@ -4742,7 +4748,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     let limit = st.snapshot.library.storage_limit_bytes.max(1);
     let frac = (used as f64 / limit as f64).clamp(0.0, 1.0) as f32;
     d.text_center(
-        "\u{E8B7}",
+        "\u{EDA2}",
         x + d.sc(10),
         card_y + d.sc(12),
         d.sc(32),
@@ -4762,18 +4768,18 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     d.text_right_side(
         &format!("{}%", (frac * 100.0).round() as i32),
         x + inner - d.sc(12),
-        card_y + d.sc(8),
+        card_y + d.sc(74),
         &d.fonts.tiny_bold,
         if frac > 0.9 { RED } else { MUTED },
     );
     let bx = x + d.sc(12);
-    let by = card_y + d.sc(43);
-    let bw = inner - d.sc(24);
+    let by = card_y + d.sc(80);
+    let bw = inner - d.sc(66);
     d.text(
         &format!("{} / {}", format_bytes(used), format_bytes(limit)),
-        bx,
-        card_y + d.sc(30),
-        bw,
+        x + d.sc(50),
+        card_y + d.sc(32),
+        inner - d.sc(62),
         d.sc(18),
         &d.fonts.tiny,
         MUTED,
@@ -4909,7 +4915,7 @@ fn draw_home_search(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32) {
     let search_text = field.buffer.clone();
     if search_text.is_empty() && !focused {
         d.text(
-            "Search clips, games, or files…",
+            "Search clips, games, apps, or files…",
             sr.left + d.sc(58),
             sr.top,
             search_w - d.sc(76),
@@ -4950,7 +4956,11 @@ fn draw_main(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, hdc:
         top + d.sc(39),
         heading_w,
         d.sc(20),
-        &d.fonts.small,
+        if st.tab == Tab::Home {
+            &d.fonts.body
+        } else {
+            &d.fonts.small
+        },
         MUTED,
     );
     // Home places the search field alongside the greeting, as in the reference.
@@ -5161,7 +5171,7 @@ fn draw_home(
     };
     let qh = d.sc(92);
     let recording = st.snapshot.recording;
-    let cards: [(&str, String, &str, String, u32, Action); 3] = [
+    let cards: [(&str, String, &str, String, Action); 3] = [
         (
             "Save clip",
             format!(
@@ -5170,7 +5180,6 @@ fn draw_home(
             ),
             "\u{E72C}",
             st.snapshot.settings.shortcut_clip.clone(),
-            ACCENT,
             Action::Clip,
         ),
         (
@@ -5189,7 +5198,6 @@ fn draw_home(
             },
             "",
             st.snapshot.settings.shortcut_record.clone(),
-            RED,
             Action::Record,
         ),
         (
@@ -5197,11 +5205,10 @@ fn draw_home(
             "Capture your screen".to_string(),
             "\u{E722}",
             st.snapshot.settings.shortcut_screenshot.clone(),
-            GREEN,
             Action::Screenshot,
         ),
     ];
-    for (i, (title, sub, icon, hotkey, color, action)) in cards.into_iter().enumerate() {
+    for (i, (title, sub, icon, hotkey, action)) in cards.into_iter().enumerate() {
         let cx = if compact_actions {
             x
         } else {
@@ -5240,30 +5247,19 @@ fn draw_home(
             },
             12,
         );
-        d.round(
-            cx + d.sc(16),
-            cy + (qh - d.sc(44)) / 2,
-            d.sc(44),
-            d.sc(44),
-            if primary {
-                ACCENT_DARK
-            } else {
-                mix_color(CARD, color, 0.20)
-            },
-            12,
-        );
         let icon_x = cx + d.sc(16);
         let icon_y = cy + (qh - d.sc(44)) / 2;
         if i == 1 {
-            // Draw the record symbol as a true filled circle rather than a font glyph.
-            let dot = d.sc(12);
+            // A ringed, filled circle for the record symbol.
+            d.card(icon_x, icon_y, d.sc(44), d.sc(44), CARD, BORDER_LIGHT, 22);
+            let dot = d.sc(20);
             d.round(
                 icon_x + (d.sc(44) - dot) / 2,
                 icon_y + (d.sc(44) - dot) / 2,
                 dot,
                 dot,
                 RED,
-                dot / 2,
+                10,
             );
         } else {
             d.text_center(
@@ -5273,7 +5269,7 @@ fn draw_home(
                 d.sc(44),
                 d.sc(44),
                 &d.fonts.action_icon,
-                if primary { TOP_BG } else { color },
+                if primary { TOP_BG } else { TEXT },
             );
         }
         let key_w = (d.width_of(&hotkey, &d.fonts.small_bold) + d.sc(18)).clamp(d.sc(40), d.sc(72));
@@ -5467,13 +5463,13 @@ fn draw_home(
     let view_all = rect(x + w - d.sc(86), cy, d.sc(86), d.sc(24));
     let va_hov = st.hovered(&view_all);
     d.text(
-        "View all \u{2192}",
+        "View all  \u{203A}",
         view_all.left,
         cy,
         d.sc(86),
         d.sc(24),
         &d.fonts.small_bold,
-        if va_hov { ACCENT_LIGHT } else { ACCENT },
+        if va_hov { ACCENT_LIGHT } else { TEXT },
     );
     st.hit(view_all, Action::Tab(Tab::Clips));
     d.text_center(
@@ -5483,27 +5479,18 @@ fn draw_home(
         d.sc(42),
         d.sc(42),
         &d.fonts.action_icon,
-        ACCENT_LIGHT,
+        TEXT,
     );
     d.text(
         "Recent captures",
         x + d.sc(60),
-        cy,
+        cy + d.sc(8),
         w - d.sc(170),
         d.sc(26),
         &d.fonts.h3,
         TEXT,
     );
-    d.text(
-        "Your latest clips and screenshots",
-        x + d.sc(60),
-        cy + d.sc(26),
-        w - d.sc(170),
-        d.sc(20),
-        &d.fonts.small,
-        MUTED,
-    );
-    cy += d.sc(65);
+    cy += d.sc(54);
     if items.is_empty() {
         let eh = d.sc(180);
         d.card(x, cy, w, eh, CARD, BORDER, 13);
@@ -5600,29 +5587,21 @@ fn draw_hero(
     let ph = d.sc(194).min(h - d.sc(30));
     let px = x + d.sc(16);
     let py = y + (h - ph) / 2;
-    d.round(px, py, pw, ph, PANEL, 10);
-    d.round(
-        px + d.sc(6),
-        py + d.sc(6),
-        pw - d.sc(12),
-        ph - d.sc(12),
-        mix_color(PANEL, CARD_2, 0.52),
-        8,
-    );
+    d.card(px, py, pw, ph, PANEL, BORDER, 10);
     let cx = px + pw / 2;
-    let cy = py + ph / 2 - d.sc(8);
+    let cy = py + ph / 2 - d.sc(16);
     d.card(
-        cx - d.sc(33),
-        cy - d.sc(25),
-        d.sc(66),
-        d.sc(48),
-        PANEL,
-        GREEN,
+        cx - d.sc(38),
+        cy - d.sc(29),
+        d.sc(76),
+        d.sc(56),
+        MUTED,
+        MUTED,
         8,
     );
-    d.round(cx - d.sc(27), cy - d.sc(19), d.sc(54), d.sc(36), TOP_BG, 5);
-    d.round(cx - d.sc(4), cy + d.sc(23), d.sc(8), d.sc(13), GREEN, 2);
-    d.round(cx - d.sc(23), cy + d.sc(35), d.sc(46), d.sc(4), GREEN, 2);
+    d.round(cx - d.sc(32), cy - d.sc(23), d.sc(64), d.sc(44), PANEL, 4);
+    d.round(cx - d.sc(4), cy + d.sc(27), d.sc(8), d.sc(12), MUTED, 2);
+    d.round(cx - d.sc(21), cy + d.sc(37), d.sc(42), d.sc(6), MUTED, 3);
     d.text_center(
         "Choose what you want to capture",
         px + d.sc(12),
@@ -5713,23 +5692,29 @@ fn draw_hero(
     let chip_y = y + h - d.sc(58);
     let rec_mode = st.snapshot.settings.record_mode();
     let chips = [
-        ("\u{E916}", crate::capture_mode::fps_label(rec_mode.fps)),
+        ("\u{E740}", crate::capture_mode::fps_label(rec_mode.fps)),
         (
-            "\u{E823}",
+            "\u{EC4A}",
             format!(
                 "{} Mbps",
                 st.snapshot.settings.mode_bitrate_bps(&rec_mode) / 1_000_000
             ),
         ),
-        ("\u{E734}", st.snapshot.settings.quality.clone()),
-        ("\u{E753}", st.snapshot.settings.encoder.clone()),
+        (
+            "\u{E734}",
+            format!("{} quality", st.snapshot.settings.quality),
+        ),
+        (
+            "\u{E713}",
+            format!("{} encoder", st.snapshot.settings.encoder),
+        ),
     ];
     let mut chip_x = tx;
     for (i, (icon, label)) in chips.iter().enumerate() {
         let chip_w = if compact_chips {
             ((tw - d.sc(8)) / 2).max(d.sc(72))
         } else {
-            d.width_of(label, &d.fonts.tiny_bold) + d.sc(34)
+            d.width_of(label, &d.fonts.small_bold) + d.sc(44)
         };
         let current_x = if compact_chips {
             tx + (i % 2) as i32 * (chip_w + d.sc(8))
@@ -5742,7 +5727,7 @@ fn draw_hero(
             chip_y
         };
         let chip_h = if compact_chips { d.sc(34) } else { d.sc(45) };
-        d.card(current_x, current_y, chip_w, chip_h, CARD_2, BORDER, 8);
+        d.card(current_x, current_y, chip_w, chip_h, CARD, BORDER, 8);
         d.text_center(
             icon,
             current_x + d.sc(4),
@@ -5750,7 +5735,7 @@ fn draw_hero(
             d.sc(22),
             chip_h,
             &d.fonts.action_icon,
-            if i == 2 { ACCENT } else { MUTED },
+            MUTED,
         );
         d.text(
             label,
@@ -5759,7 +5744,7 @@ fn draw_hero(
             chip_w - d.sc(32),
             chip_h,
             &d.fonts.small_bold,
-            if i == 2 { ACCENT_LIGHT } else { TEXT },
+            TEXT,
         );
         if !compact_chips {
             chip_x += chip_w + d.sc(8);
@@ -6017,10 +6002,10 @@ fn draw_media_card(
         12,
     );
     // Thumbnail region
-    let tx = x + d.sc(5);
-    let ty = y + d.sc(5);
-    let tw = cw - d.sc(10);
-    let thh = th - d.sc(5);
+    let tx = x + 1;
+    let ty = y + 1;
+    let tw = cw - 2;
+    let thh = th - 1;
     d.round(tx, ty, tw, thh, mix_color(CARD, accent, 0.17), 9);
     // Register the whole card as a hover target before the star/menu hit regions.
     if item.kind == "clip" {
