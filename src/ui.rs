@@ -5163,7 +5163,7 @@ fn draw_home(
     let target = st.snapshot.target.clone();
     let hero_h = d.sc(224);
     draw_hero(st, d, x, y, w, hero_h, &target);
-    let mut cy = y + hero_h + d.sc(18);
+    let mut cy = y + hero_h + d.sc(23);
 
     // Quick actions
     let gap = d.sc(12);
@@ -5299,7 +5299,7 @@ fn draw_home(
         );
         st.hit(r, action);
     }
-    cy += qh + d.sc(14);
+    cy += qh + d.sc(23);
     let status_h = d.sc(64);
     d.card(
         x,
