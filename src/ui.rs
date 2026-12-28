@@ -105,18 +105,19 @@ const CLASS_NAME: PCWSTR = w!("ClipVaultWindow");
 const SIDEBAR_W: i32 = 250;
 const TOPBAR_H: i32 = 56;
 
-const BG: u32 = 0x061326;
-const TOP_BG: u32 = 0x041020;
-const PANEL: u32 = 0x0b1a2e;
-const CARD: u32 = 0x0a182b;
-const CARD_2: u32 = 0x11243b;
-const BORDER: u32 = 0x1c304b;
-const BORDER_LIGHT: u32 = 0x2b4567;
-const TEXT: u32 = 0xf1f6ff;
-const MUTED: u32 = 0x9bb2d4;
-const MUTED_2: u32 = 0x7187a8;
-const ACCENT: u32 = 0xffa51f;
-const ACCENT_LIGHT: u32 = 0xffbd4a;
+// Match the custom Inno Setup installer palette (TColor values converted from BGR to RGB).
+const BG: u32 = 0x111318;
+const TOP_BG: u32 = 0x0e0f14;
+const PANEL: u32 = 0x181b24;
+const CARD: u32 = 0x1a1d27;
+const CARD_2: u32 = 0x242832;
+const BORDER: u32 = 0x272c38;
+const BORDER_LIGHT: u32 = 0x3a414f;
+const TEXT: u32 = 0xf2f4f8;
+const MUTED: u32 = 0x9aa2b2;
+const MUTED_2: u32 = 0x737d8f;
+const ACCENT: u32 = 0xf7a43a;
+const ACCENT_LIGHT: u32 = 0xffc066;
 const ACCENT_DARK: u32 = 0x8a5015;
 const GREEN: u32 = 0x18d49b;
 const RED: u32 = 0xf04f63;
@@ -744,7 +745,7 @@ impl Fonts {
             tiny_bold: mk(10, FW_SEMIBOLD.0, ui),
             hero: mk(32, FW_BOLD.0, ui),
             number: mk(24, FW_BOLD.0, ui),
-            icon: mk(17, FW_SEMIBOLD.0, ui),
+            icon: mk(21, FW_NORMAL.0, w!("Segoe MDL2 Assets")),
             icon_big: mk(30, FW_BOLD.0, w!("Segoe UI Symbol")),
         }
     }
@@ -4379,7 +4380,7 @@ fn button(
 
 fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
     d.fill(0, 0, w, top_h, TOP_BG);
-    d.fill(0, top_h - 1, w, 1, 0x1a2d46);
+    d.fill(0, top_h - 1, w, 1, BORDER);
     // Use the same installed .ico as the window and system-tray icon.
     let lx = d.sc(18);
     let ly = d.sc(12);
@@ -4399,9 +4400,6 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
                 DI_NORMAL,
             );
         }
-    } else {
-        d.round(lx, ly, ls, ls, ACCENT, 8);
-        d.text_center("CV", lx, ly, ls, ls, &d.fonts.small_bold, 0x1d1205);
     }
     d.text(
         "ClipVault",
@@ -4422,13 +4420,13 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
         sr.top,
         search_w,
         d.sc(32),
-        0x08172a,
+        0x181b24,
         if focused {
             ACCENT
         } else if st.hovered(&sr) {
             BORDER_LIGHT
         } else {
-            0x252a36
+            BORDER
         },
         8,
     );
@@ -5081,7 +5079,7 @@ fn draw_home(
                 "Last {} seconds · {}",
                 st.snapshot.settings.max_clip_seconds, st.snapshot.settings.shortcut_clip
             ),
-            "↶",
+            "\u{E72C}",
             ACCENT,
             Action::Clip,
         ),
@@ -5102,7 +5100,7 @@ fn draw_home(
                     st.snapshot.settings.shortcut_record
                 )
             },
-            "●",
+            "",
             RED,
             Action::Record,
         ),
@@ -5112,7 +5110,7 @@ fn draw_home(
                 "Lossless PNG · {}",
                 st.snapshot.settings.shortcut_screenshot
             ),
-            "▧",
+            "\u{E722}",
             TEAL,
             Action::Screenshot,
         ),
@@ -5159,15 +5157,30 @@ fn draw_home(
             },
             12,
         );
-        d.text_center(
-            icon,
-            cx + d.sc(16),
-            cy + (qh - d.sc(44)) / 2,
-            d.sc(44),
-            d.sc(44),
-            &d.fonts.icon,
-            if primary { 0x241608 } else { color },
-        );
+        let icon_x = cx + d.sc(16);
+        let icon_y = cy + (qh - d.sc(44)) / 2;
+        if i == 1 {
+            // Draw the record symbol as a true filled circle rather than a font glyph.
+            let dot = d.sc(12);
+            d.round(
+                icon_x + (d.sc(44) - dot) / 2,
+                icon_y + (d.sc(44) - dot) / 2,
+                dot,
+                dot,
+                RED,
+                dot / 2,
+            );
+        } else {
+            d.text_center(
+                icon,
+                icon_x,
+                icon_y,
+                d.sc(44),
+                d.sc(44),
+                &d.fonts.icon,
+                if primary { 0x241608 } else { color },
+            );
+        }
         d.text(
             title,
             cx + d.sc(76),
