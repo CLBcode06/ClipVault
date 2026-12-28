@@ -5254,7 +5254,7 @@ fn draw_home(
             title,
             cx + d.sc(76),
             cy + d.sc(15),
-            qw - d.sc(142),
+            qw - key_w - d.sc(102),
             d.sc(24),
             &d.fonts.h3,
             if primary { TOP_BG } else { TEXT },
@@ -5263,12 +5263,13 @@ fn draw_home(
             &sub,
             cx + d.sc(76),
             cy + d.sc(47),
-            qw - d.sc(142),
+            qw - key_w - d.sc(102),
             d.sc(20),
             &d.fonts.small,
             if primary { TOP_BG } else { MUTED },
         );
-        let key_w = d.sc(44);
+        let key_w = (d.width_of(&hotkey, &d.fonts.small_bold) + d.sc(18))
+            .clamp(d.sc(40), d.sc(72));
         let key = rect(cx + qw - key_w - d.sc(14), cy + (qh - d.sc(38)) / 2, key_w, d.sc(38));
         d.round(
             key.left,
@@ -5637,8 +5638,13 @@ fn draw_hero(
     let link = rect(x + w - d.sc(42), y + d.sc(14), d.sc(28), d.sc(28));
     let hov = st.hovered(&link);
     d.text_center(
-        "\u{E76C}", link.left, link.top, link.width_r(), link.height_r(),
-        &d.fonts.action_icon, if hov { ACCENT_LIGHT } else { MUTED },
+        "\u{E76C}",
+        link.left,
+        link.top,
+        link.width_r(),
+        link.height_r(),
+        &d.fonts.action_icon,
+        if hov { ACCENT_LIGHT } else { MUTED },
     );
     if !desktop && !title.trim().is_empty() {
         st.hit(link, Action::GameFolder(title.to_string()));
