@@ -4728,7 +4728,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     let limit = st.snapshot.library.storage_limit_bytes.max(1);
     let frac = (used as f64 / limit as f64).clamp(0.0, 1.0) as f32;
     d.text(
-        "Storage",
+        "Library Storage",
         x + d.sc(12),
         card_y + d.sc(9),
         inner - d.sc(24),
@@ -4758,7 +4758,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
         );
     }
     d.text(
-        &format!("{} of {}", format_bytes(used), format_bytes(limit)),
+        &format!("{} / {}", format_bytes(used), format_bytes(limit)),
         bx,
         card_y + d.sc(47),
         bw,
@@ -5337,7 +5337,7 @@ fn draw_home(
         } else {
             "Capture status"
         },
-        x + d.sc(36),
+        x + d.sc(76),
         cy + d.sc(5),
         d.sc(190),
         d.sc(22),
@@ -5358,16 +5358,16 @@ fn draw_home(
         } else {
             st.snapshot.status.clone()
         },
-        x + d.sc(36),
+        x + d.sc(76),
         cy + d.sc(29),
-        w - d.sc(190),
+        w - d.sc(220),
         d.sc(18),
         &d.fonts.tiny,
         if recording { 0xe6aab3 } else { 0xa7c5d8 },
     );
     if st.snapshot.replay && !recording {
-        let bx = x + w * 27 / 100;
-        let bw = w * 66 / 100;
+        let bx = x + w * 29 / 100;
+        let bw = w * 55 / 100;
         d.round(bx, cy + d.sc(34), bw, d.sc(7), 0x163e43, 4);
         let progress = (st.snapshot.replay_elapsed
             / st.snapshot.settings.max_clip_seconds.max(1) as f64)
@@ -5381,7 +5381,7 @@ fn draw_home(
             4,
         );
         d.text_right_side(
-            "ROLLING BUFFER",
+            &format!("{}s rolling buffer", st.snapshot.settings.max_clip_seconds),
             x + w - d.sc(12),
             cy + d.sc(26),
             &d.fonts.tiny_bold,
@@ -5639,7 +5639,7 @@ fn draw_hero(
     );
 
     // Text column: keep the active target name at the top without a redundant heading.
-    let tx = px + pw + d.sc(22);
+    let tx = px + pw + d.sc(78);
     let tw = x + w - tx - d.sc(20);
     d.text(
         &target.title,
@@ -5656,15 +5656,15 @@ fn draw_hero(
         target.process.clone()
     };
     let cat_lower = target.category.to_ascii_lowercase();
-    let desc = format!(
-        "{}  |  {}",
-        proc,
-        if target.is_game {
-            "recognised game"
-        } else {
-            cat_lower.as_str()
-        }
-    );
+    let desc = if target.category == "Desktop" {
+        format!("Windows desktop · {} × {}", target.width, target.height)
+    } else {
+        format!(
+            "{}  |  {}",
+            proc,
+            if target.is_game { "recognised game" } else { cat_lower.as_str() }
+        )
+    };
     d.text(&desc, tx, y + d.sc(48), tw, d.sc(20), &d.fonts.small, MUTED);
 
     let chip_y = y + h - d.sc(62);
@@ -5734,17 +5734,17 @@ fn draw_hero(
     }
     // Quick open of this space's folder
     if !target.category.is_empty() {
-        let link = rect(x + w - d.sc(138), y + d.sc(14), d.sc(124), d.sc(24));
+        let link = rect(x + w - d.sc(44), y + d.sc(14), d.sc(30), d.sc(30));
         let name = sanitize_runtime(&target.title);
         if !name.is_empty() {
             let hov = st.hovered(&link);
             d.text_center(
-                "Open folder \u{2192}",
+                "\u{E76C}",
                 link.left,
                 link.top,
                 link.width_r(),
                 link.height_r(),
-                &d.fonts.small_bold,
+                &d.fonts.action_icon,
                 if hov { ACCENT_LIGHT } else { ACCENT },
             );
             st.hit(link, Action::GameFolder(target.title.clone()));
@@ -8510,7 +8510,7 @@ fn draw_storage(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32) ->
         MUTED_2,
     );
     d.text(
-        &format!("{} of {}", format_bytes(used), format_bytes(limit)),
+        &format!("{} / {}", format_bytes(used), format_bytes(limit)),
         x + d.sc(22),
         y + d.sc(36),
         w - d.sc(44),
