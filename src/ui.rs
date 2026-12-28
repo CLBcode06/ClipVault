@@ -45,14 +45,14 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, DrawIconEx, GetClientRect, GetCursorPos, GetMessagePos, GetMessageW,
-    GetWindowRect, IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MessageBoxW,
+    GetSystemMetrics, GetWindowRect, IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MessageBoxW,
     PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW,
     CS_VREDRAW, DI_NORMAL, GWLP_USERDATA, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES,
     IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO,
     SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TRACK_POPUP_MENU_FLAGS, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    TRACK_POPUP_MENU_FLAGS, SM_CXICON, SM_CYICON, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE,
     WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
@@ -102,7 +102,7 @@ const HOTKEY_SHOW: i32 = 4;
 const WM_TRAY: u32 = WM_APP + 10;
 const TRAY_ID: u32 = 1;
 const CLASS_NAME: PCWSTR = w!("ClipVaultWindow");
-const SIDEBAR_W: i32 = 282;
+const SIDEBAR_W: i32 = 292;
 const TOPBAR_H: i32 = 56;
 
 // Match the custom Inno Setup installer palette (TColor values converted from BGR to RGB).
@@ -3038,9 +3038,9 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                     None,
                     PCWSTR(wide.as_ptr()),
                     IMAGE_ICON,
-                    0,
-                    0,
-                    LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                    GetSystemMetrics(SM_CXICON),
+                    GetSystemMetrics(SM_CYICON),
+                    LR_LOADFROMFILE,
                 )
                 .ok()
                 .map(|handle| windows::Win32::UI::WindowsAndMessaging::HICON(handle.0))
@@ -4275,8 +4275,8 @@ fn render_all(st: &mut AppState, hdc: HDC, w: i32, h: i32, scale: f32, fonts: &F
         draw_topbar(st, &d, w, top_h);
     }
     draw_sidebar(st, &d, sidebar_w, top_h, h);
-    let content_x = sidebar_w + d.sc(if st.tab == Tab::Home { 37 } else { 26 });
-    let content_w = w - content_x - d.sc(if st.tab == Tab::Home { 27 } else { 26 });
+    let content_x = sidebar_w + d.sc(if st.tab == Tab::Home { 39 } else { 26 });
+    let content_w = w - content_x - d.sc(if st.tab == Tab::Home { 28 } else { 26 });
     let page_top = if st.tab == Tab::Home {
         d.sc(33)
     } else {
@@ -4589,7 +4589,7 @@ fn nav_row(
         y,
         d.sc(26),
         h,
-        &d.fonts.icon,
+        &d.fonts.action_icon,
         if active {
             ACCENT
         } else if hov {
@@ -4637,7 +4637,7 @@ fn nav_row(
 }
 
 fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
-    d.fill(0, 0, w, h, BG);
+    d.fill(0, 0, w, h, TOP_BG);
     d.fill(w - 1, 0, 1, h, BORDER);
     let x = d.sc(12);
     let inner = w - d.sc(24);
@@ -4673,18 +4673,9 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     } else {
         y = top_h + d.sc(18);
     }
-    let items = st.snapshot.library.items.clone();
-    let clips = items.iter().filter(|i| i.kind == "clip").count();
-    let shots = items.iter().filter(|i| i.kind == "screenshot").count();
-    let favs = items.iter().filter(|i| i.favorite).count();
-    let games: std::collections::BTreeSet<String> = items
-        .iter()
-        .filter(|i| i.category == "Games")
-        .map(|i| i.game.clone())
-        .collect();
-    y = nav_row(st, d, x, y, inner, "Home", "\u{2302}", Tab::Home, 0);
+    y = nav_row(st, d, x, y, inner, "Home", "\u{E80F}", Tab::Home, 0);
     y += d.sc(4);
-    y = nav_row(st, d, x, y, inner, "Clips", "\u{25B6}", Tab::Clips, clips);
+    y = nav_row(st, d, x, y, inner, "Clips", "\u{E714}", Tab::Clips, 0);
     y += d.sc(2);
     y = nav_row(
         st,
@@ -4693,38 +4684,19 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
         y,
         inner,
         "Screenshots",
-        "\u{25A2}",
+        "\u{E722}",
         Tab::Screenshots,
-        shots,
+        0,
     );
     y += d.sc(2);
-    y = nav_row(
-        st,
-        d,
-        x,
-        y,
-        inner,
-        "Games & spaces",
-        "\u{25C6}",
-        Tab::Games,
-        games.len(),
-    );
+    y = nav_row(st, d, x, y, inner, "Games", "\u{E7FC}", Tab::Games, 0);
     y += d.sc(2);
-    y = nav_row(
-        st,
-        d,
-        x,
-        y,
-        inner,
-        "Favorites",
-        "\u{2605}",
-        Tab::Favorites,
-        favs,
-    );
+    y = nav_row(st, d, x, y, inner, "Favorites", "\u{E734}", Tab::Favorites, 0);
+    y += d.sc(2);
+    y = nav_row(st, d, x, y, inner, "Storage", "\u{E8B7}", Tab::Storage, 0);
     y += d.sc(14);
     d.fill(x + d.sc(12), y, inner - d.sc(24), 1, BORDER);
     y += d.sc(14);
-    y = nav_row(st, d, x, y, inner, "Storage", "\u{25A5}", Tab::Storage, 0);
     // Storage meter stays above Settings at the bottom of the rail.
     let card_h = d.sc(108);
     let card_y = (h - d.sc(264)).max(y + d.sc(12));
@@ -4735,99 +4707,52 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     let used = st.snapshot.library.storage_used_bytes;
     let limit = st.snapshot.library.storage_limit_bytes.max(1);
     let frac = (used as f64 / limit as f64).clamp(0.0, 1.0) as f32;
+    d.text_center(
+        "\u{E8B7}",
+        x + d.sc(10),
+        card_y + d.sc(12),
+        d.sc(32),
+        d.sc(32),
+        &d.fonts.action_icon,
+        MUTED,
+    );
     d.text(
         "Library Storage",
-        x + d.sc(12),
-        card_y + d.sc(9),
-        inner - d.sc(24),
-        d.sc(20),
+        x + d.sc(50),
+        card_y + d.sc(8),
+        inner - d.sc(100),
+        d.sc(22),
         &d.fonts.small_bold,
-        0xcfd5e1,
+        TEXT,
     );
     d.text_right_side(
         &format!("{}%", (frac * 100.0).round() as i32),
         x + inner - d.sc(12),
-        card_y + d.sc(9),
+        card_y + d.sc(8),
         &d.fonts.tiny_bold,
         if frac > 0.9 { RED } else { MUTED },
     );
     let bx = x + d.sc(12);
-    let by = card_y + d.sc(36);
+    let by = card_y + d.sc(43);
     let bw = inner - d.sc(24);
-    d.round(bx, by, bw, d.sc(6), BORDER, 3);
-    if frac > 0.0 {
-        d.round(
-            bx,
-            by,
-            ((bw as f32) * frac).max(d.sc(6) as f32) as i32,
-            d.sc(6),
-            if frac > 0.9 { RED } else { ACCENT },
-            3,
-        );
-    }
     d.text(
         &format!("{} / {}", format_bytes(used), format_bytes(limit)),
         bx,
-        card_y + d.sc(47),
+        card_y + d.sc(30),
         bw,
         d.sc(18),
         &d.fonts.tiny,
         MUTED,
     );
-    if st.snapshot.recording {
-        d.fill(x + d.sc(12), card_y + d.sc(70), d.sc(8), d.sc(8), RED);
-        d.text(
-            "Recording in progress",
-            bx + d.sc(0),
-            card_y + d.sc(64),
-            bw,
-            d.sc(18),
-            &d.fonts.tiny_bold,
-            0xffc1c9,
-        );
-        d.text(
-            "click the Stop button to save",
+    d.round(bx, by, bw, d.sc(7), BORDER, 4);
+    if frac > 0.0 {
+        d.round(
             bx,
-            card_y + d.sc(82),
-            bw,
-            d.sc(18),
-            &d.fonts.tiny,
-            MUTED_2,
-        );
-    } else {
-        let warn = !st.hotkeys.iter().all(|x| *x);
-        let set = &st.snapshot.settings;
-        let summary = hotkey_failure_summary(
-            [
-                set.shortcut_clip.as_str(),
-                set.shortcut_record.as_str(),
-                set.shortcut_screenshot.as_str(),
-                set.shortcut_show.as_str(),
-            ],
-            &st.hotkey_errors,
-        );
-        let warn_text = match (&summary, warn) {
-            (Some(s), true) => format!("! {s}"),
-            _ if warn => "! A shortcut could not be registered".to_string(),
-            _ => "Hotkeys active - listening".to_string(),
-        };
-        d.text(
-            &warn_text,
-            bx,
-            card_y + d.sc(65),
-            bw,
-            d.sc(18),
-            &d.fonts.tiny,
-            if warn { RED } else { MUTED },
-        );
-        d.text(
-            &format!("{} captures saved", st.snapshot.library.items.len()),
-            bx,
-            card_y + d.sc(83),
-            bw,
-            d.sc(18),
-            &d.fonts.tiny,
-            MUTED_2,
+            by,
+            ((bw as f32) * frac).max(d.sc(7) as f32) as i32,
+            d.sc(7),
+            if frac > 0.9 { RED } else { ACCENT },
+            4,
         );
     }
     let settings_y = h - d.sc(120);
@@ -4838,7 +4763,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
         settings_y,
         inner,
         "Settings",
-        "\u{2699}",
+        "\u{E713}",
         Tab::Settings,
         0,
     );
@@ -4918,8 +4843,8 @@ fn st_kind_filter(i: &MediaItem, filter_game: Option<&str>) -> bool {
 }
 
 fn draw_home_search(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32) {
-    let search_w = d.sc(438).min(w * 45 / 100);
-    let search_h = d.sc(46);
+    let search_w = d.sc(453).min(w * 48 / 100);
+    let search_h = d.sc(49);
     let sx = x + w - search_w;
     let sy = top + d.sc(10);
     let sr = rect(sx, sy, search_w, search_h);
@@ -5054,7 +4979,7 @@ fn draw_main(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, hdc:
         }
     }
     // Body area with a virtual scroll offset.
-    let body_top = top + d.sc(if st.tab == Tab::Home { 90 } else { 78 });
+    let body_top = top + d.sc(if st.tab == Tab::Home { 94 } else { 78 });
     let body_h = (h - body_top - d.sc(18)).max(100);
     st.viewport_height = body_h;
     let start_y = body_top - st.scroll;
@@ -5183,59 +5108,46 @@ fn draw_home(
     clip_top: i32,
 ) {
     let target = st.snapshot.target.clone();
-    let hero_h = d.sc(224);
+    let hero_h = d.sc(231);
     draw_hero(st, d, x, y, w, hero_h, &target);
-    let mut cy = y + hero_h + d.sc(23);
+    let mut cy = y + hero_h + d.sc(24);
 
-    // Quick actions
-    let gap = d.sc(12);
+    // Quick actions retain their existing actions and live hotkeys.
+    let gap = d.sc(16);
     let qw = (w - gap * 2) / 3;
-    let qh = d.sc(89);
+    let qh = d.sc(92);
     let recording = st.snapshot.recording;
-    let cards: [(&str, String, &str, u32, Action); 3] = [
+    let cards: [(&str, String, &str, &str, u32, Action); 3] = [
         (
-            "Capture clip",
-            format!(
-                "Last {} seconds · {}",
-                st.snapshot.settings.max_clip_seconds, st.snapshot.settings.shortcut_clip
-            ),
+            "Save clip",
+            format!("Capture your last {} seconds", st.snapshot.settings.max_clip_seconds),
             "\u{E72C}",
+            st.snapshot.settings.shortcut_clip.as_str(),
             ACCENT,
             Action::Clip,
         ),
         (
+            if recording { "Stop & save" } else { "Start recording" },
             if recording {
-                "Stop & save"
+                format!("Recording · {}", format_duration(st.snapshot.recording_elapsed))
             } else {
-                "Start recording"
-            },
-            if recording {
-                format!(
-                    "Recording ? {}",
-                    format_duration(st.snapshot.recording_elapsed)
-                )
-            } else {
-                format!(
-                    "Unlimited session · {}",
-                    st.snapshot.settings.shortcut_record
-                )
+                "Record until you stop".to_string()
             },
             "",
+            st.snapshot.settings.shortcut_record.as_str(),
             RED,
             Action::Record,
         ),
         (
             "Take screenshot",
-            format!(
-                "Lossless PNG · {}",
-                st.snapshot.settings.shortcut_screenshot
-            ),
+            "Capture your screen".to_string(),
             "\u{E722}",
-            TEAL,
+            st.snapshot.settings.shortcut_screenshot.as_str(),
+            GREEN,
             Action::Screenshot,
         ),
     ];
-    for (i, (title, sub, icon, color, action)) in cards.into_iter().enumerate() {
+    for (i, (title, sub, icon, hotkey, color, action)) in cards.into_iter().enumerate() {
         let cx = x + i as i32 * (qw + gap);
         let r = rect(cx, cy, qw, qh);
         let hov = st.hovered(&r);
@@ -5270,11 +5182,7 @@ fn draw_home(
             cy + (qh - d.sc(44)) / 2,
             d.sc(44),
             d.sc(44),
-            if primary {
-                0xe58d27
-            } else {
-                mix_color(CARD, color, 0.24)
-            },
+            if primary { ACCENT_DARK } else { mix_color(CARD, color, 0.20) },
             12,
         );
         let icon_x = cx + d.sc(16);
@@ -5304,32 +5212,51 @@ fn draw_home(
         d.text(
             title,
             cx + d.sc(76),
-            cy + d.sc(13),
-            qw - d.sc(88),
+            cy + d.sc(15),
+            qw - d.sc(142),
             d.sc(24),
             &d.fonts.h3,
-            if primary { 0x241608 } else { TEXT },
+            if primary { TOP_BG } else { TEXT },
         );
         d.text(
             &sub,
             cx + d.sc(76),
-            cy + d.sc(43),
-            qw - d.sc(88),
-            d.sc(22),
+            cy + d.sc(47),
+            qw - d.sc(142),
+            d.sc(20),
             &d.fonts.small,
-            if primary { 0x55330f } else { MUTED },
+            if primary { TOP_BG } else { MUTED },
+        );
+        let key_w = d.sc(44);
+        let key = rect(cx + qw - key_w - d.sc(14), cy + (qh - d.sc(38)) / 2, key_w, d.sc(38));
+        d.round(
+            key.left,
+            key.top,
+            key.width_r(),
+            key.height_r(),
+            if primary { ACCENT_DARK } else { TOP_BG },
+            7,
+        );
+        d.text_center(
+            hotkey,
+            key.left,
+            key.top,
+            key.width_r(),
+            key.height_r(),
+            &d.fonts.small_bold,
+            if primary { TOP_BG } else { TEXT },
         );
         st.hit(r, action);
     }
-    cy += qh + d.sc(23);
-    let status_h = d.sc(64);
+    cy += qh + d.sc(24);
+    let status_h = d.sc(66);
     d.card(
         x,
         cy,
         w,
         status_h,
-        if recording { 0x251721 } else { 0x062923 },
-        if recording { 0x713342 } else { 0x17604e },
+        if recording { mix_color(CARD, RED, 0.12) } else if st.snapshot.replay { mix_color(CARD, GREEN, 0.12) } else { CARD },
+        if recording { mix_color(BORDER, RED, 0.45) } else if st.snapshot.replay { mix_color(BORDER, GREEN, 0.55) } else { BORDER },
         10,
     );
     d.round(
@@ -5340,7 +5267,7 @@ fn draw_home(
         if recording { RED } else { GREEN },
         6,
     );
-    if !recording {
+    if !recording && st.snapshot.replay {
         d.text_center(
             "\u{E73E}",
             x + d.sc(12),
@@ -5348,7 +5275,7 @@ fn draw_home(
             d.sc(16),
             d.sc(16),
             &d.fonts.action_icon,
-            0x101318,
+            TOP_BG,
         );
     }
     d.text(
@@ -5357,14 +5284,14 @@ fn draw_home(
         } else if st.snapshot.replay {
             "Replay buffer ready"
         } else {
-            "Capture status"
+            "Replay buffer off"
         },
         x + d.sc(76),
         cy + d.sc(5),
         d.sc(190),
         d.sc(22),
         &d.fonts.small_bold,
-        if recording { 0xffc6ce } else { 0x36e5b1 },
+        if recording { RED } else if st.snapshot.replay { GREEN } else { MUTED },
     );
     d.text(
         &if recording {
@@ -5378,19 +5305,19 @@ fn draw_home(
                 st.snapshot.settings.max_clip_seconds
             )
         } else {
-            st.snapshot.status.clone()
+            "No rolling capture is active.".to_string()
         },
         x + d.sc(76),
         cy + d.sc(29),
         w - d.sc(220),
         d.sc(18),
         &d.fonts.tiny,
-        if recording { 0xe6aab3 } else { 0xa7c5d8 },
+        if recording { RED } else { MUTED },
     );
     if st.snapshot.replay && !recording {
         let bx = x + w * 29 / 100;
         let bw = w * 55 / 100;
-        d.round(bx, cy + d.sc(34), bw, d.sc(7), 0x163e43, 4);
+        d.round(bx, cy + d.sc(34), bw, d.sc(7), mix_color(CARD, GREEN, 0.25), 4);
         let progress = (st.snapshot.replay_elapsed
             / st.snapshot.settings.max_clip_seconds.max(1) as f64)
             .clamp(0.0, 1.0) as f32;
@@ -5410,8 +5337,8 @@ fn draw_home(
             MUTED,
         );
     }
-    cy += status_h + d.sc(38);
-    d.fill(x, cy - d.sc(20), w, d.sc(1), BORDER);
+    cy += status_h + d.sc(34);
+    d.fill(x, cy - d.sc(14), w, d.sc(1), BORDER);
     if st.snapshot.replay_save_active {
         let progress = st.snapshot.replay_save_progress.min(100) as i32;
         let label = format!("Saving clip… {progress}%");
@@ -5471,7 +5398,7 @@ fn draw_home(
         &d.fonts.small,
         MUTED,
     );
-    cy += d.sc(58);
+    cy += d.sc(65);
     if items.is_empty() {
         let eh = d.sc(180);
         d.card(x, cy, w, eh, CARD, BORDER, 13);
@@ -5872,7 +5799,7 @@ fn draw_media_grid(
     };
     let card_w = (w - gap * (cols - 1)) / cols;
     let thumb_h = ((card_w as f32 * 0.49).round() as i32).max(d.sc(86));
-    let card_h = thumb_h + d.sc(96);
+    let card_h = thumb_h + d.sc(98);
     let mut y = y;
     let mut idx = 0usize;
     while idx < items.len() {
@@ -5952,16 +5879,8 @@ fn draw_media_card(
         });
     let thumb = live_frame.as_ref().or(thumb.as_ref());
     if let Some(t) = thumb.as_ref() {
-        // Fit (letterbox) inside the thumbnail area.
-        let (iw, ih) = fit_size(
-            t.width,
-            t.height,
-            (tw - d.sc(2)).max(1) as u32,
-            (thh - d.sc(2)).max(1) as u32,
-        );
-        let ix = tx + (tw - iw as i32) / 2;
-        let iy = ty + (thh - ih as i32) / 2;
-        draw_thumb(hdc, ix, iy, iw as i32, ih as i32, t);
+        // Fill the thumbnail viewport with a centred cover crop (no letterboxing).
+        draw_thumb_cover(hdc, tx, ty, tw, thh, t);
     } else if item.kind == "screenshot" && item.exists {
         // Still decoding - quiet placeholder.
         d.text_center("Loading preview.", tx, ty, tw, thh, &d.fonts.tiny, MUTED_2);
@@ -6044,7 +5963,7 @@ fn draw_media_card(
         );
     }
     // Favorite star (registered before the card so it wins hit testing)
-    let star = rect(tx + tw - d.sc(34), ty + d.sc(7), d.sc(27), d.sc(23));
+    let star = rect(tx + d.sc(7), ty + d.sc(7), d.sc(27), d.sc(23));
     let shov = st.hovered(&star);
     if item.favorite || shov {
         d.round(
