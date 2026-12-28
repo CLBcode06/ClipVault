@@ -4266,14 +4266,22 @@ fn render_all(st: &mut AppState, hdc: HDC, w: i32, h: i32, scale: f32, fonts: &F
     let sidebar_w = d.sc(SIDEBAR_W);
     // Home follows the reference layout: branding lives in the rail and the
     // content begins directly below the native Windows title bar.
-    let top_h = if st.tab == Tab::Home { 0 } else { d.sc(TOPBAR_H) };
+    let top_h = if st.tab == Tab::Home {
+        0
+    } else {
+        d.sc(TOPBAR_H)
+    };
     if st.tab != Tab::Home {
         draw_topbar(st, &d, w, top_h);
     }
     draw_sidebar(st, &d, sidebar_w, top_h, h);
     let content_x = sidebar_w + d.sc(if st.tab == Tab::Home { 37 } else { 26 });
     let content_w = w - content_x - d.sc(if st.tab == Tab::Home { 27 } else { 26 });
-    let page_top = if st.tab == Tab::Home { d.sc(33) } else { top_h + d.sc(20) };
+    let page_top = if st.tab == Tab::Home {
+        d.sc(33)
+    } else {
+        top_h + d.sc(20)
+    };
     if st.tab == Tab::Settings {
         draw_settings(st, &d, content_x, page_top, content_w, h, hdc);
     } else {
@@ -4823,7 +4831,17 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
         );
     }
     let settings_y = h - d.sc(120);
-    let _ = nav_row(st, d, x, settings_y, inner, "Settings", "\u{2699}", Tab::Settings, 0);
+    let _ = nav_row(
+        st,
+        d,
+        x,
+        settings_y,
+        inner,
+        "Settings",
+        "\u{2699}",
+        Tab::Settings,
+        0,
+    );
 }
 // ---------- pages ----------
 
@@ -4941,7 +4959,11 @@ fn draw_home_search(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32) {
             MUTED,
         );
     } else {
-        let shown = if focused { format!("{search_text}|") } else { search_text };
+        let shown = if focused {
+            format!("{search_text}|")
+        } else {
+            search_text
+        };
         d.text(
             &shown,
             sr.left + d.sc(58),
@@ -5540,14 +5562,7 @@ fn draw_hero(
         mix_color(0x151a25, accent, 0.28),
         10,
     );
-    d.round(
-        cx - d.sc(51),
-        cy - d.sc(31),
-        d.sc(102),
-        d.sc(62),
-        CARD,
-        7,
-    );
+    d.round(cx - d.sc(51), cy - d.sc(31), d.sc(102), d.sc(62), CARD, 7);
     d.text_center(
         glyph(&target.icon),
         cx - d.sc(25),
@@ -5612,10 +5627,22 @@ fn draw_hero(
         format!(
             "{}  |  {}",
             proc,
-            if target.is_game { "recognised game" } else { cat_lower.as_str() }
+            if target.is_game {
+                "recognised game"
+            } else {
+                cat_lower.as_str()
+            }
         )
     };
-    d.text(&desc, tx, y + d.sc(112), tw, d.sc(20), &d.fonts.small, MUTED);
+    d.text(
+        &desc,
+        tx,
+        y + d.sc(112),
+        tw,
+        d.sc(20),
+        &d.fonts.small,
+        MUTED,
+    );
 
     let chip_y = y + h - d.sc(70);
     let mut cx = badge_x;
@@ -5977,7 +6004,14 @@ fn draw_media_card(
     if item.kind == "screenshot" {
         let kind_label = "PNG";
         let kw = d.width_of(kind_label, &d.fonts.tiny_bold) + d.sc(16);
-        d.round(tx + tw - kw - d.sc(8), ty + d.sc(8), kw, d.sc(20), 0x0d1017, 5);
+        d.round(
+            tx + tw - kw - d.sc(8),
+            ty + d.sc(8),
+            kw,
+            d.sc(20),
+            0x0d1017,
+            5,
+        );
         d.text_center(
             kind_label,
             tx + tw - kw - d.sc(8),
@@ -6022,7 +6056,11 @@ fn draw_media_card(
             6,
         );
         d.text_center(
-            if item.favorite { "\u{2605}" } else { "\u{2606}" },
+            if item.favorite {
+                "\u{2605}"
+            } else {
+                "\u{2606}"
+            },
             star.left,
             star.top - 1,
             d.sc(27),
