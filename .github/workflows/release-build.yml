@@ -64,11 +64,14 @@ jobs:
           $stage = "ClipVault-$version-win64"
           New-Item -ItemType Directory -Path $stage | Out-Null
           Copy-Item "target/release/clipvault.exe" "$stage/ClipVault.exe"
+          Copy-Item "assets/clipvault.ico" "$stage/clipvault.ico"
           foreach ($f in @("README.md", "CHANGELOG.md", "LICENSE")) {
             if (Test-Path $f) { Copy-Item $f "$stage/$f" }
           }
           $exeHash = (Get-FileHash "$stage/ClipVault.exe" -Algorithm SHA256).Hash.ToLower()
           "$exeHash  ClipVault.exe" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
+          $iconHash = (Get-FileHash "$stage/clipvault.ico" -Algorithm SHA256).Hash.ToLower()
+          "$iconHash  clipvault.ico" | Add-Content "$stage/SHA256SUMS.txt" -Encoding ascii
           New-Item -ItemType Directory -Path dist | Out-Null
           $zip = "dist/ClipVault-$version-win64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zip
