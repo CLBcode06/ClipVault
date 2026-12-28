@@ -102,7 +102,7 @@ const HOTKEY_SHOW: i32 = 4;
 const WM_TRAY: u32 = WM_APP + 10;
 const TRAY_ID: u32 = 1;
 const CLASS_NAME: PCWSTR = w!("ClipVaultWindow");
-const SIDEBAR_W: i32 = 250;
+const SIDEBAR_W: i32 = 282;
 const TOPBAR_H: i32 = 56;
 
 // Match the custom Inno Setup installer palette (TColor values converted from BGR to RGB).
@@ -4264,15 +4264,20 @@ fn render_all(st: &mut AppState, hdc: HDC, w: i32, h: i32, scale: f32, fonts: &F
     };
     d.fill(0, 0, w, h, BG);
     let sidebar_w = d.sc(SIDEBAR_W);
-    let top_h = d.sc(TOPBAR_H);
-    draw_topbar(st, &d, w, top_h);
+    // Home follows the reference layout: branding lives in the rail and the
+    // content begins directly below the native Windows title bar.
+    let top_h = if st.tab == Tab::Home { 0 } else { d.sc(TOPBAR_H) };
+    if st.tab != Tab::Home {
+        draw_topbar(st, &d, w, top_h);
+    }
     draw_sidebar(st, &d, sidebar_w, top_h, h);
-    let content_x = sidebar_w + d.sc(26);
-    let content_w = w - sidebar_w - d.sc(52);
+    let content_x = sidebar_w + d.sc(if st.tab == Tab::Home { 37 } else { 26 });
+    let content_w = w - content_x - d.sc(if st.tab == Tab::Home { 27 } else { 26 });
+    let page_top = if st.tab == Tab::Home { d.sc(33) } else { top_h + d.sc(20) };
     if st.tab == Tab::Settings {
-        draw_settings(st, &d, content_x, top_h + d.sc(20), content_w, h, hdc);
+        draw_settings(st, &d, content_x, page_top, content_w, h, hdc);
     } else {
-        draw_main(st, &d, content_x, top_h + d.sc(20), content_w, h, hdc);
+        draw_main(st, &d, content_x, page_top, content_w, h, hdc);
     }
     // Preview is drawn last and owns hit testing while it is open.
     if let Some(id) = st.selected.clone() {
@@ -4560,7 +4565,7 @@ fn nav_row(
     tab: Tab,
     count: usize,
 ) -> i32 {
-    let h = d.sc(42);
+    let h = d.sc(52);
     let r = rect(x, y, w, h);
     let active = st.tab == tab && !(tab == Tab::Clips && st.filter_game.is_some());
     let hov = st.hovered(&r);
@@ -4864,6 +4869,62 @@ fn st_kind_filter(i: &MediaItem, filter_game: Option<&str>) -> bool {
     }
 }
 
+fn draw_home_search(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32) {
+    let search_w = d.sc(438).min(w * 45 / 100);
+    let search_h = d.sc(46);
+    let sx = x + w - search_w;
+    let sy = top + d.sc(10);
+    let sr = rect(sx, sy, search_w, search_h);
+    let focused = st.editing_key == Some(FieldKey::Search);
+    d.card(
+        sr.left,
+        sr.top,
+        search_w,
+        search_h,
+        CARD,
+        if focused { ACCENT } else { BORDER },
+        24,
+    );
+    d.text(
+        "\u{E721}",
+        sr.left + d.sc(16),
+        sr.top,
+        d.sc(28),
+        search_h,
+        &d.fonts.action_icon,
+        if focused { ACCENT } else { MUTED },
+    );
+    let field = st.fields.entry(FieldKey::Search).or_insert(Field {
+        rect: sr,
+        buffer: String::new(),
+    });
+    field.rect = sr;
+    let search_text = field.buffer.clone();
+    if search_text.is_empty() && !focused {
+        d.text(
+            "Search clips, games, or files…",
+            sr.left + d.sc(58),
+            sr.top,
+            search_w - d.sc(76),
+            search_h,
+            &d.fonts.body,
+            MUTED,
+        );
+    } else {
+        let shown = if focused { format!("{search_text}|") } else { search_text };
+        d.text(
+            &shown,
+            sr.left + d.sc(58),
+            sr.top,
+            search_w - d.sc(76),
+            search_h,
+            &d.fonts.body,
+            TEXT,
+        );
+    }
+    st.hit(sr, Action::EditField(FieldKey::Search));
+}
+
 fn draw_main(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, hdc: HDC) {
     let (title, subtitle) = page_title(st);
     d.text(title, x, top, w - d.sc(420), d.sc(38), &d.fonts.h1, TEXT);
@@ -4876,6 +4937,10 @@ fn draw_main(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, hdc:
         &d.fonts.small,
         MUTED,
     );
+    // Home places the search field alongside the greeting, as in the reference.
+    if st.tab == Tab::Home {
+        draw_home_search(st, d, x, top, w);
+    }
     // Home has dedicated capture cards; keep the header uncluttered there.
     if st.tab != Tab::Home {
         // Header action buttons, right-aligned. Capture buttons reflect live state.
@@ -4937,7 +5002,7 @@ fn draw_main(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, hdc:
         }
     }
     // Body area with a virtual scroll offset.
-    let body_top = top + d.sc(78);
+    let body_top = top + d.sc(if st.tab == Tab::Home { 90 } else { 78 });
     let body_h = (h - body_top - d.sc(18)).max(100);
     st.viewport_height = body_h;
     let start_y = body_top - st.scroll;
@@ -5066,14 +5131,14 @@ fn draw_home(
     clip_top: i32,
 ) {
     let target = st.snapshot.target.clone();
-    let hero_h = d.sc(204);
+    let hero_h = d.sc(224);
     draw_hero(st, d, x, y, w, hero_h, &target);
     let mut cy = y + hero_h + d.sc(18);
 
     // Quick actions
     let gap = d.sc(12);
     let qw = (w - gap * 2) / 3;
-    let qh = d.sc(88);
+    let qh = d.sc(89);
     let recording = st.snapshot.recording;
     let cards: [(&str, String, &str, u32, Action); 3] = [
         (
@@ -5205,7 +5270,7 @@ fn draw_home(
         st.hit(r, action);
     }
     cy += qh + d.sc(14);
-    let status_h = d.sc(58);
+    let status_h = d.sc(64);
     d.card(
         x,
         cy,
@@ -5282,7 +5347,8 @@ fn draw_home(
             MUTED,
         );
     }
-    cy += status_h + d.sc(18);
+    cy += status_h + d.sc(38);
+    d.fill(x, cy - d.sc(20), w, d.sc(1), BORDER);
     if st.snapshot.replay_save_active {
         let progress = st.snapshot.replay_save_progress.min(100) as i32;
         let label = format!("Saving clip… {progress}%");
@@ -5320,26 +5386,44 @@ fn draw_home(
     } else {
         format!("Results ? {}", items.len())
     };
-    d.text(
-        "Recent captures",
+    d.text_center(
+        "\u{E823}",
         x,
         cy,
-        w - d.sc(110),
-        d.sc(24),
+        d.sc(42),
+        d.sc(42),
+        &d.fonts.action_icon,
+        ACCENT_LIGHT,
+    );
+    d.text(
+        "Recent captures",
+        x + d.sc(60),
+        cy,
+        w - d.sc(170),
+        d.sc(26),
         &d.fonts.h3,
         TEXT,
     );
     let cw = d.width_of("Recent captures", &d.fonts.h3);
     d.text(
         &count_label,
-        x + cw + d.sc(12),
+        x + d.sc(60) + cw + d.sc(12),
         cy,
         d.sc(160),
         d.sc(24),
         &d.fonts.small,
         MUTED_2,
     );
-    cy += d.sc(32);
+    d.text(
+        "Your latest clips and screenshots",
+        x + d.sc(60),
+        cy + d.sc(26),
+        w - d.sc(170),
+        d.sc(20),
+        &d.fonts.small,
+        MUTED,
+    );
+    cy += d.sc(58);
     if items.is_empty() {
         let eh = d.sc(180);
         d.card(x, cy, w, eh, CARD, BORDER, 13);
