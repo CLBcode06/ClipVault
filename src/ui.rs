@@ -5206,7 +5206,6 @@ fn draw_home(
         d.round(bx, cy + d.sc(34), (bw as f32 * progress).max(d.sc(7)), d.sc(7), GREEN, 4);
         d.text_right_side("ROLLING BUFFER", x + w - d.sc(12), cy + d.sc(26), &d.fonts.tiny_bold, MUTED);
     }
-    );
     cy += status_h + d.sc(18);
     if st.snapshot.replay_save_active {
         let progress = st.snapshot.replay_save_progress.min(100) as i32;
