@@ -4488,7 +4488,7 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
             sr.top + d.sc(7),
             hw,
             d.sc(18),
-            0x242a36,
+            CARD_2,
             4,
         );
         d.text_center(
@@ -4570,10 +4570,10 @@ fn nav_row(
     let active = st.tab == tab && !(tab == Tab::Clips && st.filter_game.is_some());
     let hov = st.hovered(&r);
     if active {
-        d.card(x, y, w, h, 0x252a35, 0x303748, 8);
+        d.card(x, y, w, h, CARD_2, BORDER_LIGHT, 8);
         d.fill(x, y + d.sc(9), d.sc(3), h - d.sc(18), ACCENT);
     } else if hov {
-        d.round(x, y, w, h, 0x191c25, 8);
+        d.round(x, y, w, h, PANEL, 8);
     }
     d.text_center(
         icon,
@@ -4611,7 +4611,7 @@ fn nav_row(
             y + (h - d.sc(20)) / 2,
             cw,
             d.sc(20),
-            if active { 0x3a3223 } else { 0x222733 },
+            if active { 0x45331a } else { PANEL },
             10,
         );
         d.text_center(
@@ -5083,7 +5083,7 @@ fn draw_scrollbar(st: &mut AppState, d: &Draw, x: i32, top: i32, height: i32) {
     let travel = (height - thumb_h).max(0);
     let pos = ((st.scroll as f32 / max as f32) * travel as f32).round() as i32;
     st.scrollbar = Some((x, top, height, pos, thumb_h));
-    d.round(x, top, track_w, height, 0x141821, 3);
+    d.round(x, top, track_w, height, BORDER, 3);
     let thumb_color = if st.scroll_drag.is_some() {
         MUTED_2
     } else {
@@ -5520,14 +5520,14 @@ fn draw_hero(
     let ph = h - d.sc(24);
     let px = x + d.sc(12);
     let py = y + d.sc(12);
-    d.round(px, py, pw, ph, 0x10131b, 10);
+    d.round(px, py, pw, ph, PANEL, 10);
     // Decorative canvas: layered rounded rectangles suggesting a display.
     d.round(
         px + d.sc(8),
         py + d.sc(8),
         pw - d.sc(16),
         ph - d.sc(16),
-        mix_color(0x10131b, accent, 0.12),
+        mix_color(PANEL, accent, 0.12),
         7,
     );
     let cx = px + pw / 2;
@@ -5545,7 +5545,7 @@ fn draw_hero(
         cy - d.sc(31),
         d.sc(102),
         d.sc(62),
-        0x171c27,
+        CARD,
         7,
     );
     d.text_center(
@@ -5563,7 +5563,7 @@ fn draw_hero(
         cy + d.sc(46),
         d.sc(44),
         d.sc(4),
-        mix_color(0x10131b, accent, 0.55),
+        mix_color(PANEL, accent, 0.55),
         2,
     );
     // Live tag
@@ -5666,7 +5666,7 @@ fn draw_hero(
     ];
     for (i, label) in chips.iter().enumerate() {
         let cw = d.width_of(label, &d.fonts.tiny_bold) + d.sc(22);
-        d.card(cx, chip_y, cw, d.sc(24), 0x222735, BORDER, 6);
+        d.card(cx, chip_y, cw, d.sc(24), CARD_2, BORDER, 6);
         d.text_center(
             label,
             cx,
@@ -5962,7 +5962,7 @@ fn draw_media_card(
     let ty = y + d.sc(5);
     let tw = cw - d.sc(10);
     let thh = th - d.sc(5);
-    d.round(tx, ty, tw, thh, mix_color(0x111520, accent, 0.17), 9);
+    d.round(tx, ty, tw, thh, mix_color(CARD, accent, 0.17), 9);
     // Register the whole card as a hover target before the star/menu hit regions.
     if item.kind == "clip" {
         st.hit(*r, Action::HoverPreview(item.id.clone()));
@@ -6005,7 +6005,7 @@ fn draw_media_card(
             cy - d.sc(28),
             d.sc(56),
             d.sc(56),
-            mix_color(0x151a26, accent, 0.30),
+            mix_color(CARD, accent, 0.30),
             15,
         );
         d.text_center(
@@ -6020,7 +6020,7 @@ fn draw_media_card(
         if item.kind == "clip" {
             // Play button on clips (open in the default media player).
             let pr = d.sc(26);
-            d.round(cx - pr / 2, cy + d.sc(34), pr, d.sc(26), 0x0e1119, 13);
+            d.round(cx - pr / 2, cy + d.sc(34), pr, d.sc(26), TOP_BG, 13);
             d.text_center(
                 "\u{25B6}",
                 cx - d.sc(10),
