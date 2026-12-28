@@ -709,6 +709,7 @@ struct Fonts {
     hero: HFONT,
     number: HFONT,
     icon: HFONT,
+    action_icon: HFONT,
     icon_big: HFONT,
 }
 impl Fonts {
@@ -745,11 +746,12 @@ impl Fonts {
             tiny_bold: mk(10, FW_SEMIBOLD.0, ui),
             hero: mk(32, FW_BOLD.0, ui),
             number: mk(24, FW_BOLD.0, ui),
-            icon: mk(21, FW_NORMAL.0, w!("Segoe MDL2 Assets")),
+            icon: mk(17, FW_SEMIBOLD.0, ui),
+            action_icon: mk(21, FW_NORMAL.0, w!("Segoe MDL2 Assets")),
             icon_big: mk(30, FW_BOLD.0, w!("Segoe UI Symbol")),
         }
     }
-    fn all(&self) -> [HFONT; 14] {
+    fn all(&self) -> [HFONT; 15] {
         [
             self.title,
             self.h1,
@@ -764,6 +766,7 @@ impl Fonts {
             self.hero,
             self.number,
             self.icon,
+            self.action_icon,
             self.icon_big,
         ]
     }
@@ -5177,7 +5180,7 @@ fn draw_home(
                 icon_y,
                 d.sc(44),
                 d.sc(44),
-                &d.fonts.icon,
+                &d.fonts.action_icon,
                 if primary { 0x241608 } else { color },
             );
         }
