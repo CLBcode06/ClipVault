@@ -4938,12 +4938,17 @@ fn draw_home_search(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32) {
 
 fn draw_main(st: &mut AppState, d: &Draw, x: i32, top: i32, w: i32, h: i32, hdc: HDC) {
     let (title, subtitle) = page_title(st);
-    d.text(title, x, top, w - d.sc(420), d.sc(38), &d.fonts.h1, TEXT);
+    let heading_w = if st.tab == Tab::Home {
+        (w - d.sc(20) - d.sc(453).min(w * 48 / 100)).max(d.sc(120))
+    } else {
+        (w - d.sc(420)).max(d.sc(120))
+    };
+    d.text(title, x, top, heading_w, d.sc(38), &d.fonts.h1, TEXT);
     d.text(
         subtitle,
         x,
         top + d.sc(39),
-        w - d.sc(420),
+        heading_w,
         d.sc(20),
         &d.fonts.small,
         MUTED,
@@ -5147,8 +5152,9 @@ fn draw_home(
     let mut cy = y + hero_h + d.sc(24);
 
     // Quick actions retain their existing actions and live hotkeys.
-    let gap = d.sc(16);
-    let qw = (w - gap * 2) / 3;
+    let compact_actions = w < d.sc(900);
+    let gap = d.sc(if compact_actions { 10 } else { 16 });
+    let qw = if compact_actions { w } else { (w - gap * 2) / 3 };
     let qh = d.sc(92);
     let recording = st.snapshot.recording;
     let cards: [(&str, String, &str, String, u32, Action); 3] = [
@@ -5182,7 +5188,8 @@ fn draw_home(
         ),
     ];
     for (i, (title, sub, icon, hotkey, color, action)) in cards.into_iter().enumerate() {
-        let cx = x + i as i32 * (qw + gap);
+        let cx = if compact_actions { x } else { x + i as i32 * (qw + gap) };
+        let cy = if compact_actions { cy + i as i32 * (qh + gap) } else { cy };
         let r = rect(cx, cy, qw, qh);
         let hov = st.hovered(&r);
         let primary = i == 0;
@@ -5282,7 +5289,11 @@ fn draw_home(
         );
         st.hit(r, action);
     }
-    cy += qh + d.sc(24);
+    cy += if compact_actions {
+        qh * 3 + gap * 2 + d.sc(24)
+    } else {
+        qh + d.sc(24)
+    };
     let status_h = d.sc(66);
     d.card(
         x,
@@ -5349,27 +5360,32 @@ fn draw_home(
         if recording { RED } else { MUTED },
     );
     if st.snapshot.replay && !recording {
-        let bx = x + w * 29 / 100;
-        let bw = w * 55 / 100;
-        d.round(bx, cy + d.sc(34), bw, d.sc(7), mix_color(CARD, GREEN, 0.25), 4);
+        let (bx, bw, bar_y) = if w < d.sc(850) {
+            (x + d.sc(76), (w - d.sc(100)).max(d.sc(40)), cy + d.sc(51))
+        } else {
+            (x + w * 29 / 100, w * 55 / 100, cy + d.sc(34))
+        };
+        d.round(bx, bar_y, bw, d.sc(7), mix_color(CARD, GREEN, 0.25), 4);
         let progress = (st.snapshot.replay_elapsed
             / st.snapshot.settings.max_clip_seconds.max(1) as f64)
             .clamp(0.0, 1.0) as f32;
         d.round(
             bx,
-            cy + d.sc(34),
+            bar_y,
             ((bw as f32 * progress).max(d.sc(7) as f32)) as i32,
             d.sc(7),
             GREEN,
             4,
         );
-        d.text_right_side(
-            &format!("{}s rolling buffer", st.snapshot.settings.max_clip_seconds),
-            x + w - d.sc(12),
-            cy + d.sc(26),
-            &d.fonts.tiny_bold,
-            MUTED,
-        );
+        if w >= d.sc(850) {
+            d.text_right_side(
+                &format!("{}s rolling buffer", st.snapshot.settings.max_clip_seconds),
+                x + w - d.sc(12),
+                cy + d.sc(26),
+                &d.fonts.tiny_bold,
+                MUTED,
+            );
+        }
     }
     cy += status_h + d.sc(34);
     d.fill(x, cy - d.sc(14), w, d.sc(1), BORDER);
@@ -5510,7 +5526,7 @@ fn draw_hero(
     let display_h = if target.height > 0 { target.height } else { screen_h.max(1) };
 
     // Preview panel: charcoal layers and a centred monitor outline.
-    let pw = d.sc(337).min(w * 40 / 100);
+    let pw = d.sc(337).min(w * 32 / 100);
     let ph = d.sc(194).min(h - d.sc(30));
     let px = x + d.sc(16);
     let py = y + (h - ph) / 2;
@@ -5565,6 +5581,7 @@ fn draw_hero(
         &d.fonts.small, MUTED,
     );
 
+    let compact_chips = tw < d.sc(420);
     let chip_y = y + h - d.sc(58);
     let rec_mode = st.snapshot.settings.record_mode();
     let chips = [
@@ -5575,17 +5592,34 @@ fn draw_hero(
     ];
     let mut chip_x = tx;
     for (i, (icon, label)) in chips.iter().enumerate() {
-        let chip_w = d.width_of(label, &d.fonts.tiny_bold) + d.sc(34);
-        d.card(chip_x, chip_y, chip_w, d.sc(45), CARD_2, BORDER, 8);
+        let chip_w = if compact_chips {
+            ((tw - d.sc(8)) / 2).max(d.sc(72))
+        } else {
+            d.width_of(label, &d.fonts.tiny_bold) + d.sc(34)
+        };
+        let current_x = if compact_chips {
+            tx + (i % 2) as i32 * (chip_w + d.sc(8))
+        } else {
+            chip_x
+        };
+        let current_y = if compact_chips {
+            y + d.sc(146) + (i / 2) as i32 * d.sc(39)
+        } else {
+            chip_y
+        };
+        let chip_h = if compact_chips { d.sc(34) } else { d.sc(45) };
+        d.card(current_x, current_y, chip_w, chip_h, CARD_2, BORDER, 8);
         d.text_center(
-            icon, chip_x + d.sc(4), chip_y, d.sc(22), d.sc(45),
+            icon, current_x + d.sc(4), current_y, d.sc(22), chip_h,
             &d.fonts.action_icon, if i == 2 { ACCENT } else { MUTED },
         );
         d.text(
-            label, chip_x + d.sc(28), chip_y, chip_w - d.sc(32), d.sc(45),
+            label, current_x + d.sc(28), current_y, chip_w - d.sc(32), chip_h,
             &d.fonts.small_bold, if i == 2 { ACCENT_LIGHT } else { TEXT },
         );
-        chip_x += chip_w + d.sc(8);
+        if !compact_chips {
+            chip_x += chip_w + d.sc(8);
+        }
     }
 
     // Preserve the existing game-catalog action for non-desktop foreground windows.
