@@ -102,24 +102,24 @@ const HOTKEY_SHOW: i32 = 4;
 const WM_TRAY: u32 = WM_APP + 10;
 const TRAY_ID: u32 = 1;
 const CLASS_NAME: PCWSTR = w!("ClipVaultWindow");
-const SIDEBAR_W: i32 = 224;
+const SIDEBAR_W: i32 = 250;
 const TOPBAR_H: i32 = 56;
 
-const BG: u32 = 0x111318;
-const TOP_BG: u32 = 0x0e0f14;
-const PANEL: u32 = 0x161922;
-const CARD: u32 = 0x1a1d27;
-const CARD_2: u32 = 0x20242f;
-const BORDER: u32 = 0x272c38;
-const BORDER_LIGHT: u32 = 0x394153;
-const TEXT: u32 = 0xf2f4f8;
-const MUTED: u32 = 0x9aa2b2;
-const MUTED_2: u32 = 0x676f80;
-const ACCENT: u32 = 0xf7a43a;
-const ACCENT_LIGHT: u32 = 0xffc066;
+const BG: u32 = 0x061326;
+const TOP_BG: u32 = 0x041020;
+const PANEL: u32 = 0x0b1a2e;
+const CARD: u32 = 0x0a182b;
+const CARD_2: u32 = 0x11243b;
+const BORDER: u32 = 0x1c304b;
+const BORDER_LIGHT: u32 = 0x2b4567;
+const TEXT: u32 = 0xf1f6ff;
+const MUTED: u32 = 0x9bb2d4;
+const MUTED_2: u32 = 0x7187a8;
+const ACCENT: u32 = 0xffa51f;
+const ACCENT_LIGHT: u32 = 0xffbd4a;
 const ACCENT_DARK: u32 = 0x8a5015;
-const GREEN: u32 = 0x53d28a;
-const RED: u32 = 0xed6070;
+const GREEN: u32 = 0x18d49b;
+const RED: u32 = 0xf04f63;
 /// Yellowish amber used for "this custom value may not do what you expect" warnings.
 const AMBER: u32 = 0xffb74d;
 const PURPLE: u32 = 0xa08cff;
@@ -4399,7 +4399,7 @@ fn button(
 
 fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
     d.fill(0, 0, w, top_h, TOP_BG);
-    d.fill(0, top_h - 1, w, 1, 0x242833);
+    d.fill(0, top_h - 1, w, 1, 0x1a2d46);
     // Use the same installed .ico as the window and system-tray icon.
     let lx = d.sc(18);
     let ly = d.sc(12);
@@ -4432,7 +4432,7 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
         sr.top,
         search_w,
         d.sc(32),
-        0x151821,
+        0x08172a,
         if focused {
             ACCENT
         } else if st.hovered(&sr) {
@@ -4569,7 +4569,7 @@ fn nav_row(
     tab: Tab,
     count: usize,
 ) -> i32 {
-    let h = d.sc(38);
+    let h = d.sc(42);
     let r = rect(x, y, w, h);
     let active = st.tab == tab && !(tab == Tab::Clips && st.filter_game.is_some());
     let hov = st.hovered(&r);
@@ -4633,21 +4633,12 @@ fn nav_row(
 }
 
 fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
-    d.fill(0, top_h, w, h - top_h, 0x0c0d12);
-    d.fill(w - 1, top_h, 1, h - top_h, 0x1d2029);
+    d.fill(0, top_h, w, h - top_h, 0x041020);
+    d.fill(w - 1, top_h, 1, h - top_h, 0x1a2d46);
     let x = d.sc(12);
     let inner = w - d.sc(24);
     let mut y = top_h + d.sc(18);
-    d.text(
-        "LIBRARY",
-        x + d.sc(12),
-        y,
-        inner,
-        d.sc(16),
-        &d.fonts.tiny_bold,
-        MUTED_2,
-    );
-    y += d.sc(22);
+    y += d.sc(4);
     let items = st.snapshot.library.items.clone();
     let clips = items.iter().filter(|i| i.kind == "clip").count();
     let shots = items.iter().filter(|i| i.kind == "screenshot").count();
@@ -4697,18 +4688,8 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
         favs,
     );
     y += d.sc(14);
-    d.fill(x + d.sc(12), y, inner - d.sc(24), 1, 0x222630);
+    d.fill(x + d.sc(12), y, inner - d.sc(24), 1, 0x1b304b);
     y += d.sc(14);
-    d.text(
-        "VAULT",
-        x + d.sc(12),
-        y,
-        inner,
-        d.sc(16),
-        &d.fonts.tiny_bold,
-        MUTED_2,
-    );
-    y += d.sc(22);
     y = nav_row(st, d, x, y, inner, "Storage", "\u{25A5}", Tab::Storage, 0);
     y += d.sc(2);
     y = nav_row(st, d, x, y, inner, "Settings", "\u{2699}", Tab::Settings, 0);
@@ -4718,7 +4699,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     if card_y + card_h > h {
         return;
     }
-    d.card(x, card_y, inner, card_h, 0x141721, 0x242a37, 10);
+    d.card(x, card_y, inner, card_h, 0x0a1a2e, 0x1d3552, 10);
     let used = st.snapshot.library.storage_used_bytes;
     let limit = st.snapshot.library.storage_limit_bytes.max(1);
     let frac = (used as f64 / limit as f64).clamp(0.0, 1.0) as f32;
@@ -4741,7 +4722,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     let bx = x + d.sc(12);
     let by = card_y + d.sc(36);
     let bw = inner - d.sc(24);
-    d.round(bx, by, bw, d.sc(6), 0x272d3a, 3);
+    d.round(bx, by, bw, d.sc(6), 0x1b304b, 3);
     if frac > 0.0 {
         d.round(
             bx,
@@ -4823,8 +4804,8 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
 fn page_title(st: &AppState) -> (&'static str, &'static str) {
     match st.tab {
         Tab::Home => (
-            "Home",
-            "Your captures, wins, and moments - all in one place.",
+            "Good evening",
+            "Your capture workspace",
         ),
         Tab::Clips => (
             "Clips",
@@ -5097,7 +5078,7 @@ fn draw_home(
     clip_top: i32,
 ) {
     let target = st.snapshot.target.clone();
-    let hero_h = d.sc(184);
+    let hero_h = d.sc(204);
     draw_hero(st, d, x, y, w, hero_h, &target);
     let mut cy = y + hero_h + d.sc(18);
 
@@ -5199,23 +5180,32 @@ fn draw_home(
         st.hit(r, action);
     }
     cy += qh + d.sc(14);
-    let status_h = d.sc(42);
+    let status_h = d.sc(58);
     d.card(
         x, cy, w, status_h,
-        if recording { 0x24171d } else { 0x142019 },
-        if recording { 0x65313b } else { 0x294735 },
+        if recording { 0x251721 } else { 0x062923 },
+        if recording { 0x713342 } else { 0x17604e },
         10,
     );
-    d.round(x + d.sc(14), cy + d.sc(16), d.sc(10), d.sc(10), if recording { RED } else { GREEN }, 5);
+    d.round(x + d.sc(14), cy + d.sc(23), d.sc(12), d.sc(12), if recording { RED } else { GREEN }, 6);
     d.text(
-        if recording { "Recording in progress" } else { "Capture status" },
-        x + d.sc(34), cy + d.sc(2), d.sc(150), status_h - d.sc(4),
-        &d.fonts.small_bold, if recording { 0xffc6ce } else { 0xc8efd8 },
+        if recording { "Recording in progress" } else if st.snapshot.replay { "Replay buffer ready" } else { "Capture status" },
+        x + d.sc(36), cy + d.sc(5), d.sc(190), d.sc(22),
+        &d.fonts.small_bold, if recording { 0xffc6ce } else { 0x36e5b1 },
     );
     d.text(
-        &st.snapshot.status,
-        x + d.sc(178), cy + d.sc(2), w - d.sc(194), status_h - d.sc(4),
-        &d.fonts.small, if recording { 0xe6aab3 } else { 0xa7c5b2 },
+        &if recording { format!("Recording · {} elapsed", format_duration(st.snapshot.recording_elapsed)) } else if st.snapshot.replay { format!("Always capturing the last {} seconds", st.snapshot.settings.max_clip_seconds) } else { st.snapshot.status.clone() },
+        x + d.sc(36), cy + d.sc(29), w - d.sc(190), d.sc(18),
+        &d.fonts.tiny, if recording { 0xe6aab3 } else { 0xa7c5d8 },
+    );
+    if st.snapshot.replay && !recording {
+        let bx = x + w * 27 / 100;
+        let bw = w * 66 / 100;
+        d.round(bx, cy + d.sc(34), bw, d.sc(7), 0x163e43, 4);
+        let progress = (st.snapshot.replay_elapsed / st.snapshot.settings.max_clip_seconds.max(1) as f64).clamp(0.0, 1.0) as f32;
+        d.round(bx, cy + d.sc(34), (bw as f32 * progress).max(d.sc(7)), d.sc(7), GREEN, 4);
+        d.text_right_side("ROLLING BUFFER", x + w - d.sc(12), cy + d.sc(26), &d.fonts.tiny_bold, MUTED);
+    }
     );
     cy += status_h + d.sc(18);
     if st.snapshot.replay_save_active {
