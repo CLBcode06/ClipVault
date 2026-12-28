@@ -4629,12 +4629,42 @@ fn nav_row(
 }
 
 fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
-    d.fill(0, top_h, w, h - top_h, BG);
-    d.fill(w - 1, top_h, 1, h - top_h, 0x1a2d46);
+    d.fill(0, 0, w, h, BG);
+    d.fill(w - 1, 0, 1, h, BORDER);
     let x = d.sc(12);
     let inner = w - d.sc(24);
-    let mut y = top_h + d.sc(18);
-    y += d.sc(4);
+    let mut y;
+    if top_h == 0 {
+        // Reuse the real application icon resource in the rail header.
+        let icon = APP_ICON_HANDLE.load(std::sync::atomic::Ordering::Relaxed);
+        if icon != 0 {
+            unsafe {
+                let _ = DrawIconEx(
+                    d.p.hdc,
+                    d.sc(24),
+                    d.sc(30),
+                    HICON(icon as *mut _),
+                    d.sc(48),
+                    d.sc(48),
+                    0,
+                    None,
+                    DI_NORMAL,
+                );
+            }
+        }
+        d.text(
+            "ClipVault",
+            d.sc(90),
+            d.sc(32),
+            d.sc(170),
+            d.sc(48),
+            &d.fonts.title,
+            TEXT,
+        );
+        y = d.sc(102);
+    } else {
+        y = top_h + d.sc(18);
+    }
     let items = st.snapshot.library.items.clone();
     let clips = items.iter().filter(|i| i.kind == "clip").count();
     let shots = items.iter().filter(|i| i.kind == "screenshot").count();
@@ -4687,11 +4717,9 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     d.fill(x + d.sc(12), y, inner - d.sc(24), 1, BORDER);
     y += d.sc(14);
     y = nav_row(st, d, x, y, inner, "Storage", "\u{25A5}", Tab::Storage, 0);
-    y += d.sc(2);
-    y = nav_row(st, d, x, y, inner, "Settings", "\u{2699}", Tab::Settings, 0);
-    // Storage meter
+    // Storage meter stays above Settings at the bottom of the rail.
     let card_h = d.sc(108);
-    let card_y = (h - card_h - d.sc(16)).max(y + d.sc(12));
+    let card_y = (h - d.sc(264)).max(y + d.sc(12));
     if card_y + card_h > h {
         return;
     }
@@ -4794,6 +4822,8 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
             MUTED_2,
         );
     }
+    let settings_y = h - d.sc(120);
+    let _ = nav_row(st, d, x, settings_y, inner, "Settings", "\u{2699}", Tab::Settings, 0);
 }
 // ---------- pages ----------
 
@@ -5288,6 +5318,17 @@ fn draw_home(
         if recording { RED } else { GREEN },
         6,
     );
+    if !recording {
+        d.text_center(
+            "\u{E73E}",
+            x + d.sc(12),
+            cy + d.sc(21),
+            d.sc(16),
+            d.sc(16),
+            &d.fonts.action_icon,
+            0x101318,
+        );
+    }
     d.text(
         if recording {
             "Recording in progress"
