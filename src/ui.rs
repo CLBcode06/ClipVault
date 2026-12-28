@@ -4633,7 +4633,7 @@ fn nav_row(
         } else {
             &d.fonts.body
         },
-        if active || hov { TEXT } else { 0xc3c9d5 },
+        if active || hov { TEXT } else { MUTED },
     );
     if count > 0 {
         let c = count.min(9999).to_string();
@@ -6102,7 +6102,7 @@ fn draw_media_card(
             kw,
             d.sc(20),
             &d.fonts.tiny_bold,
-            TEAL,
+            TEXT,
         );
     }
     if item.kind == "clip" {
@@ -6135,7 +6135,11 @@ fn draw_media_card(
             star.top,
             d.sc(27),
             d.sc(23),
-            if item.favorite { 0x45331a } else { 0x232938 },
+            if item.favorite {
+                mix_color(CARD, ACCENT, 0.24)
+            } else {
+                CARD_2
+            },
             6,
         );
         d.text_center(
@@ -6211,7 +6215,7 @@ fn draw_media_card(
     );
     st.hit(menu, Action::CardMenu(item.id.clone()));
     if !item.exists {
-        d.round(tx, ty, tw, thh, 0x0a0c11, 9);
+        d.round(tx, ty, tw, thh, TOP_BG, 9);
         d.text_center(
             "File missing on disk",
             tx,
