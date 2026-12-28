@@ -3072,8 +3072,8 @@ pub fn run(engine: Arc<Engine>, _root: PathBuf) -> Result<()> {
                     None,
                     PCWSTR(wide.as_ptr()),
                     IMAGE_ICON,
-                    GetSystemMetrics(SM_CXICON),
-                    GetSystemMetrics(SM_CYICON),
+                    (GetSystemMetrics(SM_CXICON) * 3 / 2).max(1),
+                    (GetSystemMetrics(SM_CYICON) * 3 / 2).max(1),
                     LR_LOADFROMFILE,
                 )
                 .ok()
@@ -5309,7 +5309,7 @@ fn draw_home(
         cy + d.sc(23),
         d.sc(12),
         d.sc(12),
-        if recording { RED } else { GREEN },
+        if recording { RED } else if st.snapshot.replay { GREEN } else { MUTED },
         6,
     );
     if !recording && st.snapshot.replay {
