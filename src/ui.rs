@@ -5297,8 +5297,7 @@ fn draw_home(
                 if primary { TOP_BG } else { color },
             );
         }
-        let key_w = (d.width_of(&hotkey, &d.fonts.small_bold) + d.sc(18))
-            .clamp(d.sc(40), d.sc(72));
+        let key_w = (d.width_of(&hotkey, &d.fonts.small_bold) + d.sc(18)).clamp(d.sc(40), d.sc(72));
         d.text(
             title,
             cx + d.sc(76),
@@ -5724,7 +5723,11 @@ fn draw_hero(
         y + d.sc(98),
         tw - d.sc(42),
         d.sc(20),
-        if compact_chips { &d.fonts.tiny } else { &d.fonts.small },
+        if compact_chips {
+            &d.fonts.tiny
+        } else {
+            &d.fonts.small
+        },
         MUTED,
     );
 
