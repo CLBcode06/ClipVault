@@ -50,7 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW,
     CS_VREDRAW, DI_NORMAL, GWLP_USERDATA, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES,
-    IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO,
+    IMAGE_ICON, LR_LOADFROMFILE, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO,
     SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TRACK_POPUP_MENU_FLAGS, SM_CXICON, SM_CYICON, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
@@ -5151,12 +5151,12 @@ fn draw_home(
     let qw = (w - gap * 2) / 3;
     let qh = d.sc(92);
     let recording = st.snapshot.recording;
-    let cards: [(&str, String, &str, &str, u32, Action); 3] = [
+    let cards: [(&str, String, &str, String, u32, Action); 3] = [
         (
             "Save clip",
             format!("Capture your last {} seconds", st.snapshot.settings.max_clip_seconds),
             "\u{E72C}",
-            st.snapshot.settings.shortcut_clip.as_str(),
+            st.snapshot.settings.shortcut_clip.clone(),
             ACCENT,
             Action::Clip,
         ),
@@ -5168,7 +5168,7 @@ fn draw_home(
                 "Record until you stop".to_string()
             },
             "",
-            st.snapshot.settings.shortcut_record.as_str(),
+            st.snapshot.settings.shortcut_record.clone(),
             RED,
             Action::Record,
         ),
@@ -5176,7 +5176,7 @@ fn draw_home(
             "Take screenshot",
             "Capture your screen".to_string(),
             "\u{E722}",
-            st.snapshot.settings.shortcut_screenshot.as_str(),
+            st.snapshot.settings.shortcut_screenshot.clone(),
             GREEN,
             Action::Screenshot,
         ),
@@ -5240,7 +5240,7 @@ fn draw_home(
                 d.sc(44),
                 d.sc(44),
                 &d.fonts.action_icon,
-                if primary { 0x241608 } else { color },
+                if primary { TOP_BG } else { color },
             );
         }
         d.text(
@@ -5272,7 +5272,7 @@ fn draw_home(
             7,
         );
         d.text_center(
-            hotkey,
+            &hotkey,
             key.left,
             key.top,
             key.width_r(),
@@ -5575,14 +5575,14 @@ fn draw_hero(
     ];
     let mut chip_x = tx;
     for (i, (icon, label)) in chips.iter().enumerate() {
-        let chip_w = d.width_of(label, &d.fonts.tiny_bold) + d.sc(52);
+        let chip_w = d.width_of(label, &d.fonts.tiny_bold) + d.sc(34);
         d.card(chip_x, chip_y, chip_w, d.sc(45), CARD_2, BORDER, 8);
         d.text_center(
-            icon, chip_x + d.sc(8), chip_y, d.sc(27), d.sc(45),
+            icon, chip_x + d.sc(4), chip_y, d.sc(22), d.sc(45),
             &d.fonts.action_icon, if i == 2 { ACCENT } else { MUTED },
         );
         d.text(
-            label, chip_x + d.sc(38), chip_y, chip_w - d.sc(44), d.sc(45),
+            label, chip_x + d.sc(28), chip_y, chip_w - d.sc(32), d.sc(45),
             &d.fonts.small_bold, if i == 2 { ACCENT_LIGHT } else { TEXT },
         );
         chip_x += chip_w + d.sc(8);
