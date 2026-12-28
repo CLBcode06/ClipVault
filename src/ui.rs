@@ -45,17 +45,18 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, DrawIconEx, GetClientRect, GetCursorPos, GetMessagePos, GetMessageW,
-    GetSystemMetrics, GetWindowRect, IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MessageBoxW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW, CS_HREDRAW,
-    CS_VREDRAW, DI_NORMAL, GWLP_USERDATA, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_SIZENS, IDI_APPLICATION, IDYES,
-    IMAGE_ICON, LR_LOADFROMFILE, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TRACK_POPUP_MENU_FLAGS, SM_CXICON, SM_CYICON, SM_CXSCREEN, SM_CYSCREEN, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE,
-    WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    GetSystemMetrics, GetWindowRect, IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW,
+    CS_HREDRAW, CS_VREDRAW, DI_NORMAL, GWLP_USERDATA, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_SIZENS,
+    IDI_APPLICATION, IDYES, IMAGE_ICON, LR_LOADFROMFILE, MB_YESNO, MF_SEPARATOR, MF_STRING,
+    MINMAXINFO, SM_CXICON, SM_CXSCREEN, SM_CYICON, SM_CYSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, TRACK_POPUP_MENU_FLAGS, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 // LOWORD/HIWORD extraction for mouse message coordinates (stored in lParam).
 fn GET_X_LPARAM(lp: LPARAM) -> i32 {
@@ -2753,9 +2754,19 @@ fn draw_thumb_cover(hdc: HDC, x: i32, y: i32, w: i32, h: i32, t: &Thumb) {
         };
         let _ = SetStretchBltMode(hdc, COLORONCOLOR);
         let _ = StretchDIBits(
-            hdc, x, y, w, h,
-            src_x as i32, src_y as i32, src_w as i32, src_h as i32,
-            Some(t.pixels.as_ptr() as *const _), &bmi, DIB_RGB_COLORS, SRCCOPY,
+            hdc,
+            x,
+            y,
+            w,
+            h,
+            src_x as i32,
+            src_y as i32,
+            src_w as i32,
+            src_h as i32,
+            Some(t.pixels.as_ptr() as *const _),
+            &bmi,
+            DIB_RGB_COLORS,
+            SRCCOPY,
         );
     }
 }
@@ -4725,7 +4736,17 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     y += d.sc(2);
     y = nav_row(st, d, x, y, inner, "Games", "\u{E7FC}", Tab::Games, 0);
     y += d.sc(2);
-    y = nav_row(st, d, x, y, inner, "Favorites", "\u{E734}", Tab::Favorites, 0);
+    y = nav_row(
+        st,
+        d,
+        x,
+        y,
+        inner,
+        "Favorites",
+        "\u{E734}",
+        Tab::Favorites,
+        0,
+    );
     y += d.sc(2);
     y = nav_row(st, d, x, y, inner, "Storage", "\u{E8B7}", Tab::Storage, 0);
     y += d.sc(14);
@@ -5154,22 +5175,36 @@ fn draw_home(
     // Quick actions retain their existing actions and live hotkeys.
     let compact_actions = w < d.sc(900);
     let gap = d.sc(if compact_actions { 10 } else { 16 });
-    let qw = if compact_actions { w } else { (w - gap * 2) / 3 };
+    let qw = if compact_actions {
+        w
+    } else {
+        (w - gap * 2) / 3
+    };
     let qh = d.sc(92);
     let recording = st.snapshot.recording;
     let cards: [(&str, String, &str, String, u32, Action); 3] = [
         (
             "Save clip",
-            format!("Capture your last {} seconds", st.snapshot.settings.max_clip_seconds),
+            format!(
+                "Capture your last {} seconds",
+                st.snapshot.settings.max_clip_seconds
+            ),
             "\u{E72C}",
             st.snapshot.settings.shortcut_clip.clone(),
             ACCENT,
             Action::Clip,
         ),
         (
-            if recording { "Stop & save" } else { "Start recording" },
             if recording {
-                format!("Recording · {}", format_duration(st.snapshot.recording_elapsed))
+                "Stop & save"
+            } else {
+                "Start recording"
+            },
+            if recording {
+                format!(
+                    "Recording · {}",
+                    format_duration(st.snapshot.recording_elapsed)
+                )
             } else {
                 "Record until you stop".to_string()
             },
@@ -5188,8 +5223,16 @@ fn draw_home(
         ),
     ];
     for (i, (title, sub, icon, hotkey, color, action)) in cards.into_iter().enumerate() {
-        let cx = if compact_actions { x } else { x + i as i32 * (qw + gap) };
-        let cy = if compact_actions { cy + i as i32 * (qh + gap) } else { cy };
+        let cx = if compact_actions {
+            x
+        } else {
+            x + i as i32 * (qw + gap)
+        };
+        let cy = if compact_actions {
+            cy + i as i32 * (qh + gap)
+        } else {
+            cy
+        };
         let r = rect(cx, cy, qw, qh);
         let hov = st.hovered(&r);
         let primary = i == 0;
@@ -5223,7 +5266,11 @@ fn draw_home(
             cy + (qh - d.sc(44)) / 2,
             d.sc(44),
             d.sc(44),
-            if primary { ACCENT_DARK } else { mix_color(CARD, color, 0.20) },
+            if primary {
+                ACCENT_DARK
+            } else {
+                mix_color(CARD, color, 0.20)
+            },
             12,
         );
         let icon_x = cx + d.sc(16);
@@ -5250,6 +5297,8 @@ fn draw_home(
                 if primary { TOP_BG } else { color },
             );
         }
+        let key_w = (d.width_of(&hotkey, &d.fonts.small_bold) + d.sc(18))
+            .clamp(d.sc(40), d.sc(72));
         d.text(
             title,
             cx + d.sc(76),
@@ -5268,9 +5317,12 @@ fn draw_home(
             &d.fonts.small,
             if primary { TOP_BG } else { MUTED },
         );
-        let key_w = (d.width_of(&hotkey, &d.fonts.small_bold) + d.sc(18))
-            .clamp(d.sc(40), d.sc(72));
-        let key = rect(cx + qw - key_w - d.sc(14), cy + (qh - d.sc(38)) / 2, key_w, d.sc(38));
+        let key = rect(
+            cx + qw - key_w - d.sc(14),
+            cy + (qh - d.sc(38)) / 2,
+            key_w,
+            d.sc(38),
+        );
         d.round(
             key.left,
             key.top,
@@ -5301,8 +5353,20 @@ fn draw_home(
         cy,
         w,
         status_h,
-        if recording { mix_color(CARD, RED, 0.12) } else if st.snapshot.replay { mix_color(CARD, GREEN, 0.12) } else { CARD },
-        if recording { mix_color(BORDER, RED, 0.45) } else if st.snapshot.replay { mix_color(BORDER, GREEN, 0.55) } else { BORDER },
+        if recording {
+            mix_color(CARD, RED, 0.12)
+        } else if st.snapshot.replay {
+            mix_color(CARD, GREEN, 0.12)
+        } else {
+            CARD
+        },
+        if recording {
+            mix_color(BORDER, RED, 0.45)
+        } else if st.snapshot.replay {
+            mix_color(BORDER, GREEN, 0.55)
+        } else {
+            BORDER
+        },
         10,
     );
     d.round(
@@ -5310,7 +5374,13 @@ fn draw_home(
         cy + d.sc(23),
         d.sc(12),
         d.sc(12),
-        if recording { RED } else if st.snapshot.replay { GREEN } else { MUTED },
+        if recording {
+            RED
+        } else if st.snapshot.replay {
+            GREEN
+        } else {
+            MUTED
+        },
         6,
     );
     if !recording && st.snapshot.replay {
@@ -5337,7 +5407,13 @@ fn draw_home(
         d.sc(190),
         d.sc(22),
         &d.fonts.small_bold,
-        if recording { RED } else if st.snapshot.replay { GREEN } else { MUTED },
+        if recording {
+            RED
+        } else if st.snapshot.replay {
+            GREEN
+        } else {
+            MUTED
+        },
     );
     d.text(
         &if recording {
@@ -5517,14 +5593,29 @@ fn draw_hero(
     d.card(x, y, w, h, CARD, BORDER, 14);
     // ClipVault intentionally leaves the capture target empty while its own window is foreground.
     // Render a useful desktop fallback without changing the engine's capture-target semantics.
-    let title = if target.title.trim().is_empty() { "Desktop" } else { target.title.as_str() };
-    let category = if target.category.trim().is_empty() { "Desktop" } else { target.category.as_str() };
-    let desktop = category.eq_ignore_ascii_case("Desktop") || target.hwnd == 0;
-    let (screen_w, screen_h) = unsafe {
-        (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+    let title = if target.title.trim().is_empty() {
+        "Desktop"
+    } else {
+        target.title.as_str()
     };
-    let display_w = if target.width > 0 { target.width } else { screen_w.max(1) };
-    let display_h = if target.height > 0 { target.height } else { screen_h.max(1) };
+    let category = if target.category.trim().is_empty() {
+        "Desktop"
+    } else {
+        target.category.as_str()
+    };
+    let desktop = category.eq_ignore_ascii_case("Desktop") || target.hwnd == 0;
+    let (screen_w, screen_h) =
+        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let display_w = if target.width > 0 {
+        target.width
+    } else {
+        screen_w.max(1)
+    };
+    let display_h = if target.height > 0 {
+        target.height
+    } else {
+        screen_h.max(1)
+    };
 
     // Preview panel: charcoal layers and a centred monitor outline.
     let pw = d.sc(337).min(w * 32 / 100);
@@ -5533,44 +5624,93 @@ fn draw_hero(
     let py = y + (h - ph) / 2;
     d.round(px, py, pw, ph, PANEL, 10);
     d.round(
-        px + d.sc(6), py + d.sc(6), pw - d.sc(12), ph - d.sc(12),
-        mix_color(PANEL, CARD_2, 0.52), 8,
+        px + d.sc(6),
+        py + d.sc(6),
+        pw - d.sc(12),
+        ph - d.sc(12),
+        mix_color(PANEL, CARD_2, 0.52),
+        8,
     );
     let cx = px + pw / 2;
     let cy = py + ph / 2 - d.sc(8);
-    d.card(cx - d.sc(33), cy - d.sc(25), d.sc(66), d.sc(48), PANEL, GREEN, 8);
+    d.card(
+        cx - d.sc(33),
+        cy - d.sc(25),
+        d.sc(66),
+        d.sc(48),
+        PANEL,
+        GREEN,
+        8,
+    );
     d.round(cx - d.sc(27), cy - d.sc(19), d.sc(54), d.sc(36), TOP_BG, 5);
     d.round(cx - d.sc(4), cy + d.sc(23), d.sc(8), d.sc(13), GREEN, 2);
     d.round(cx - d.sc(23), cy + d.sc(35), d.sc(46), d.sc(4), GREEN, 2);
     d.text_center(
         "Choose what you want to capture",
-        px + d.sc(12), py + ph - d.sc(24), pw - d.sc(24), d.sc(18),
-        &d.fonts.small, MUTED,
+        px + d.sc(12),
+        py + ph - d.sc(24),
+        pw - d.sc(24),
+        d.sc(18),
+        &d.fonts.small,
+        MUTED,
     );
 
     let tx = px + pw + d.sc(26);
     let tw = (x + w - tx - d.sc(54)).max(d.sc(160));
     let badge_y = y + d.sc(20);
     let badge_w = d.sc(138);
-    d.round(tx, badge_y, badge_w, d.sc(30), mix_color(CARD, GREEN, 0.17), 15);
-    d.round(tx + d.sc(17), badge_y + d.sc(12), d.sc(6), d.sc(6), GREEN, 3);
+    d.round(
+        tx,
+        badge_y,
+        badge_w,
+        d.sc(30),
+        mix_color(CARD, GREEN, 0.17),
+        15,
+    );
+    d.round(
+        tx + d.sc(17),
+        badge_y + d.sc(12),
+        d.sc(6),
+        d.sc(6),
+        GREEN,
+        3,
+    );
     d.text(
-        "Active display", tx + d.sc(29), badge_y, badge_w - d.sc(34), d.sc(30),
-        &d.fonts.small_bold, GREEN,
+        "Active display",
+        tx + d.sc(29),
+        badge_y,
+        badge_w - d.sc(34),
+        d.sc(30),
+        &d.fonts.small_bold,
+        GREEN,
     );
 
     d.text_center(
-        "\u{E7F4}", tx, y + d.sc(61), d.sc(34), d.sc(36),
-        &d.fonts.action_icon, MUTED,
+        "\u{E7F4}",
+        tx,
+        y + d.sc(61),
+        d.sc(34),
+        d.sc(36),
+        &d.fonts.action_icon,
+        MUTED,
     );
     d.text(
-        title, tx + d.sc(42), y + d.sc(61), tw - d.sc(42), d.sc(36),
-        &d.fonts.h2, TEXT,
+        title,
+        tx + d.sc(42),
+        y + d.sc(61),
+        tw - d.sc(42),
+        d.sc(36),
+        &d.fonts.h2,
+        TEXT,
     );
     let desc = if desktop {
         format!("Windows desktop · {} × {}", display_w, display_h)
     } else {
-        let process = if target.process.is_empty() { title } else { target.process.as_str() };
+        let process = if target.process.is_empty() {
+            title
+        } else {
+            target.process.as_str()
+        };
         if target.is_game {
             format!("{process} · recognised game")
         } else {
@@ -5578,8 +5718,13 @@ fn draw_hero(
         }
     };
     d.text(
-        &desc, tx + d.sc(42), y + d.sc(98), tw - d.sc(42), d.sc(20),
-        &d.fonts.small, MUTED,
+        &desc,
+        tx + d.sc(42),
+        y + d.sc(98),
+        tw - d.sc(42),
+        d.sc(20),
+        &d.fonts.small,
+        MUTED,
     );
 
     let compact_chips = tw < d.sc(420);
@@ -5587,7 +5732,13 @@ fn draw_hero(
     let rec_mode = st.snapshot.settings.record_mode();
     let chips = [
         ("\u{E916}", crate::capture_mode::fps_label(rec_mode.fps)),
-        ("\u{E823}", format!("{} Mbps", st.snapshot.settings.mode_bitrate_bps(&rec_mode) / 1_000_000)),
+        (
+            "\u{E823}",
+            format!(
+                "{} Mbps",
+                st.snapshot.settings.mode_bitrate_bps(&rec_mode) / 1_000_000
+            ),
+        ),
         ("\u{E734}", st.snapshot.settings.quality.clone()),
         ("\u{E753}", st.snapshot.settings.encoder.clone()),
     ];
@@ -5611,12 +5762,22 @@ fn draw_hero(
         let chip_h = if compact_chips { d.sc(34) } else { d.sc(45) };
         d.card(current_x, current_y, chip_w, chip_h, CARD_2, BORDER, 8);
         d.text_center(
-            icon, current_x + d.sc(4), current_y, d.sc(22), chip_h,
-            &d.fonts.action_icon, if i == 2 { ACCENT } else { MUTED },
+            icon,
+            current_x + d.sc(4),
+            current_y,
+            d.sc(22),
+            chip_h,
+            &d.fonts.action_icon,
+            if i == 2 { ACCENT } else { MUTED },
         );
         d.text(
-            label, current_x + d.sc(28), current_y, chip_w - d.sc(32), chip_h,
-            &d.fonts.small_bold, if i == 2 { ACCENT_LIGHT } else { TEXT },
+            label,
+            current_x + d.sc(28),
+            current_y,
+            chip_w - d.sc(32),
+            chip_h,
+            &d.fonts.small_bold,
+            if i == 2 { ACCENT_LIGHT } else { TEXT },
         );
         if !compact_chips {
             chip_x += chip_w + d.sc(8);
@@ -5628,8 +5789,13 @@ fn draw_hero(
         let mark = rect(tx + d.sc(42), y + d.sc(124), d.sc(124), d.sc(20));
         let hov = st.hovered(&mark);
         d.text_center(
-            "Mark as game", mark.left, mark.top, mark.width_r(), mark.height_r(),
-            &d.fonts.small_bold, if hov { ACCENT_LIGHT } else { ACCENT },
+            "Mark as game",
+            mark.left,
+            mark.top,
+            mark.width_r(),
+            mark.height_r(),
+            &d.fonts.small_bold,
+            if hov { ACCENT_LIGHT } else { ACCENT },
         );
         st.hit(mark, Action::MarkTargetAsGame);
     }
