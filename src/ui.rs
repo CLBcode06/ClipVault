@@ -4515,7 +4515,7 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
         status_w,
         d.sc(32),
         if recording { 0x2d161d } else { 0x141922 },
-        if recording { 0x7b3342 } else { 0x253041 },
+        if recording { 0x7b3342 } else { CARD_2 },
         16,
     );
     if recording {
@@ -4624,7 +4624,7 @@ fn nav_row(
 }
 
 fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
-    d.fill(0, top_h, w, h - top_h, 0x041020);
+    d.fill(0, top_h, w, h - top_h, BG);
     d.fill(w - 1, top_h, 1, h - top_h, 0x1a2d46);
     let x = d.sc(12);
     let inner = w - d.sc(24);
@@ -4679,7 +4679,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
         favs,
     );
     y += d.sc(14);
-    d.fill(x + d.sc(12), y, inner - d.sc(24), 1, 0x1b304b);
+    d.fill(x + d.sc(12), y, inner - d.sc(24), 1, BORDER);
     y += d.sc(14);
     y = nav_row(st, d, x, y, inner, "Storage", "\u{25A5}", Tab::Storage, 0);
     y += d.sc(2);
@@ -4690,7 +4690,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     if card_y + card_h > h {
         return;
     }
-    d.card(x, card_y, inner, card_h, 0x0a1a2e, 0x1d3552, 10);
+    d.card(x, card_y, inner, card_h, CARD, BORDER, 10);
     let used = st.snapshot.library.storage_used_bytes;
     let limit = st.snapshot.library.storage_limit_bytes.max(1);
     let frac = (used as f64 / limit as f64).clamp(0.0, 1.0) as f32;
@@ -4713,7 +4713,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
     let bx = x + d.sc(12);
     let by = card_y + d.sc(36);
     let bw = inner - d.sc(24);
-    d.round(bx, by, bw, d.sc(6), 0x1b304b, 3);
+    d.round(bx, by, bw, d.sc(6), BORDER, 3);
     if frac > 0.0 {
         d.round(
             bx,
@@ -4990,9 +4990,9 @@ fn draw_scrollbar(st: &mut AppState, d: &Draw, x: i32, top: i32, height: i32) {
     st.scrollbar = Some((x, top, height, pos, thumb_h));
     d.round(x, top, track_w, height, 0x141821, 3);
     let thumb_color = if st.scroll_drag.is_some() {
-        0x5a6b8a
+        MUTED_2
     } else {
-        0x394254
+        BORDER_LIGHT
     };
     d.round(x, top + pos, track_w, thumb_h, thumb_color, 3);
 }
@@ -5342,13 +5342,13 @@ fn draw_home(
     cy += d.sc(32);
     if items.is_empty() {
         let eh = d.sc(180);
-        d.card(x, cy, w, eh, 0x141822, BORDER, 13);
+        d.card(x, cy, w, eh, CARD, BORDER, 13);
         d.round(
             x + w / 2 - d.sc(26),
             cy + d.sc(24),
             d.sc(52),
             d.sc(52),
-            0x252c3b,
+            CARD_2,
             14,
         );
         d.text_center(
@@ -5697,13 +5697,13 @@ fn draw_gallery(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32, hd
     }
     if items.is_empty() {
         let eh = d.sc(230);
-        d.card(x, cy, w, eh, 0x141822, BORDER, 14);
+        d.card(x, cy, w, eh, CARD, BORDER, 14);
         d.round(
             x + w / 2 - d.sc(30),
             cy + d.sc(32),
             d.sc(60),
             d.sc(60),
-            0x252c3b,
+            CARD_2,
             16,
         );
         let (icon, color) = match st.tab {
@@ -6111,13 +6111,13 @@ fn draw_games(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32, _hdc
         return;
     }
     if groups.is_empty() {
-        d.card(x, y, w, d.sc(210), 0x141822, BORDER, 14);
+        d.card(x, y, w, d.sc(210), CARD, BORDER, 14);
         d.round(
             x + w / 2 - d.sc(30),
             y + d.sc(26),
             d.sc(60),
             d.sc(60),
-            0x252c3b,
+            CARD_2,
             16,
         );
         d.text_center(
@@ -8550,7 +8550,7 @@ fn draw_storage(st: &mut AppState, d: &Draw, x: i32, y: i32, w: i32, _h: i32) ->
     st.hit(clear_btn, Action::OpenFolder);
     ly += d.sc(30);
     if sorted.is_empty() {
-        d.card(x, ly, w, d.sc(56), 0x141822, BORDER, 10);
+        d.card(x, ly, w, d.sc(56), CARD, BORDER, 10);
         d.text_center(
             "No captures stored yet - clips and screenshots will be listed here.",
             x,
