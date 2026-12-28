@@ -4407,7 +4407,9 @@ fn draw_topbar(st: &mut AppState, d: &Draw, w: i32, top_h: i32) {
     let icon = APP_ICON_HANDLE.load(std::sync::atomic::Ordering::Relaxed);
     if icon != 0 {
         unsafe {
-            let _ = DrawIconEx(d.p.hdc, lx, ly, HICON(icon as *mut _), ls, ls, 0, None, DI_NORMAL);
+            let _ = DrawIconEx(
+                d.p.hdc, lx, ly, HICON(icon as *mut _), ls, ls, 0, None, DI_NORMAL,
+            );
         }
     } else {
         d.round(lx, ly, ls, ls, ACCENT, 8);
@@ -4803,10 +4805,7 @@ fn draw_sidebar(st: &mut AppState, d: &Draw, w: i32, top_h: i32, h: i32) {
 
 fn page_title(st: &AppState) -> (&'static str, &'static str) {
     match st.tab {
-        Tab::Home => (
-            "Good evening",
-            "Your capture workspace",
-        ),
+        Tab::Home => ("Good evening", "Your capture workspace"),
         Tab::Clips => (
             "Clips",
             "Every recorded moment, filed automatically by the game or app you were using.",
@@ -5092,8 +5091,7 @@ fn draw_home(
             "Capture clip",
             format!(
                 "Last {} seconds · {}",
-                st.snapshot.settings.max_clip_seconds,
-                st.snapshot.settings.shortcut_clip
+                st.snapshot.settings.max_clip_seconds, st.snapshot.settings.shortcut_clip
             ),
             "↶",
             ACCENT,
@@ -5122,7 +5120,10 @@ fn draw_home(
         ),
         (
             "Take screenshot",
-            format!("Lossless PNG · {}", st.snapshot.settings.shortcut_screenshot),
+            format!(
+                "Lossless PNG · {}",
+                st.snapshot.settings.shortcut_screenshot
+            ),
             "▧",
             TEAL,
             Action::Screenshot,
@@ -5187,24 +5188,66 @@ fn draw_home(
         if recording { 0x713342 } else { 0x17604e },
         10,
     );
-    d.round(x + d.sc(14), cy + d.sc(23), d.sc(12), d.sc(12), if recording { RED } else { GREEN }, 6);
-    d.text(
-        if recording { "Recording in progress" } else if st.snapshot.replay { "Replay buffer ready" } else { "Capture status" },
-        x + d.sc(36), cy + d.sc(5), d.sc(190), d.sc(22),
-        &d.fonts.small_bold, if recording { 0xffc6ce } else { 0x36e5b1 },
+    d.round(
+        x + d.sc(14),
+        cy + d.sc(23),
+        d.sc(12),
+        d.sc(12),
+        if recording { RED } else { GREEN },
+        6,
     );
     d.text(
-        &if recording { format!("Recording · {} elapsed", format_duration(st.snapshot.recording_elapsed)) } else if st.snapshot.replay { format!("Always capturing the last {} seconds", st.snapshot.settings.max_clip_seconds) } else { st.snapshot.status.clone() },
-        x + d.sc(36), cy + d.sc(29), w - d.sc(190), d.sc(18),
-        &d.fonts.tiny, if recording { 0xe6aab3 } else { 0xa7c5d8 },
+        if recording {
+            "Recording in progress"
+        } else if st.snapshot.replay {
+            "Replay buffer ready"
+        } else {
+            "Capture status"
+        },
+        x + d.sc(36),
+        cy + d.sc(5),
+        d.sc(190),
+        d.sc(22),
+        &d.fonts.small_bold,
+        if recording { 0xffc6ce } else { 0x36e5b1 },
+    );
+    d.text(
+        &if recording {
+            format!("Recording · {} elapsed", format_duration(st.snapshot.recording_elapsed))
+        } else if st.snapshot.replay {
+            format!("Always capturing the last {} seconds", st.snapshot.settings.max_clip_seconds)
+        } else {
+            st.snapshot.status.clone()
+        },
+        x + d.sc(36),
+        cy + d.sc(29),
+        w - d.sc(190),
+        d.sc(18),
+        &d.fonts.tiny,
+        if recording { 0xe6aab3 } else { 0xa7c5d8 },
     );
     if st.snapshot.replay && !recording {
         let bx = x + w * 27 / 100;
         let bw = w * 66 / 100;
         d.round(bx, cy + d.sc(34), bw, d.sc(7), 0x163e43, 4);
-        let progress = (st.snapshot.replay_elapsed / st.snapshot.settings.max_clip_seconds.max(1) as f64).clamp(0.0, 1.0) as f32;
-        d.round(bx, cy + d.sc(34), (bw as f32 * progress).max(d.sc(7)), d.sc(7), GREEN, 4);
-        d.text_right_side("ROLLING BUFFER", x + w - d.sc(12), cy + d.sc(26), &d.fonts.tiny_bold, MUTED);
+        let progress = (st.snapshot.replay_elapsed
+            / st.snapshot.settings.max_clip_seconds.max(1) as f64)
+            .clamp(0.0, 1.0) as f32;
+        d.round(
+            bx,
+            cy + d.sc(34),
+            ((bw as f32 * progress).max(d.sc(7) as f32)) as i32,
+            d.sc(7),
+            GREEN,
+            4,
+        );
+        d.text_right_side(
+            "ROLLING BUFFER",
+            x + w - d.sc(12),
+            cy + d.sc(26),
+            &d.fonts.tiny_bold,
+            MUTED,
+        );
     }
     cy += status_h + d.sc(18);
     if st.snapshot.replay_save_active {
@@ -5347,14 +5390,22 @@ fn draw_hero(
     let cx = px + pw / 2;
     let cy = py + ph / 2 - d.sc(7);
     d.round(
-        cx - d.sc(58), cy - d.sc(38), d.sc(116), d.sc(76),
-        mix_color(0x151a25, accent, 0.28), 10,
+        cx - d.sc(58),
+        cy - d.sc(38),
+        d.sc(116),
+        d.sc(76),
+        mix_color(0x151a25, accent, 0.28),
+        10,
     );
     d.round(cx - d.sc(51), cy - d.sc(31), d.sc(102), d.sc(62), 0x171c27, 7);
     d.text_center(
         glyph(&target.icon),
-        cx - d.sc(25), cy - d.sc(27), d.sc(50), d.sc(50),
-        &d.fonts.icon_big, mix_color(accent, TEXT, 0.18),
+        cx - d.sc(25),
+        cy - d.sc(27),
+        d.sc(50),
+        d.sc(50),
+        &d.fonts.icon_big,
+        mix_color(accent, TEXT, 0.18),
     );
     d.round(cx - d.sc(5), cy + d.sc(38), d.sc(10), d.sc(9), accent, 2);
     d.round(cx - d.sc(22), cy + d.sc(46), d.sc(44), d.sc(4), mix_color(0x10131b, accent, 0.55), 2);
@@ -5388,15 +5439,31 @@ fn draw_hero(
     // Resolution badge stays above the faded instruction.
     let dims = format!("{} × {}", target.width, target.height);
     let dw = d.width_of(&dims, &d.fonts.tiny_bold) + d.sc(16);
-    d.round(px + pw - dw - d.sc(10), py + d.sc(10), dw, d.sc(20), 0x0e1118, 6);
+    d.round(
+        px + pw - dw - d.sc(10),
+        py + d.sc(10),
+        dw,
+        d.sc(20),
+        0x0e1118,
+        6,
+    );
     d.text_center(
-        &dims, px + pw - dw - d.sc(10), py + d.sc(10), dw, d.sc(20),
-        &d.fonts.tiny_bold, MUTED,
+        &dims,
+        px + pw - dw - d.sc(10),
+        py + d.sc(10),
+        dw,
+        d.sc(20),
+        &d.fonts.tiny_bold,
+        MUTED,
     );
     d.text_center(
         "Choose what you want to capture",
-        px + d.sc(12), py + ph - d.sc(23), pw - d.sc(24), d.sc(16),
-        &d.fonts.tiny, MUTED_2,
+        px + d.sc(12),
+        py + ph - d.sc(23),
+        pw - d.sc(24),
+        d.sc(16),
+        &d.fonts.tiny,
+        MUTED_2,
     );
 
     // Text column: keep the active target name at the top without a redundant heading.
